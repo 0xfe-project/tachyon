@@ -220,6 +220,7 @@ impl Analysis {
         let scope = if n.kind() != K::SourceFile
             && ((if LIGHT {
                 (n.kind() == K::CatchClause && n.as_catch_clause().variable_declaration().is_some())
+                    || block_scope(n)
                     || n.kind() == K::ForStatement
                         && n.initializer()
                             .is_some_and(|i| i.kind() == K::VariableDeclarationList)
@@ -337,6 +338,14 @@ impl Analysis {
 fn declaration_container(n: N) -> bool {
     n.kind() == K::SourceFile || (n.kind() == K::Block && n.parent().is_some_and(function))
 }
+// On the simple path only direct lexical variable declarations can create block locals.
+fn block_scope(n: N) -> bool {
+    n.kind() == K::Block
+        && !n.parent().is_some_and(function)
+        && n.statements()
+            .iter()
+            .any(|stmt| stmt.kind() == K::VariableStatement)
+}
 fn simple(n: N) -> bool {
     match n.kind() {
         K::SourceFile
@@ -375,13 +384,23 @@ fn simple(n: N) -> bool {
         | K::BigIntLiteral
         | K::ArrayLiteralExpression
         | K::OmittedExpression => true,
-        K::Block => n
-            .parent()
-            .is_some_and(|p| function(p) || matches!(p.kind(), K::TryStatement | K::CatchClause)),
+        K::Block
+        | K::ObjectLiteralExpression
+        | K::PropertyAssignment
+        | K::ArrayType
+        | K::TypeReference
+        | K::PropertySignature => true,
+        K::InterfaceDeclaration => {
+            n.parent().is_some_and(|p| p.kind() == K::SourceFile) && n.type_parameters().is_empty()
+        }
         K::FunctionExpression | K::ArrowFunction => n.name().is_none(),
         K::VariableDeclarationList => n.parent().is_some_and(|p| match p.kind() {
             K::ForStatement => n.flags().intersects(NodeFlags::Let | NodeFlags::Const),
-            K::VariableStatement => p.parent().is_some_and(declaration_container),
+            K::VariableStatement => p.parent().is_some_and(|q| {
+                declaration_container(q)
+                    || q.kind() == K::Block
+                        && n.flags().intersects(NodeFlags::Let | NodeFlags::Const)
+            }),
             _ => false,
         }),
         K::FunctionDeclaration => {
@@ -1019,6 +1038,12 @@ mod tests {
 fn lexical_path_matches_bound_tree() {
     for source in [
         include_str!("../../apps/cli/tests/oracle/cases/array/concat.js"),
+        include_str!("../../benches/tachyon/nbody.ts"),
+        "let x=0;{let x=1;{const y=x;x=y;}}x;",
+        "if(true){var x=1;}x;",
+        "let x=0;for(let i=0;i<3;i++){let x=i; while(x){const y=x; x--;}}",
+        "const a={p:1};{let b={q:a.p};b.q;}",
+        "function f(){try{throw 1;}catch(e){let x=e;return x;}}",
         "function outer(){var f=function(y){try{return y()}catch(e){return e;}};return f;}",
         "function f(x){let y=0;for(let i=0;i<x;i++)y+=i*i;return y;} const z=f(1);",
         "let x=1;function f(a){function g(){x+=a;return x;}return g();}",
@@ -1030,7 +1055,7 @@ fn lexical_path_matches_bound_tree() {
     ] {
         let region = tsrs_core::arena::Region::new(65536);
         let _scope = region.enter();
-        let kind = if source.contains(":number") {
+        let kind = if source.contains(":number") || source.contains("interface ") {
             crate::SourceKind::TypeScript
         } else {
             crate::SourceKind::JavaScript

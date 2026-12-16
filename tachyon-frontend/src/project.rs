@@ -11,11 +11,18 @@ struct Project<'a> {
     source: &'a str,
     original: &'a str,
     cuts: &'a [(u32, u32)],
+    cursor: std::cell::Cell<usize>,
     symbols: &'a HashMap<u32, u32>,
 }
 impl Project<'_> {
     fn translated(&self, p: u32) -> u32 {
-        let i = self.cuts.partition_point(|&(end, _)| end <= p);
+        // Most child nodes share the parent's erasure interval. Large jumps
+        // (including hoisted functions) still use logarithmic lookup.
+        let mut i = self.cursor.get();
+        if i > 0 && self.cuts[i - 1].0 > p || i < self.cuts.len() && self.cuts[i].0 <= p {
+            i = self.cuts.partition_point(|&(end, _)| end <= p);
+            self.cursor.set(i);
+        }
         if i == 0 { p } else { p - self.cuts[i - 1].1 }
     }
     fn original_span(&self, n: N) -> Span {
@@ -84,6 +91,7 @@ impl<'a> ProgramView<'a> {
             symbols,
             original,
             cuts,
+            cursor: std::cell::Cell::new(0),
         };
         let nodes = file.statements().nodes();
         let nodes = if !cuts.is_empty()
