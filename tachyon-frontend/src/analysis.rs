@@ -1,7 +1,7 @@
 //! Owned metadata derived while the bound tsrs tree is alive.
 use crate::metadata::*;
 use PrimitiveType::{F64, I32, JsVal};
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use tsrs_ast::{Kind as K, NodeFlags};
 use tsrs_core::P;
 type N = P<tsrs_ast::Node>;
@@ -155,7 +155,7 @@ struct Scope {
     dynamic: bool,
     own_eval: bool,
     nested_eval: bool,
-    names: HashMap<&'static str, u32>,
+    names: std::collections::HashMap<&'static str, u32>,
 }
 #[derive(Default)]
 struct Analysis {
@@ -280,8 +280,15 @@ pub(crate) fn analyze(
 ) -> (TachyonMetadata, HashMap<u32, u32>) {
     let mut a = Analysis::default();
     a.scopes.push(Scope::default());
+    let count = file.symbol_count();
+    a.meta.bindings.reserve(count);
+    a.symbols.reserve(count);
+    a.ids.reserve(count);
+    a.nodes.reserve(count.saturating_mul(4));
+    a.meta.nodes.reserve(count.saturating_mul(4));
     a.visit(source, file.as_node());
-    let mut refs = HashMap::new();
+    let mut refs = HashMap::default();
+    refs.reserve(a.ids.len());
     let mut writes = Vec::new();
     let mut functions = Vec::new();
     for (i, &n) in a.nodes.iter().enumerate() {

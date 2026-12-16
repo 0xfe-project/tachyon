@@ -23,9 +23,9 @@ fn in_pattern(mut n: N) -> bool {
     false
 }
 
-fn check_node(n: N) -> Option<&'static str> {
+pub(super) fn check_node(n: N) -> Option<&'static str> {
     match n.kind() {
-        K::VariableStatement
+        K::ClassDeclaration | K::VariableStatement
             if matches!(
                 n.parent()?.kind(),
                 K::IfStatement
@@ -38,6 +38,9 @@ fn check_node(n: N) -> Option<&'static str> {
                     | K::LabeledStatement
             ) =>
         {
+            if n.kind() == K::ClassDeclaration {
+                return Some("class declarations can't appear in single-statement context");
+            }
             let flags = n.as_variable_statement().declaration_list.flags();
             if flags.contains(NodeFlags::Const) || flags.contains(NodeFlags::Let) {
                 return Some("lexical declarations can't appear in single-statement context");
@@ -82,19 +85,7 @@ pub(super) fn validate(
         };
         return Some((start, end, message));
     }
-    visit(file.as_node(), source)
-}
-fn visit(n: N, source: &str) -> Option<(u32, u32, String)> {
-    if let Some(message) = check_node(n) {
-        let start = tsrs_scanner::skip_trivia(source, n.pos().source_offset()?);
-        return Some((start, n.end().source_offset()?, message.into()));
-    }
-    let mut error = None;
-    n.for_each_child(&mut |child| {
-        error = visit(child, source);
-        error.is_some()
-    });
-    error
+    None
 }
 pub(super) fn inside_array(n: N, off: u32) -> bool {
     if n.pos().source_offset().is_none_or(|p| p > off)

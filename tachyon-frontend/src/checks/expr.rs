@@ -31,6 +31,59 @@ fn target(mut n: Node, pattern: bool) -> bool {
                 K::ArrayLiteralExpression | K::ObjectLiteralExpression
             ))
 }
+fn invalid_pattern(n: Node, source: &str) -> Option<Issue> {
+    let elements = match n.kind() {
+        K::ArrayLiteralExpression => n.elements(),
+        K::ObjectLiteralExpression => n.as_object_literal_expression().properties.nodes(),
+        _ => return None,
+    };
+    for (i, &item) in elements.iter().enumerate() {
+        let (start, end) = bounds(item, source);
+        let err = |msg: &str| Some((start, end, msg.to_string()));
+        let mut leaf = match item.kind() {
+            K::OmittedExpression => continue,
+            K::SpreadElement | K::SpreadAssignment => {
+                if i + 1 != elements.len() {
+                    return err("rest element must be the last one");
+                }
+                let value = item.expression()?;
+                if value.pos() == value.end() {
+                    return err("missing binding pattern...");
+                }
+                if value.kind() == K::BinaryExpression
+                    && value.as_binary_expression().operator_token.kind() == K::EqualsToken
+                {
+                    return err("rest element cannot have a default value");
+                }
+                value
+            }
+            K::ShorthandPropertyAssignment => item.name()?,
+            K::PropertyAssignment => item.initializer()?,
+            _ => item,
+        };
+        if leaf.kind() == K::BinaryExpression
+            && leaf.as_binary_expression().operator_token.kind() == K::EqualsToken
+        {
+            leaf = leaf.as_binary_expression().left;
+        }
+        if !target(leaf, true) {
+            return err("invalid destructuring target");
+        }
+        if leaf.kind() == K::Identifier && matches!(leaf.text(), "eval" | "arguments") {
+            let mut root = n;
+            while let Some(p) = root.parent() {
+                root = p;
+            }
+            if super::strict_at(root, source, start) {
+                return err("invalid destructuring target");
+            }
+        }
+        if let Some(issue) = invalid_pattern(leaf, source) {
+            return Some(issue);
+        }
+    }
+    None
+}
 fn logical(k: K) -> bool {
     matches!(k, K::AmpersandAmpersandToken | K::BarBarToken)
 }
@@ -39,12 +92,20 @@ fn expression_error(n: Node, source: &str) -> Option<Issue> {
         let (start, end) = bounds(node, source);
         Some((start, end, msg.into()))
     };
+    if let Some(message) = super::stmt::check_node(n) {
+        return issue(n, message);
+    }
     match n.kind() {
         K::BinaryExpression => {
             let b = n.as_binary_expression();
             let op = b.operator_token.kind();
             if tsrs_ast::is_assignment_operator(op) && !target(b.left, op == K::EqualsToken) {
                 return issue(b.right(), "invalid assignment left-hand side");
+            }
+            if op == K::EqualsToken
+                && let Some(issue) = invalid_pattern(b.left, source)
+            {
+                return Some(issue);
             }
             if logical(op) || op == K::QuestionQuestionToken {
                 for child in [b.left, b.right()] {
@@ -64,6 +125,9 @@ fn expression_error(n: Node, source: &str) -> Option<Issue> {
         }
         K::ForInStatement | K::ForOfStatement => {
             let i = n.as_for_in_or_of_statement().initializer;
+            if let Some(issue) = invalid_pattern(i, source) {
+                return Some(issue);
+            }
             if i.kind() != K::VariableDeclarationList && !target(i, true) {
                 return issue(i, "invalid assignment left-hand side");
             }

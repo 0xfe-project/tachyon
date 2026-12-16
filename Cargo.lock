@@ -657,6 +657,7 @@ dependencies = [
 name = "tachyon-frontend"
 version = "0.5.0"
 dependencies = [
+ "rustc-hash",
  "tsrs_ast",
  "tsrs_binder",
  "tsrs_core",

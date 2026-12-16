@@ -103,10 +103,11 @@ pub(crate) fn check(
     for &n in file.statements().nodes() {
         use tsrs_ast::Kind;
         if goal != ParseGoal::Module
-            && matches!(
-                n.kind(),
-                Kind::ExportAssignment | Kind::ImportDeclaration | Kind::ExportDeclaration
-            )
+            && (n.modifier_flags().contains(tsrs_ast::ModifierFlags::Export)
+                || matches!(
+                    n.kind(),
+                    Kind::ExportAssignment | Kind::ImportDeclaration | Kind::ExportDeclaration
+                ))
         {
             let start = tsrs_scanner::skip_trivia(source, n.pos().source_offset().unwrap_or(0));
             return Err(error(

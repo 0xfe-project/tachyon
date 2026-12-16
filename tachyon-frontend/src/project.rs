@@ -1,6 +1,6 @@
 //! Project a bound tsrs file onto Tachyon execution syntax.
 use super::syntax::*;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use tsrs_ast::Kind;
 use tsrs_core::P;
 type N = P<tsrs_ast::Node>;

@@ -102,5 +102,8 @@ pub(super) fn validate(file: P<SourceFile>, source: &str, goal: ParseGoal) -> Op
         });
         issue
     }
+    if !module && !source.contains("import") && !source.contains("\\u") {
+        return None;
+    }
     visit(file.as_node(), source, module)
 }
