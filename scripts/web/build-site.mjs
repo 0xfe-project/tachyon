@@ -34,7 +34,7 @@ import { DOC_NAV } from "../../apps/web/docs/nav.mjs";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const SITE = path.join(ROOT, "apps/web/site");
 
-const GH = "https://github.com/0xfe-project/quickjs-oxide";
+const GH = "https://github.com/0xfe-project/tachyon";
 
 const [outArg] = process.argv.slice(2);
 if (!outArg || process.argv.length !== 3) {
@@ -49,21 +49,21 @@ const commit = /^[0-9a-f]{40}$/.test(process.env.TACHYON_COMMIT ?? "")
   : execFileSync("git", ["rev-parse", "HEAD"], { cwd: ROOT, encoding: "utf8" }).trim();
 const shortCommit = commit.slice(0, 8);
 
-// Code colors from the site palette.
+// Monochrome-first code theme with restrained single accent.
 const THEME = {
   name: "tachyon",
   type: "dark",
-  colors: { "editor.background": "#15191e", "editor.foreground": "#e8e1ff" },
+  colors: { "editor.background": "#111111", "editor.foreground": "#e5e5e5" },
   tokenColors: [
-    { scope: ["comment", "punctuation.definition.comment"], settings: { foreground: "#8a7fae", fontStyle: "italic" } },
-    { scope: ["string", "string.quoted", "constant.character"], settings: { foreground: "#aff0d1" } },
-    { scope: ["constant.numeric", "constant.language", "constant.other"], settings: { foreground: "#ffa94f" } },
-    { scope: ["keyword", "storage", "storage.type", "storage.modifier", "keyword.control"], settings: { foreground: "#88caff" } },
-    { scope: ["entity.name.function", "support.function", "meta.function-call"], settings: { foreground: "#3fd0e8" } },
-    { scope: ["entity.name.type", "support.type", "entity.name.class", "entity.name.namespace"], settings: { foreground: "#a98bff" } },
-    { scope: ["variable.parameter"], settings: { foreground: "#f3d9ff" } },
-    { scope: ["entity.name.tag", "entity.other.attribute-name", "support.type.property-name"], settings: { foreground: "#3fd0e8" } },
-    { scope: ["punctuation", "keyword.operator"], settings: { foreground: "#c9bfe8" } },
+    { scope: ["comment", "punctuation.definition.comment"], settings: { foreground: "#737373", fontStyle: "italic" } },
+    { scope: ["string", "string.quoted", "constant.character"], settings: { foreground: "#bdbdbd" } },
+    { scope: ["constant.numeric", "constant.language", "constant.other"], settings: { foreground: "#5bb3f5" } },
+    { scope: ["keyword", "storage", "storage.type", "storage.modifier", "keyword.control"], settings: { foreground: "#ffffff", fontStyle: "bold" } },
+    { scope: ["entity.name.function", "support.function", "meta.function-call"], settings: { foreground: "#5bb3f5" } },
+    { scope: ["entity.name.type", "support.type", "entity.name.class", "entity.name.namespace"], settings: { foreground: "#d4d4d4" } },
+    { scope: ["variable.parameter"], settings: { foreground: "#e5e5e5" } },
+    { scope: ["entity.name.tag", "entity.other.attribute-name", "support.type.property-name"], settings: { foreground: "#a3a3a3" } },
+    { scope: ["punctuation", "keyword.operator"], settings: { foreground: "#8a8a8a" } },
   ],
 };
 const LANGS = ["rust", "javascript", "toml", "shellscript", "json", "text"];

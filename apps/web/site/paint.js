@@ -1,10 +1,14 @@
 // paint.js: the page. It paints each band the worker sends.
 const STOPS = [
-  [0.00, 250, 250, 250], [0.40, 208, 231, 249], [0.50, 110, 187, 242],
-  [0.60, 0, 108, 181], [0.72, 12, 52, 96], [0.89, 66, 184, 216],
-  [1.00, 238, 249, 255],
+  [0.00, 250, 250, 250],
+  [0.35, 224, 224, 224],
+  [0.52, 168, 168, 168],
+  [0.64, 0, 108, 181],
+  [0.76, 17, 42, 66],
+  [0.90, 64, 64, 64],
+  [1.00, 240, 240, 240],
 ];
-const INSIDE = [17, 20, 24];
+const INSIDE = [17, 17, 17];
 // Shade 0 is inside the set; shades 1-255 walk the color stops.
 const LUT = Array.from({ length: 256 }, (_, shade) => {
   if (shade === 0) return INSIDE;

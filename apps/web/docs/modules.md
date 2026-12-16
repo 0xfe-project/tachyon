@@ -110,7 +110,7 @@ A module's `import.meta` object starts with the properties its source supplies: 
 
 `reference_detect_module_bytes(source)` chooses a parse mode for source that names no goal: it returns `true` when the first token after an optional `#!` line and comments is `export`, or `import` not followed by `.` or `(`. The `tachyon` command runs a file as a module when its name ends in `.mjs` or this function returns `true`.
 
-The complete program is [`examples/modules.rs`](https://github.com/0xfe-project/quickjs-oxide/blob/tachyon/examples/modules.rs); the loader the `tachyon` command uses is `FileModuleLoader` in [`apps/cli/src/main.rs`](https://github.com/0xfe-project/quickjs-oxide/blob/tachyon/apps/cli/src/main.rs).
+The complete program is [`examples/modules.rs`](https://github.com/0xfe-project/tachyon/blob/main/examples/modules.rs); the loader the `tachyon` command uses is `FileModuleLoader` in [`apps/cli/src/main.rs`](https://github.com/0xfe-project/tachyon/blob/main/apps/cli/src/main.rs).
 
 ```sh
 cargo run --quiet --example modules

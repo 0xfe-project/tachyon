@@ -177,7 +177,7 @@ fn value_text(runtime: &Runtime, value: &Value) -> (&'static str, String) {
     }
 }
 
-/// An error as `name: message` (QuickJS's printer without the backtrace);
+/// An error as `name: message` (the engine's printer without the backtrace);
 /// any other thrown value as a completion.
 fn exception_text(runtime: &Runtime, value: &Value) -> String {
     if let Value::Object(object) = value

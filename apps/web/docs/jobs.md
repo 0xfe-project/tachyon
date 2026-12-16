@@ -61,7 +61,7 @@ Independently of tracking, the runtime reports every rejection event to its host
 
 `Runtime::with_execution_turn(body)` runs `body` as one synchronous run of JavaScript: an object a `WeakRef` points to stays alive until the outermost turn ends, as ECMAScript's `ClearKeptObjects` requires. Jobs run between turns. Inside a turn, `run_pending_job` returns `Err(RuntimeError::Invariant(_))` and leaves the job queued.
 
-The complete program is [`examples/jobs.rs`](https://github.com/0xfe-project/quickjs-oxide/blob/tachyon/examples/jobs.rs):
+The complete program is [`examples/jobs.rs`](https://github.com/0xfe-project/tachyon/blob/main/examples/jobs.rs):
 
 ```sh
 cargo run --quiet --example jobs

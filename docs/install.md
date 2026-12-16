@@ -5,8 +5,8 @@
 Use a Linux x86-64 host with Git, rustup, a C11 compiler and a linker. The repository pins Rust 1.99.0. These commands use the default Cargo target directory.
 
 ~~~sh
-git clone --branch tachyon https://github.com/0xfe-project/quickjs-oxide.git
-cd quickjs-oxide
+git clone https://github.com/0xfe-project/tachyon
+cd tachyon
 rustup toolchain install 1.99.0 --profile minimal
 cargo build --locked --release -p tachyon-cli -p tachyon-aot -p tachyon-abi
 target/release/tachyon --version

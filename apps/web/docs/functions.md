@@ -1,6 +1,6 @@
 # Rust functions
 
-JavaScript calls Rust through host functions: JavaScript function objects whose body is a Rust closure. This page covers host functions, host objects that carry a Rust value, promises a Rust event settles, native modules whose exports Rust supplies, interrupts that stop a running script, and byte access to buffers. The complete program is [`examples/host.rs`](https://github.com/0xfe-project/quickjs-oxide/blob/tachyon/examples/host.rs).
+JavaScript calls Rust through host functions: JavaScript function objects whose body is a Rust closure. This page covers host functions, host objects that carry a Rust value, promises a Rust event settles, native modules whose exports Rust supplies, interrupts that stop a running script, and byte access to buffers. The complete program is [`examples/host.rs`](https://github.com/0xfe-project/tachyon/blob/main/examples/host.rs).
 
 ## Define a function
 

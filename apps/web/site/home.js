@@ -66,7 +66,7 @@ setState("Loading engine");
 function run() {
   job = Object.assign({ id: ++jobId }, VIEW, LEVELS[level]);
   canvas.width = job.width; canvas.height = job.height;
-  ctx.fillStyle = "#120c21"; ctx.fillRect(0, 0, job.width, job.height);
+  ctx.fillStyle = "#111111"; ctx.fillRect(0, 0, job.width, job.height);
   frame = ctx.getImageData(0, 0, job.width, job.height);
   show(0, 0, 0);
   meta("size").textContent = job.width + " × " + job.height + ", " + job.maxIter + " max iterations";

@@ -1,6 +1,6 @@
 # Values and calls
 
-Every value that crosses between Rust and JavaScript is a `Value`. Primitives are copied out of the engine as Rust data; objects and symbols stay in the engine's heap and Rust holds handles to them. This page shows each kind, then how to read and create objects, call functions and convert values. The code comes from [`examples/values.rs`](https://github.com/0xfe-project/quickjs-oxide/blob/tachyon/examples/values.rs), which asserts every result shown.
+Every value that crosses between Rust and JavaScript is a `Value`. Primitives are copied out of the engine as Rust data; objects and symbols stay in the engine's heap and Rust holds handles to them. This page shows each kind, then how to read and create objects, call functions and convert values. The code comes from [`examples/values.rs`](https://github.com/0xfe-project/tachyon/blob/main/examples/values.rs), which asserts every result shown.
 
 All types on this page are in `tachyon::engine::api::core`.
 

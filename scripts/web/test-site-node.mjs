@@ -37,7 +37,7 @@ const renderedIndex = await readFile(
 );
 assert.match(renderedIndex, /<title>Tachyon/);
 assert.ok(renderedIndex.includes('href="docs/compiler/"'));
-assert.ok(!/quickjs-oxide(?!\/tree)|\bqjs\b/i.test(renderedIndex));
+assert.ok(!/quickjs-oxide|\bqjs\b/i.test(renderedIndex));
 assert.ok(!renderedIndex.includes("@@"), "unrendered placeholder in index.html");
 assert.throws(
   () => parseCurrentTest262Metrics(`${currentSpec}\nfull_passes=1\n`),

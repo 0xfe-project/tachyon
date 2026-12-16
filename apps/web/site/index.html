@@ -1,14 +1,14 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tachyon · JavaScript runtime and native compiler</title>
-<meta name="description" content="Run JavaScript in Rust or the browser. Compile JavaScript and TypeScript to native programs through C11.">
-<meta name="theme-color" content="#ffffff"><meta property="og:type" content="website"><meta property="og:title" content="Tachyon · JavaScript runtime and native compiler">
-<meta property="og:description" content="A Rust runtime, a C11 compiler backend and one shared heap."><meta property="og:image" content="https://tachyon.0xfe.tech/og.png"><link rel="canonical" href="https://tachyon.0xfe.tech/"><meta property="og:url" content="https://tachyon.0xfe.tech/"><meta name="twitter:card" content="summary_large_image">
+<title>Tachyon · Rust JavaScript engine and native AOT compiler</title>
+<meta name="description" content="Write JavaScript. Embed it in Rust, C or WebAssembly. Or compile it to a 2.0 MB native executable.">
+<meta name="theme-color" content="#ffffff"><meta property="og:type" content="website"><meta property="og:title" content="Tachyon · Rust JavaScript engine and native AOT compiler">
+<meta property="og:description" content="Write JavaScript. Embed it in Rust, C or WebAssembly. Or compile it to a 2.0 MB native executable."><meta property="og:image" content="https://tachyon.0xfe.tech/og.png"><link rel="canonical" href="https://tachyon.0xfe.tech/"><meta property="og:url" content="https://tachyon.0xfe.tech/"><meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="site.css"></head><body>
-<nav class="top"><a class="brand" href="./"><img src="favicon.svg" width="30" height="30" alt="">Tachyon</a><a class="navlink" href="docs/install/">Docs</a><a class="bench" href="docs/benchmarks/">Benchmarks</a><a href="https://github.com/0xfe-project/quickjs-oxide/tree/tachyon">GitHub ↗</a></nav>
-<main class="wrap"><section class="hero"><div class="intro"><div class="eyebrow">RUST / JAVASCRIPT</div><h1>Run JavaScript.<br>Compile to<br><em>native code.</em></h1>
-<p>Tachyon interprets JavaScript in Rust and compiles JavaScript or TypeScript through C11. Both paths share one heap and garbage collector.</p>
-<div class="actions"><a class="primary" href="docs/install/">Build from source →</a><a href="docs/architecture/">Architecture</a></div>
+<nav class="top"><a class="brand" href="./"><img src="favicon.svg" width="26" height="26" alt="">tachyon</a><a class="navlink" href="docs/install/">Docs</a><a class="bench" href="docs/benchmarks/">Benchmarks</a><a href="https://github.com/0xfe-project/tachyon">GitHub ↗</a></nav>
+<main class="wrap"><section class="hero"><div class="intro"><div class="eyebrow">RUST · JAVASCRIPT ENGINE · NATIVE AOT</div><h1>Write JavaScript.<br>Compile to<br><em>native code.</em></h1>
+<p>Embed Tachyon in Rust, C or WebAssembly, or lower JavaScript and TypeScript directly to C11 and a standalone native executable. Both paths share one heap and garbage collector.</p>
+<div class="actions"><a class="primary" href="docs/install/">Build from source →</a><a class="ghost" href="docs/benchmarks/">Benchmarks</a><a class="ghost" href="docs/architecture/">Architecture</a></div>
 <pre class="example"><span>$</span> tachyon --print-result -e '6 * 7'
 42</pre></div>
     <div class="console" data-panel>
@@ -18,7 +18,7 @@
         <div class="view"><canvas width="960" height="720" aria-label="Mandelbrot set computed by Tachyon"></canvas><div class="source" hidden>
         <div class="srcbar">
           <select id="src-pick-index" aria-label="Source file"><option value="js">mandelbrot.js · JavaScript</option><option value="host">worker.js · browser host</option><option value="paint">paint.js · page draws</option></select>
-          <span class="sp"></span><button class="mini" data-copy type="button">Copy</button><a class="mini" href="https://github.com/0xfe-project/quickjs-oxide/tree/tachyon/apps/web">Full file</a>
+          <span class="sp"></span><button class="mini" data-copy type="button">Copy</button><a class="mini" href="https://github.com/0xfe-project/tachyon/tree/main/apps/web">Full file</a>
         </div>
         <pre class="code"></pre>
       </div></div>
@@ -37,6 +37,6 @@
         <dt>engine load</dt><dd data-meta="load">…</dd>
         <dt>view</dt><dd>whole set, −0.75 + 0i, width 3.3</dd><dt>image</dt><dd data-meta="size">…</dd><dt>host</dt><dd>Web Worker + canvas</dd></dl></details></div>
     </div>
-</section><section class="paths"><a href="docs/cli/"><small>01 / TERMINAL</small><h2>tachyon ↗</h2>Evaluate a script or load an ES module.</a><a href="docs/compiler/"><small>02 / NATIVE</small><h2>tachyonc ↗</h2>Inspect generated C and build an executable.</a><a href="docs/embed/"><small>03 / HOST</small><h2>Embed ↗</h2>Pass values between JavaScript, Rust and C.</a></section></main>
-<footer class="site"><div class="wrap">Tachyon · MIT <a href="docs/webassembly/">WebAssembly</a><a href="docs/api/">API</a></div></footer>
+</section><section class="metrics" aria-label="Key specifications"><div><small>01 / NATIVE BINARY</small><strong>2.0 MB</strong><span>stripped · vs Node 153 MB / Bun 107 MB</span></div><div><small>02 / COMPILER</small><strong>JS AOT, not TS</strong><span>no type checker or language subset</span></div><div><small>03 / CONFORMANCE</small><strong>97.46%</strong><span>81,441 / 83,562 Test262 interpreter</span></div></section><section class="paths"><a href="docs/cli/"><small>01 / TERMINAL</small><h2>tachyon ↗</h2>Evaluate a script or load an ES module.</a><a href="docs/compiler/"><small>02 / NATIVE</small><h2>tachyonc ↗</h2>Lower JavaScript to C11 and build a native binary.</a><a href="docs/embed/"><small>03 / HOST</small><h2>Embed ↗</h2>Pass values between JavaScript, Rust, C and WebAssembly.</a></section></main>
+<footer class="site"><div class="wrap">Tachyon · MIT <a href="docs/webassembly/">WebAssembly</a><a href="docs/api/">API</a><a href="https://github.com/0xfe-project/tachyon">GitHub</a></div></footer>
 <script src="paint.js"></script><script src="home.js"></script></body></html>

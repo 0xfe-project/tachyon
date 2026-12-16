@@ -4,7 +4,7 @@ The engine reaches the outside world through one trait, `Host`. A runtime owns o
 
 ## The Host trait
 
-`Host` is defined in [`core/src/host.rs`](https://github.com/0xfe-project/quickjs-oxide/blob/tachyon/core/src/host.rs) and re-exported as `tachyon::engine::api::core::Host`. Every method has a default, so an implementation overrides only what it needs.
+`Host` is defined in [`core/src/host.rs`](https://github.com/0xfe-project/tachyon/blob/main/core/src/host.rs) and re-exported as `tachyon::engine::api::core::Host`. Every method has a default, so an implementation overrides only what it needs.
 
 | Method | Used by | Default |
 | --- | --- | --- |
@@ -27,8 +27,8 @@ The engine reaches the outside world through one trait, `Host`. A runtime owns o
 Three hosts are available.
 
 - `tachyon::engine::api::core::SystemHost` is the trait's defaults: the process's streams and file system, the system clock, UTC. `Runtime::new()` and `Runtime::with_options` use it.
-- `tachyon_host::SystemHost`, from the `tachyon-host` package in [`adapters/native`](https://github.com/0xfe-project/quickjs-oxide/tree/tachyon/adapters/native), adds the system's time zone. It follows the `TZ` environment variable (an IANA name or a POSIX rule) and otherwise the system's local zone, and seeds `Math.random` from the current time in microseconds. The `tachyon` command uses it.
-- `tachyon_web_host::WebHost`, from the `tachyon-web-host` package in [`adapters/web`](https://github.com/0xfe-project/quickjs-oxide/tree/tachyon/adapters/web), is for `wasm32-unknown-unknown`. It reads the browser's `Date.now()` and time zone, seeds from `Math.random()`, discards `write` output and has no files.
+- `tachyon_host::SystemHost`, from the `tachyon-host` package in [`adapters/native`](https://github.com/0xfe-project/tachyon/tree/main/adapters/native), adds the system's time zone. It follows the `TZ` environment variable (an IANA name or a POSIX rule) and otherwise the system's local zone, and seeds `Math.random` from the current time in microseconds. The `tachyon` command uses it.
+- `tachyon_web_host::WebHost`, from the `tachyon-web-host` package in [`adapters/web`](https://github.com/0xfe-project/tachyon/tree/main/adapters/web), is for `wasm32-unknown-unknown`. It reads the browser's `Date.now()` and time zone, seeds from `Math.random()`, discards `write` output and has no files.
 
 The two `SystemHost` types share a name. Import the one you mean by its full path.
 
@@ -95,7 +95,7 @@ The host is called for every event whether tracking is on or off.
 - A host method has no access to the runtime. It cannot run JavaScript or create values.
 - A runtime and its host belong to one thread. `Runtime` holds `Rc` state and is not `Send`, so create both on the thread that uses them.
 
-The complete program is [`examples/host_services.rs`](https://github.com/0xfe-project/quickjs-oxide/blob/tachyon/examples/host_services.rs):
+The complete program is [`examples/host_services.rs`](https://github.com/0xfe-project/tachyon/blob/main/examples/host_services.rs):
 
 ```sh
 cargo run --quiet --example host

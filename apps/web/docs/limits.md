@@ -119,9 +119,9 @@ A larger `min_heap` or `growth` means fewer collections and more memory. With `R
 
 <!-- include: examples/limits.rs#collector -->
 
-[The heap and the collector](https://github.com/0xfe-project/quickjs-oxide/blob/tachyon/docs/heap.md) describes the arenas, the trigger and the cap in detail.
+[The heap and the collector](https://github.com/0xfe-project/tachyon/blob/main/docs/heap.md) describes the arenas, the trigger and the cap in detail.
 
-The complete program is [`examples/limits.rs`](https://github.com/0xfe-project/quickjs-oxide/blob/tachyon/examples/limits.rs):
+The complete program is [`examples/limits.rs`](https://github.com/0xfe-project/tachyon/blob/main/examples/limits.rs):
 
 ```sh
 cargo run --quiet --example limits
