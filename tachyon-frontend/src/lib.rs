@@ -935,6 +935,7 @@ fn erasure_preserves_generated_ranges_and_falls_back_for_rewrites() {
             true,
         ),
         (include_str!("../../benches/tachyon/nbody.ts"), true),
+        (include_str!("../../benches/tachyon/fib.ts"), true),
         ("interface X {p:number}\nconst v:X={p:2};v.p;", true),
         ("interface X {p:number}\nconst v:X={p:2};X;", false),
         ("const x:number=(1 as number);", false),

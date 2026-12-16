@@ -203,6 +203,9 @@ impl<'a> Edits<'a> {
             | K::ArrayLiteralExpression
             | K::ObjectLiteralExpression
             | K::PropertyAssignment => true,
+            K::QuestionToken | K::ColonToken => n
+                .parent()
+                .is_some_and(|p| p.kind() == K::ConditionalExpression),
             _ => n.parent().is_some_and(|p| {
                 p.kind() == K::BinaryExpression && p.as_binary_expression().operator_token == n
             }),

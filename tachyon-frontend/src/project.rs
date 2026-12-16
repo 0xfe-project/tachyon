@@ -48,7 +48,7 @@ impl Project<'_> {
         let span = self.original_span(n);
         BindingIdentifier {
             span: self.translate(span),
-            name: n.text().to_owned(),
+            name: n.text().into(),
             symbol_id: self.symbols.get(&span.start).copied().map(SymbolId).into(),
         }
     }
@@ -59,7 +59,7 @@ impl Project<'_> {
             name: if n.text() == "l$t" && self.raw(n) == "let" {
                 "let".into()
             } else {
-                n.text().to_owned()
+                n.text().into()
             },
             reference_id: self.symbols.get(&span.start).copied().map(SymbolId).into(),
         }

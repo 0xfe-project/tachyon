@@ -30,11 +30,11 @@ impl Project<'_> {
         StringLiteral {
             span: self.span(node),
             value: if node.kind() == Kind::StringLiteral {
-                node.text().to_owned()
+                node.text().into()
             } else {
-                raw.to_owned()
+                raw.into()
             },
-            raw: Some(raw.to_owned()),
+            raw: Some(raw.into()),
             lone_surrogates: false,
         }
     }
@@ -42,9 +42,9 @@ impl Project<'_> {
         IdentifierName {
             span: self.span(node),
             name: if node.kind() == Kind::Identifier {
-                node.text().to_owned()
+                node.text().into()
             } else {
-                self.raw(node).to_owned()
+                self.raw(node).into()
             },
         }
     }

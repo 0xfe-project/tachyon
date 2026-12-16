@@ -409,6 +409,9 @@ fn simple(n: N) -> bool {
         K::Parameter | K::VariableDeclaration => {
             n.name().is_some_and(|id| id.kind() == K::Identifier)
         }
+        K::QuestionToken | K::ColonToken => n
+            .parent()
+            .is_some_and(|p| p.kind() == K::ConditionalExpression),
         _ => n.parent().is_some_and(|p| {
             p.kind() == K::BinaryExpression && p.as_binary_expression().operator_token == n
         }),
@@ -1039,6 +1042,7 @@ fn lexical_path_matches_bound_tree() {
     for source in [
         include_str!("../../apps/cli/tests/oracle/cases/array/concat.js"),
         include_str!("../../benches/tachyon/nbody.ts"),
+        include_str!("../../benches/tachyon/fib.ts"),
         "let x=0;{let x=1;{const y=x;x=y;}}x;",
         "if(true){var x=1;}x;",
         "let x=0;for(let i=0;i<3;i++){let x=i; while(x){const y=x; x--;}}",
@@ -1055,7 +1059,10 @@ fn lexical_path_matches_bound_tree() {
     ] {
         let region = tsrs_core::arena::Region::new(65536);
         let _scope = region.enter();
-        let kind = if source.contains(":number") || source.contains("interface ") {
+        let kind = if source.contains(":number")
+            || source.contains(": number")
+            || source.contains("interface ")
+        {
             crate::SourceKind::TypeScript
         } else {
             crate::SourceKind::JavaScript

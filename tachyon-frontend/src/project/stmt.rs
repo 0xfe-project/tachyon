@@ -45,7 +45,7 @@ impl Project<'_> {
         let label = || {
             n.label().map(|id| IdentifierName {
                 span: self.span(id),
-                name: id.text().to_owned(),
+                name: id.text().into(),
             })
         };
         match n.kind() {

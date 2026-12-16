@@ -75,7 +75,7 @@ pub enum PropertyKind {
 pub struct NumericLiteral {
     pub span: Span,
     pub value: f64,
-    pub raw: Option<String>,
+    pub raw: Option<TokenText>,
 }
 #[derive(Debug, Clone)]
 pub struct BooleanLiteral {
@@ -85,8 +85,8 @@ pub struct BooleanLiteral {
 #[derive(Debug, Clone)]
 pub struct StringLiteral {
     pub span: Span,
-    pub value: String,
-    pub raw: Option<String>,
+    pub value: TokenText,
+    pub raw: Option<TokenText>,
     pub lone_surrogates: bool,
 }
 #[derive(Debug, Clone)]
