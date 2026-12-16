@@ -1,8 +1,8 @@
 //! Root set, mark-sweep, trigger policy, stress mode and the heap cap.
 //!
 //! Non-moving mark-sweep. Mark bits live in each arena's side bitmap; marking
-//! uses an explicit stack, never recursion. Sweep is eager and scans every
-//! arena. Collection happens only at an allocation safepoint
+//! uses an explicit stack, never recursion. Automatic cycles pause between mark batches and object bitmap runs.
+//! Explicit and pressure collections finish synchronously. Collection happens only at an allocation safepoint
 //! ([`Heap::safepoint`]) or on an explicit [`Heap::collect`].
 
 use alloc::{vec, vec::Vec};
@@ -234,7 +234,19 @@ pub fn budget_step(reserved: usize) -> usize {
     (reserved / 4).clamp(64 << 10, 2 << 20)
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    Idle,
+    Mark,
+    Sweep(usize),
+}
+
 pub struct GcState {
+    phase: Phase,
+    before: usize,
+    /// Trace entries per step; sweep rounds up to one bitmap word.
+    pub slice_budget: usize,
     /// Nominal bytes allocated since the last collection.
     pub(crate) allocated: usize,
     pub(crate) room: Room,
@@ -276,6 +288,9 @@ pub const DEFAULT_MIN_HEAP: usize = 1 << 20;
 impl GcState {
     pub fn new(limits: HeapLimits) -> Self {
         GcState {
+            phase: Phase::Idle,
+            before: 0,
+            slice_budget: 2048,
             allocated: 0,
             room: Room::new(DEFAULT_MIN_HEAP, DEFAULT_MIN_HEAP),
             budget: DEFAULT_MIN_HEAP,
@@ -386,7 +401,11 @@ impl Heap {
             for &value in keep {
                 self.roots.stack.push(value);
             }
-            self.collect();
+            if capped || cfg!(feature = "gc-stress") {
+                self.collect();
+            } else {
+                self.collect_step(self.gc.slice_budget);
+            }
             self.roots.stack.truncate(mark);
             if capped && over(self) {
                 return Err(HeapError::OutOfMemory);
@@ -412,8 +431,109 @@ impl Heap {
             + values
     }
 
+    /// One allocation-safe slice. New objects start white during marking:
+    /// publication is through a root, a dirty card, or a mutable header/payload.
+    /// During sweep allocations are black, including reuse below the cursor.
+    /// Root/dirty remark, ephemerons and weak cleanup are an atomic boundary:
+    /// mutators must never see a weak edge into a reclaimed arena.
+    pub fn collect_step(&mut self, budget: usize) -> bool {
+        let start = crate::clock::Stopwatch::start(self.gc.clock);
+        let budget = budget.max(1);
+        let resumed = self.gc.phase == Phase::Mark;
+        if self.gc.phase == Phase::Idle {
+            self.clear_marks();
+            self.gc.weak.clear();
+            self.values.cards.fill(0);
+            self.seed_roots();
+            self.gc.phase = Phase::Mark;
+        }
+        let mut charged = Duration::ZERO;
+        match self.gc.phase {
+            Phase::Idle => unreachable!(),
+            Phase::Mark => {
+                let mut stack = mem::take(&mut self.gc.mark_stack);
+                self.drain::<false>(&mut stack, budget);
+                self.gc.mark_stack = stack;
+                if self.gc.mark_stack.is_empty() {
+                    if resumed {
+                        self.remark();
+                        self.seed_roots();
+                    }
+                    self.finish_mark();
+                    self.gc.before = self.used_bytes();
+                    let mark = start.elapsed();
+                    self.gc.stats.mark_time += mark;
+                    self.process_weak();
+                    self.prune_caches();
+                    charged = start.elapsed();
+                    self.gc.stats.weak_time += charged.saturating_sub(mark);
+                    let freed = self.sweep(true);
+                    self.gc.stats.freed_records += freed as u64;
+                    self.gc.phase = Phase::Sweep(self.objects.start_sweep());
+                }
+            }
+            Phase::Sweep(end) => {
+                let begin = end.saturating_sub(budget.div_ceil(64));
+                let values = &mut self.values;
+                let freed = self.objects.sweep_words(begin..end, |_, header| {
+                    values.free(header.slots());
+                    values.free(header.elements());
+                });
+                self.gc.stats.freed_records += freed as u64;
+                self.gc.phase = Phase::Sweep(begin);
+                if begin == 0 {
+                    self.objects.sweeping = false;
+                    let live = self.used_bytes();
+                    let gc = &mut self.gc;
+                    gc.stats.collections += 1;
+                    gc.stats.live_bytes = live;
+                    gc.stats.nominal_bytes += gc.allocated as u64;
+                    gc.stats.sampled_bytes += gc.before as u64;
+                    gc.stats.retained_bytes += live as u64;
+                    gc.stats.freed_bytes += gc.before.saturating_sub(live) as u64;
+                    gc.phase = Phase::Idle;
+                    self.set_budget(live);
+                }
+            }
+        }
+        let elapsed = start.elapsed();
+        let gc = &mut self.gc;
+        if gc.phase == Phase::Mark {
+            gc.stats.mark_time += elapsed;
+        } else {
+            gc.stats.sweep_time += elapsed.saturating_sub(charged);
+        }
+        gc.stats.total_pause += elapsed;
+        gc.stats.max_pause = gc.stats.max_pause.max(elapsed);
+        if gc.record_pauses {
+            gc.pauses.push(elapsed);
+        }
+        gc.phase == Phase::Idle
+    }
+
+    // Mutable payloads and shapes have no ValueHeap address. Treat these
+    // smaller arenas as always dirty; never retain an obsolete weak worklist.
+    fn remark(&mut self) {
+        self.shapes.clear_marks();
+        self.payloads.functions.clear_marks();
+        self.payloads.internals.clear_marks();
+        self.gc.weak.clear();
+        let mut stack = mem::take(&mut self.gc.mark_stack);
+        let mut shapes = mem::take(&mut self.gc.shape_stack);
+        for index in 0..self.objects.len() {
+            if self.objects.is_marked(index) {
+                self.trace_header(index, &mut stack, &mut shapes, true);
+            }
+        }
+        self.gc.shape_stack = shapes;
+        self.gc.mark_stack = stack;
+    }
+
     /// A full collection.
     pub fn collect(&mut self) {
+        self.gc.phase = Phase::Idle;
+        self.objects.sweeping = false;
+        self.gc.mark_stack.clear();
         let start = crate::clock::Stopwatch::start(self.gc.clock);
         let before = self.used_bytes();
         self.gc.stats.nominal_bytes += self.gc.allocated as u64;
@@ -422,7 +542,7 @@ impl Heap {
         self.process_weak();
         self.prune_caches();
         let weak = start.elapsed();
-        let freed = self.sweep();
+        let freed = self.sweep(false);
         let live = self.used_bytes();
         self.set_budget(live);
         let gc = &mut self.gc;
@@ -506,6 +626,11 @@ impl Heap {
         // verify() also marks, without consuming the weak work list. Only
         // weak objects reached by this traversal may contribute ephemerons.
         self.gc.weak.clear();
+        self.seed_roots();
+        self.finish_mark();
+    }
+
+    fn seed_roots(&mut self) {
         let mut stack = mem::take(&mut self.gc.mark_stack);
         stack.extend_from_slice(self.roots.stack.values());
         stack.extend(self.roots.handles.values());
@@ -546,7 +671,12 @@ impl Heap {
         stack.extend_from_slice(&self.kept);
         stack.extend_from_slice(&self.rejections);
         stack.extend_from_slice(&self.modules);
-        self.drain::<false>(&mut stack);
+        self.gc.mark_stack = stack;
+    }
+
+    fn finish_mark(&mut self) {
+        let mut stack = mem::take(&mut self.gc.mark_stack);
+        self.drain::<false>(&mut stack, usize::MAX);
         // Ephemerons: a weak map's value is live once its key is. Each weak
         // map is scanned once: a live key's value is pushed, an unmarked
         // key's waits in `ephemerons` until `drain` marks the key. Draining
@@ -575,7 +705,7 @@ impl Heap {
             if stack.is_empty() {
                 break;
             }
-            self.drain::<true>(&mut stack);
+            self.drain::<true>(&mut stack, usize::MAX);
         }
         self.gc.ephemerons.clear();
         // Cells owned by live prototypes; the table itself is weak.
@@ -593,9 +723,12 @@ impl Heap {
     /// Marks everything reachable from `stack`. With `EPHEMERONS`, marking
     /// a key with waiting weak map values pushes them; the first pass has
     /// none waiting and skips the check.
-    fn drain<const EPHEMERONS: bool>(&mut self, stack: &mut Vec<Value>) {
+    fn drain<const EPHEMERONS: bool>(&mut self, stack: &mut Vec<Value>, mut budget: usize) {
         let mut shapes = mem::take(&mut self.gc.shape_stack);
-        while let Some(value) = stack.pop() {
+        while budget > 0
+            && let Some(value) = stack.pop()
+        {
+            budget -= 1;
             match value.kind() {
                 Kind::Object => {
                     let index = value.as_object().unwrap().0;
@@ -608,66 +741,7 @@ impl Heap {
                     {
                         stack.extend(values);
                     }
-                    let header = *self.objects.get(index);
-                    // Most objects share a shape already marked.
-                    if !self.shapes.is_marked(header.shape.0) {
-                        shapes.push(header.shape);
-                        self.mark_shapes(&mut shapes, stack);
-                    }
-                    push_heap_values(stack, self.values.slice(header.slots()));
-                    push_heap_values(stack, self.values.slice(header.elements()));
-                    match header.kind {
-                        ObjectKind::Scope | ObjectKind::Arguments if header.payload != NONE => {
-                            stack.push(Value::object(crate::ObjectId(header.payload)));
-                        }
-                        kind if kind.has_internal() => {
-                            if self.payloads.internals.mark(header.payload) {
-                                let internal = self.payloads.internals.get(header.payload);
-                                match internal.tag {
-                                    // Ephemerons and weak targets.
-                                    InternalTag::WeakMap
-                                    | InternalTag::WeakSet
-                                    | InternalTag::WeakRef => {
-                                        self.gc.weak.push(header.payload);
-                                    }
-                                    InternalTag::FinalizationRegistry => {
-                                        // The callback and each cell's held
-                                        // value are strong.
-                                        stack.push(internal.slots[0]);
-                                        for cell in internal.slots[1..].chunks(3) {
-                                            stack.push(cell[1]);
-                                        }
-                                        self.gc.weak.push(header.payload);
-                                    }
-                                    _ => push_heap_values(stack, &internal.slots),
-                                }
-                                // A module namespace's export keys.
-                                if let super::object::InternalData::Exports(keys) = &internal.data {
-                                    stack.extend(keys.iter().filter_map(|key| key.heap_value()));
-                                }
-                            }
-                        }
-                        ObjectKind::Function => {
-                            if self.payloads.functions.mark(header.payload) {
-                                let record = *self.payloads.functions.get(header.payload);
-                                for link in [record.scope, record.home_object, record.fields] {
-                                    if link != NONE {
-                                        stack.push(Value::object(crate::ObjectId(link)));
-                                    }
-                                }
-                                if record.bytecode != NONE {
-                                    self.mark_bytecode(record.bytecode, stack);
-                                }
-                            }
-                        }
-                        ObjectKind::RegExp if header.payload != NONE => {
-                            if let Some(record) = self.regexps.mark(header.payload) {
-                                stack.push(Value::string(record.source));
-                                stack.push(Value::string(record.flags));
-                            }
-                        }
-                        _ => {}
-                    }
+                    self.trace_header(index, stack, &mut shapes, false);
                 }
                 Kind::String => {
                     let index = value.as_string().unwrap().0;
@@ -704,6 +778,77 @@ impl Heap {
             }
         }
         self.gc.shape_stack = shapes;
+    }
+
+    fn trace_header(
+        &mut self,
+        index: u32,
+        stack: &mut Vec<Value>,
+        shapes: &mut Vec<ShapeId>,
+        rescan: bool,
+    ) {
+        let header = *self.objects.get(index);
+        // Most objects share a shape already marked.
+        if !self.shapes.is_marked(header.shape.0) {
+            shapes.push(header.shape);
+            self.mark_shapes(shapes, stack);
+        }
+        if !rescan || self.values.dirty_range(header.slots()) {
+            push_heap_values(stack, self.values.slice(header.slots()));
+        }
+        if !rescan || self.values.dirty_range(header.elements()) {
+            push_heap_values(stack, self.values.slice(header.elements()));
+        }
+        match header.kind {
+            ObjectKind::Scope | ObjectKind::Arguments if header.payload != NONE => {
+                stack.push(Value::object(crate::ObjectId(header.payload)));
+            }
+            kind if kind.has_internal() => {
+                if self.payloads.internals.mark(header.payload) {
+                    let internal = self.payloads.internals.get(header.payload);
+                    match internal.tag {
+                        // Ephemerons and weak targets.
+                        InternalTag::WeakMap | InternalTag::WeakSet | InternalTag::WeakRef => {
+                            self.gc.weak.push(header.payload);
+                        }
+                        InternalTag::FinalizationRegistry => {
+                            // The callback and each cell's held
+                            // value are strong.
+                            stack.push(internal.slots[0]);
+                            for cell in internal.slots[1..].chunks(3) {
+                                stack.push(cell[1]);
+                            }
+                            self.gc.weak.push(header.payload);
+                        }
+                        _ => push_heap_values(stack, &internal.slots),
+                    }
+                    // A module namespace's export keys.
+                    if let super::object::InternalData::Exports(keys) = &internal.data {
+                        stack.extend(keys.iter().filter_map(|key| key.heap_value()));
+                    }
+                }
+            }
+            ObjectKind::Function => {
+                if self.payloads.functions.mark(header.payload) {
+                    let record = *self.payloads.functions.get(header.payload);
+                    for link in [record.scope, record.home_object, record.fields] {
+                        if link != NONE {
+                            stack.push(Value::object(crate::ObjectId(link)));
+                        }
+                    }
+                    if record.bytecode != NONE {
+                        self.mark_bytecode(record.bytecode, stack);
+                    }
+                }
+            }
+            ObjectKind::RegExp if header.payload != NONE => {
+                if let Some(record) = self.regexps.mark(header.payload) {
+                    stack.push(Value::string(record.source));
+                    stack.push(Value::string(record.flags));
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Marks a bytecode record and the records of its children; pushes their
@@ -901,14 +1046,18 @@ impl Heap {
         });
     }
 
-    fn sweep(&mut self) -> usize {
+    fn sweep(&mut self, lazy: bool) -> usize {
         self.aot_view.clear_closures();
         let values = &mut self.values;
         values.begin_sweep();
-        let mut freed = self.objects.sweep(|_, header| {
-            values.release(header.slots());
-            values.release(header.elements());
-        });
+        let mut freed = if lazy {
+            0
+        } else {
+            self.objects.sweep(|_, header| {
+                values.release(header.slots());
+                values.release(header.elements());
+            })
+        };
         freed += self.payloads.bytecode.sweep(|_, bytecode| {
             values.release(bytecode.constants);
             values.release(bytecode.children);

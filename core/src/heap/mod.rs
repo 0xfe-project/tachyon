@@ -296,7 +296,7 @@ impl Heap {
         let obj_len = self.objects.len();
         let val_ptr = self.values.as_mut_ptr().cast::<u64>();
         let val_len = self.values.len();
-        self.aot_view.update(obj_ptr, obj_len, val_ptr, val_len);
+        self.aot_view.update(obj_ptr, obj_len, val_ptr, val_len, self.values.cards.as_mut_ptr());
     }
 
     /// Permanently roots a compile-time constant value for the lifetime of this heap.

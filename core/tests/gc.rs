@@ -250,3 +250,42 @@ fn a_live_set_near_the_cap_does_not_collect_at_every_allocation() {
         heap.gc().stats.collections - before
     );
 }
+
+#[test]
+fn budget_one_remembers_black_slot_and_element_writes_and_rescans_roots() {
+    let mut heap = Heap::default();
+    #[cfg(feature = "gc-stress")]
+    {
+        heap.gc_mut().stress = false;
+    }
+    for _ in 0..160 {
+        held_object(&mut heap);
+    }
+    let parent = held_object(&mut heap);
+    let array = heap.alloc_array(None, 4).unwrap();
+    heap.handles().create(Value::object(array));
+    for _ in 0..140 {
+        heap.alloc_object(ObjectKind::Ordinary, None, 0).unwrap();
+    }
+    heap.gc_mut().record_pauses = true;
+    for _ in 0..5 {
+        assert!(!heap.collect_step(1));
+    }
+    let slot = heap.alloc_object(ObjectKind::Ordinary, None, 0).unwrap();
+    assert!(heap.set_object_slot(parent, 0, Value::object(slot)));
+    let elem = heap.alloc_object(ObjectKind::Ordinary, None, 0).unwrap();
+    heap.set_element(array, 0, Value::object(elem)).unwrap();
+    let root = held_object(&mut heap);
+    let mut slices = 5;
+    while !heap.collect_step(1) {
+        slices += 1;
+        assert!(slices < 1000);
+    }
+    assert!(slices >= 165);
+    assert_eq!(heap.gc().pauses.len(), slices + 1);
+    assert_eq!(heap.live_objects(), 165);
+    for id in [slot, elem, root] {
+        assert!(heap.is_live(Value::object(id)));
+    }
+    heap.verify();
+}

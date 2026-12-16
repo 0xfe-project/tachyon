@@ -58,6 +58,8 @@ pub struct Arena<T> {
     records: Vec<T>,
     live: Vec<u64>,
     marks: Vec<u64>,
+    // During lazy sweep a recycled slot must survive the pending word scan.
+    pub(super) sweeping: bool,
     /// Slots below `records.len()` that are free and reusable.
     free_count: usize,
     /// No reusable free slot lies below word `cursor` of `live`.
@@ -88,6 +90,7 @@ impl<T: Record> Arena<T> {
             records: Vec::new(),
             live: Vec::new(),
             marks: Vec::new(),
+            sweeping: false,
             free_count: 0,
             cursor: 0,
             #[cfg(feature = "gc-stress")]
@@ -106,9 +109,16 @@ impl<T: Record> Arena<T> {
         if self.free_count != 0 {
             let index = self.take_free();
             self.records[index as usize] = value;
+            if self.sweeping {
+                self.mark(index);
+            }
             return index;
         }
-        self.push(value, room)
+        let index = self.push(value, room);
+        if self.sweeping {
+            self.mark(index);
+        }
+        index
     }
 
     /// The slots of word `word` that are not reusable: live, or quarantined.
@@ -302,9 +312,26 @@ impl<T: Record> Arena<T> {
     pub fn sweep(&mut self, mut dead: impl FnMut(u32, T)) -> usize {
         #[cfg(feature = "gc-stress")]
         self.release_quarantine();
+        let freed = self.sweep_words(0..self.live.len(), &mut dead);
+        self.shrink();
+        freed
+    }
+
+    pub(super) fn start_sweep(&mut self) -> usize {
+        #[cfg(feature = "gc-stress")]
+        self.release_quarantine();
+        self.sweeping = true;
+        self.live.len()
+    }
+
+    pub(super) fn sweep_words(
+        &mut self,
+        words: core::ops::Range<usize>,
+        mut dead: impl FnMut(u32, T),
+    ) -> usize {
         let mut freed = 0;
         let mut lowest = self.live.len();
-        for word in (0..self.live.len()).rev() {
+        for word in words.rev() {
             let mut garbage = self.live[word] & !self.marks[word];
             if garbage == 0 {
                 continue;
@@ -330,7 +357,6 @@ impl<T: Record> Arena<T> {
             self.free_count += freed;
             self.cursor = self.cursor.min(lowest);
         }
-        self.shrink();
         freed
     }
 
