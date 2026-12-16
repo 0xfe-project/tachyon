@@ -168,6 +168,12 @@ impl Default for HeapLimits {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GcStats {
     pub collections: u64,
+    pub nominal_bytes: u64,
+    pub sampled_bytes: u64,
+    pub retained_bytes: u64,
+    pub mark_time: Duration,
+    pub weak_time: Duration,
+    pub sweep_time: Duration,
     pub total_pause: Duration,
     pub max_pause: Duration,
     pub freed_records: u64,
@@ -410,15 +416,23 @@ impl Heap {
     pub fn collect(&mut self) {
         let start = crate::clock::Stopwatch::start(self.gc.clock);
         let before = self.used_bytes();
+        self.gc.stats.nominal_bytes += self.gc.allocated as u64;
         self.mark_from_roots();
+        let mark = start.elapsed();
         self.process_weak();
         self.prune_caches();
+        let weak = start.elapsed();
         let freed = self.sweep();
         let live = self.used_bytes();
         self.set_budget(live);
         let gc = &mut self.gc;
         let pause = start.elapsed();
         let stats = &mut gc.stats;
+        stats.mark_time += mark;
+        stats.weak_time += weak.saturating_sub(mark);
+        stats.sweep_time += pause.saturating_sub(weak);
+        stats.sampled_bytes += before as u64;
+        stats.retained_bytes += live as u64;
         stats.collections += 1;
         stats.total_pause += pause;
         stats.max_pause = stats.max_pause.max(pause);

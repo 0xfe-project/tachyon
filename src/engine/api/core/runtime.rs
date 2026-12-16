@@ -584,15 +584,18 @@ impl Runtime {
                 .map_or(0.0, |pause| pause.as_secs_f64() * 1e3)
         };
         Ok(format!(
-            "gc: {} collections, total pause {:.1} ms, p50 {:.3} ms, p99 {:.3} ms, max {:.3} ms, \
-             live {} KiB, reserved {} KiB\n",
+            "gc: {} collections, total pause {:.1} ms, p50 {:.3} ms, p95 {:.3} ms, p99 {:.3} ms, max {:.3} ms, \
+             live {} KiB, reserved {} KiB, allocated {} B, retained {}/{} B, mark/weak/sweep {} / {} / {} ns\n",
             stats.collections,
             stats.total_pause.as_secs_f64() * 1e3,
             percentile(50),
+            percentile(95),
             percentile(99),
             stats.max_pause.as_secs_f64() * 1e3,
             stats.live_bytes / 1024,
             entry.core.heap().bytes() / 1024,
+            stats.nominal_bytes, stats.retained_bytes, stats.sampled_bytes,
+            stats.mark_time.as_nanos(), stats.weak_time.as_nanos(), stats.sweep_time.as_nanos(),
         ))
     }
 
