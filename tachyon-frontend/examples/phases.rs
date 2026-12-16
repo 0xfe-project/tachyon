@@ -6,7 +6,7 @@ fn main() {
 #[cfg(feature = "phase-timing")]
 fn main() {
     use tachyon_frontend::*;
-    println!("ns per group: parser binder checks metadata projection emit");
+    println!("ns per group: parser binder checks metadata projection emit shared");
     for ts in [false, true] {
         for n in [1, 1000] {
             let t = if ts { ": number" } else { "" };

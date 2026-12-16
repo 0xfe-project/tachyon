@@ -2,6 +2,7 @@
 use super::*;
 mod context;
 mod expr;
+pub(crate) use expr::expression_error;
 mod modules;
 mod stmt;
 pub(crate) fn check(
@@ -9,6 +10,7 @@ pub(crate) fn check(
     filename: &str,
     source: &str,
     goal: ParseGoal,
+    issue: Option<(u32, u32, String)>,
 ) -> Result<(), Diagnostic> {
     let error = |start: u32, end: u32, message: String| {
         let (line, column) = position(source, start as usize);
@@ -20,15 +22,13 @@ pub(crate) fn check(
             message,
         }
     };
-    for validate in [
-        context::validate,
-        modules::validate,
-        expr::validate,
-        stmt::validate,
-    ] {
+    for validate in [context::validate, modules::validate, expr::validate] {
         if let Some((s, e, msg)) = validate(file, source, goal) {
             return Err(error(s, e, msg));
         }
+    }
+    if let Some((s, e, msg)) = issue.or_else(|| stmt::validate(file, source, goal)) {
+        return Err(error(s, e, msg));
     }
     if let Some(d) = file
         .diagnostics()

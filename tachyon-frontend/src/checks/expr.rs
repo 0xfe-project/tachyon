@@ -87,7 +87,7 @@ fn invalid_pattern(n: Node, source: &str) -> Option<Issue> {
 fn logical(k: K) -> bool {
     matches!(k, K::AmpersandAmpersandToken | K::BarBarToken)
 }
-fn expression_error(n: Node, source: &str) -> Option<Issue> {
+pub(crate) fn expression_error(n: Node, source: &str) -> Option<Issue> {
     let issue = |node, msg: &str| {
         let (start, end) = bounds(node, source);
         Some((start, end, msg.into()))
@@ -191,12 +191,7 @@ fn expression_error(n: Node, source: &str) -> Option<Issue> {
         }
         _ => {}
     }
-    let mut result = None;
-    n.for_each_child(&mut |child| {
-        result = expression_error(child, source);
-        result.is_some()
-    });
-    result
+    None
 }
 // TypeScript unconditionally rejects legacy numbers and escapes. In JS this
 // depends on the enclosing directive prologue, including directives *after*
@@ -238,5 +233,5 @@ pub(super) fn validate(file: P<SourceFile>, source: &str, _goal: ParseGoal) -> O
         }
         return Some((start, end, d.localize()));
     }
-    expression_error(file.as_node(), source)
+    None
 }

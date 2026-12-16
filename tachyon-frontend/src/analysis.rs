@@ -155,10 +155,39 @@ struct Scope {
     dynamic: bool,
     own_eval: bool,
     nested_eval: bool,
-    names: std::collections::HashMap<&'static str, u32>,
+    first: [Option<(&'static str, u32)>; 2],
+    names: HashMap<&'static str, u32>,
+}
+impl Scope {
+    fn insert(&mut self, name: &'static str, id: u32) -> bool {
+        for item in &mut self.first {
+            match item {
+                Some((key, old)) if *key == name => {
+                    *old = id;
+                    return true;
+                }
+                None => {
+                    *item = Some((name, id));
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        self.names.insert(name, id).is_some()
+    }
+    fn lookup(&self, name: &str) -> Option<u32> {
+        for &(key, id) in self.first.iter().flatten() {
+            if key == name {
+                return Some(id);
+            }
+        }
+        self.names.get(name).copied()
+    }
 }
 #[derive(Default)]
 struct Analysis {
+    conflict: bool,
+    issue: Option<(u32, u32, String)>,
     meta: TachyonMetadata,
     scopes: Vec<Scope>,
     nodes: Vec<N>,
@@ -166,11 +195,18 @@ struct Analysis {
     ids: HashMap<u32, u32>,
 }
 impl Analysis {
-    fn visit(&mut self, source: &str, root: N) {
+    fn visit<const LIGHT: bool>(&mut self, source: &str, root: N, check: bool) -> bool {
         // Keep the preorder stack off the host stack for deep binary chains.
-        let mut todo = vec![(root, 0)];
+        let mut todo = Vec::with_capacity(16);
+        todo.push((root, 0));
         while let Some((n, outer)) = todo.pop() {
-            let scope = self.record(source, n, outer);
+            if LIGHT && !simple(n) {
+                return false;
+            }
+            if check && self.issue.is_none() {
+                self.issue = crate::checks::expression_error(n, source);
+            }
+            let scope = self.record::<LIGHT>(source, n, outer);
             let base = todo.len();
             n.for_each_child(&mut |child| {
                 todo.push((child, scope));
@@ -178,10 +214,18 @@ impl Analysis {
             });
             todo[base..].reverse();
         }
+        !LIGHT || !self.conflict
     }
-    fn record(&mut self, source: &str, n: N, outer: usize) -> usize {
+    fn record<const LIGHT: bool>(&mut self, source: &str, n: N, outer: usize) -> usize {
         let scope = if n.kind() != K::SourceFile
-            && (n.locals().is_some() || function(n) || n.kind() == K::WithStatement)
+            && ((if LIGHT {
+                n.kind() == K::ForStatement
+                    && n.initializer()
+                        .is_some_and(|i| i.kind() == K::VariableDeclarationList)
+            } else {
+                n.locals().is_some()
+            }) || function(n)
+                || n.kind() == K::WithStatement)
         {
             let idx = self.scopes.len();
             self.scopes.push(Scope {
@@ -215,7 +259,11 @@ impl Analysis {
         if is_binding(n)
             && let Some(name) = n.name().filter(|x| x.kind() == K::Identifier)
         {
-            let sym = n.local_symbol().or_else(|| n.symbol());
+            let sym = if LIGHT {
+                None
+            } else {
+                n.local_symbol().or_else(|| n.symbol())
+            };
             let target = if matches!(n.kind(), K::FunctionExpression | K::ClassExpression) {
                 scope
             } else {
@@ -243,16 +291,24 @@ impl Analysis {
                     });
                     sid
                 });
-            for s in [n.symbol(), n.local_symbol()].into_iter().flatten() {
-                self.symbols.insert(s.addr(), sid);
+            if !LIGHT {
+                for s in [n.symbol(), n.local_symbol()].into_iter().flatten() {
+                    self.symbols.insert(s.addr(), sid);
+                }
             }
-            self.scopes[target].names.insert(name.text(), sid);
+            if self.scopes[target].insert(name.text(), sid) {
+                self.conflict = true;
+            }
             self.ids.insert(range.start, sid);
         }
         scope
     }
     fn resolve(&self, n: N, scope: usize) -> Option<u32> {
-        let mut parent = n.parent();
+        let mut parent = if self.symbols.is_empty() {
+            None
+        } else {
+            n.parent()
+        };
         while let Some(p) = parent {
             if let Some(s) = p.locals().and_then(|t| t.lookup(n.text())) {
                 return self.symbols.get(&s.addr()).copied();
@@ -266,29 +322,118 @@ impl Analysis {
         }
         let mut cur = Some(scope);
         while let Some(i) = cur {
-            if let Some(id) = self.scopes[i].names.get(n.text()) {
-                return Some(*id);
+            if let Some(id) = self.scopes[i].lookup(n.text()) {
+                return Some(id);
             }
             cur = self.scopes[i].parent;
         }
         None
     }
 }
-pub(crate) fn analyze(
+// Only use lexical tables for syntax whose declaration containers are unambiguous.
+// All other trees (including var, nested blocks, merged declarations and modules)
+// go to the upstream binder before resolution. The parser already links parents.
+fn simple(n: N) -> bool {
+    match n.kind() {
+        K::SourceFile
+        | K::EndOfFile
+        | K::Identifier
+        | K::NumericLiteral
+        | K::StringLiteral
+        | K::TrueKeyword
+        | K::FalseKeyword
+        | K::NullKeyword
+        | K::NumberKeyword
+        | K::BooleanKeyword
+        | K::StringKeyword
+        | K::VariableStatement
+        | K::ForStatement
+        | K::WhileStatement
+        | K::IfStatement
+        | K::ReturnStatement
+        | K::ExpressionStatement
+        | K::CallExpression
+        | K::ParenthesizedExpression
+        | K::PrefixUnaryExpression
+        | K::PostfixUnaryExpression
+        | K::ConditionalExpression
+        | K::BinaryExpression
+        | K::PropertyAccessExpression
+        | K::ElementAccessExpression
+        | K::EmptyStatement
+        | K::BreakStatement
+        | K::ContinueStatement => true,
+        K::Block => n.parent().is_some_and(function),
+        K::VariableDeclarationList => n.flags().intersects(NodeFlags::Let | NodeFlags::Const),
+        K::FunctionDeclaration | K::Parameter | K::VariableDeclaration => {
+            n.name().is_some_and(|id| id.kind() == K::Identifier)
+        }
+        _ => n.parent().is_some_and(|p| {
+            p.kind() == K::BinaryExpression && p.as_binary_expression().operator_token == n
+        }),
+    }
+}
+impl Analysis {
+    fn new(file: P<tsrs_ast::SourceFile>) -> Self {
+        let mut a = Self::default();
+        let size = file.node_count.get();
+        let count = file.identifier_count.get();
+        a.scopes.push(Scope::default());
+        a.nodes.reserve(size);
+        a.meta.nodes.reserve(size);
+        a.ids.reserve(count);
+        a.meta.bindings.reserve(count / 2);
+        a
+    }
+}
+#[cfg(test)]
+fn analyze(file: P<tsrs_ast::SourceFile>, source: &str) -> (TachyonMetadata, HashMap<u32, u32>) {
+    run(
+        file,
+        source,
+        "",
+        crate::ParseGoal::Script,
+        false,
+        false,
+        false,
+    )
+    .unwrap()
+}
+pub(crate) fn run(
     file: P<tsrs_ast::SourceFile>,
     source: &str,
+    filename: &str,
+    goal: crate::ParseGoal,
+    check: bool,
+    light: bool,
+    mapping_only: bool,
+) -> Result<(TachyonMetadata, HashMap<u32, u32>), crate::Diagnostic> {
+    let mut a = Analysis::new(file);
+    if !(light
+        && goal == crate::ParseGoal::Script
+        && file.diagnostics().is_empty()
+        && phase!(6, a.visit::<true>(source, file.as_node(), check)))
+    {
+        phase!(1, tsrs_binder::bind_source_file(file));
+        if !a.nodes.is_empty() {
+            a = Analysis::new(file);
+        }
+        a.symbols.reserve(file.symbol_count());
+        phase!(6, a.visit::<false>(source, file.as_node(), check));
+    }
+    if check {
+        phase!(
+            2,
+            crate::checks::check(file, filename, source, goal, a.issue.take())
+        )?;
+    }
+    Ok(phase!(3, finish(a, mapping_only, source)))
+}
+fn finish(
+    mut a: Analysis,
+    mapping_only: bool,
+    source: &str,
 ) -> (TachyonMetadata, HashMap<u32, u32>) {
-    let mut a = Analysis::default();
-    a.scopes.push(Scope::default());
-    let count = file.symbol_count();
-    a.meta.bindings.reserve(count);
-    a.symbols.reserve(count);
-    a.ids.reserve(count);
-    a.nodes.reserve(count.saturating_mul(4));
-    a.meta.nodes.reserve(count.saturating_mul(4));
-    a.visit(source, file.as_node());
-    let mut refs = HashMap::default();
-    refs.reserve(a.ids.len());
     let mut writes = Vec::new();
     let mut functions = Vec::new();
     for (i, &n) in a.nodes.iter().enumerate() {
@@ -301,8 +446,7 @@ pub(crate) fn analyze(
             continue;
         }
         let start = info.span.start;
-        if let Some(&id) = a.ids.get(&start) {
-            refs.insert(n.addr(), id as usize);
+        if a.ids.contains_key(&start) {
             continue;
         }
         if let Some(parent) = n.parent()
@@ -320,12 +464,15 @@ pub(crate) fn analyze(
         let Some(id) = a.resolve(n, scope) else {
             continue;
         };
-        refs.insert(n.addr(), id as usize);
+
         a.ids.insert(start, id);
         if let Some(w) = tsrs_ast::get_assignment_target(n) {
             a.meta.bindings[id as usize].mutated = true;
             writes.push((id as usize, w));
         }
+    }
+    if mapping_only {
+        return (a.meta, a.ids);
     }
     let mut types = vec![None; a.meta.bindings.len()];
     let mut inits = Vec::new();
@@ -351,7 +498,10 @@ pub(crate) fn analyze(
         }
     }
     let mut values = vec![None; types.len()];
-    let flow = Flow { refs };
+    let flow = Flow {
+        ids: &a.ids,
+        source,
+    };
     for &(i, n, constant) in &inits {
         if constant {
             values[i] = flow.fold(n, &values, 0);
@@ -385,10 +535,7 @@ pub(crate) fn analyze(
         b.local_type = ty.unwrap_or(JsVal)
     }
     for (n, node_id, scope) in functions {
-        let symbol = |n: N| {
-            n.name()
-                .and_then(|name| flow.refs.get(&name.addr()).map(|&i| i as u32))
-        };
+        let symbol = |n: N| n.name().and_then(|name| flow.id(name).map(|i| i as u32));
         let symbol_id = symbol(n).or_else(|| {
             n.parent()
                 .filter(|p| p.kind() == K::VariableDeclaration)
@@ -441,10 +588,16 @@ fn guaranteed(n: N) -> bool {
         _ => false,
     }
 }
-struct Flow {
-    refs: HashMap<usize, usize>,
+struct Flow<'a> {
+    ids: &'a HashMap<u32, u32>,
+    source: &'a str,
 }
-impl Flow {
+impl Flow<'_> {
+    fn id(&self, n: N) -> Option<usize> {
+        self.ids
+            .get(&span(self.source, n).start)
+            .map(|&i| i as usize)
+    }
     fn returns(&self, n: N, types: &[Option<PrimitiveType>], ty: &mut Option<PrimitiveType>) {
         if function(n) {
             return;
@@ -467,11 +620,7 @@ impl Flow {
         }
         let infer = |e| self.infer(e, types, depth + 1);
         match n.kind() {
-            K::Identifier => self
-                .refs
-                .get(&n.addr())
-                .and_then(|&idx| types[idx])
-                .unwrap_or(JsVal),
+            K::Identifier => self.id(n).and_then(|idx| types[idx]).unwrap_or(JsVal),
             K::NumericLiteral => n.text().parse().map_or(JsVal, number_primitive_type),
             K::ParenthesizedExpression
             | K::AsExpression
@@ -541,7 +690,7 @@ impl Flow {
         }
         let fold = |e| self.fold(e, values, depth + 1);
         Some(match n.kind() {
-            K::Identifier => return values[*self.refs.get(&n.addr())?].clone(),
+            K::Identifier => return values[self.id(n)?].clone(),
             K::TrueKeyword | K::FalseKeyword => V::Boolean(n.kind() == K::TrueKeyword),
             K::NullKeyword => V::Null,
             K::StringLiteral | K::NoSubstitutionTemplateLiteral => V::String(n.text().to_owned()),
@@ -841,5 +990,42 @@ mod tests {
             metadata.binding_by_symbol(x[3]).unwrap().known_value,
             Some(ConstValue::Number(42.0))
         );
+    }
+}
+
+#[test]
+fn lexical_path_matches_bound_tree() {
+    for source in [
+        "function f(x){let y=0;for(let i=0;i<x;i++)y+=i*i;return y;} const z=f(1);",
+        "let x=1;function f(a){function g(){x+=a;return x;}return g();}",
+        "let x=1;let x=2;",
+        "function f(a,a){return a;}",
+        "for(let i=0;i<4;i++) print(i);",
+        "function f(a){let x=0;eval('x++');return x;}",
+        "function f(x:number):number{return x+1;}",
+    ] {
+        let region = tsrs_core::arena::Region::new(65536);
+        let _scope = region.enter();
+        let kind = if source.contains(":number") {
+            crate::SourceKind::TypeScript
+        } else {
+            crate::SourceKind::JavaScript
+        };
+        let get = |light| {
+            run(
+                crate::parse(source, kind),
+                source,
+                "test",
+                crate::ParseGoal::Script,
+                kind == crate::SourceKind::JavaScript,
+                light,
+                false,
+            )
+            .unwrap()
+        };
+        let (a, ai) = get(true);
+        let (b, bi) = get(false);
+        assert_eq!(ai, bi, "{source}");
+        assert_eq!(format!("{a:?}"), format!("{b:?}"), "{source}");
     }
 }
