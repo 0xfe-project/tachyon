@@ -219,9 +219,10 @@ impl Analysis {
     fn record<const LIGHT: bool>(&mut self, source: &str, n: N, outer: usize) -> usize {
         let scope = if n.kind() != K::SourceFile
             && ((if LIGHT {
-                n.kind() == K::ForStatement
-                    && n.initializer()
-                        .is_some_and(|i| i.kind() == K::VariableDeclarationList)
+                (n.kind() == K::CatchClause && n.as_catch_clause().variable_declaration().is_some())
+                    || n.kind() == K::ForStatement
+                        && n.initializer()
+                            .is_some_and(|i| i.kind() == K::VariableDeclarationList)
             } else {
                 n.locals().is_some()
             }) || function(n)
@@ -331,8 +332,11 @@ impl Analysis {
     }
 }
 // Only use lexical tables for syntax whose declaration containers are unambiguous.
-// All other trees (including var, nested blocks, merged declarations and modules)
+// All other trees (including hoisted block vars, merged scopes, merged declarations and modules)
 // go to the upstream binder before resolution. The parser already links parents.
+fn declaration_container(n: N) -> bool {
+    n.kind() == K::SourceFile || (n.kind() == K::Block && n.parent().is_some_and(function))
+}
 fn simple(n: N) -> bool {
     match n.kind() {
         K::SourceFile
@@ -363,9 +367,27 @@ fn simple(n: N) -> bool {
         | K::EmptyStatement
         | K::BreakStatement
         | K::ContinueStatement => true,
-        K::Block => n.parent().is_some_and(function),
-        K::VariableDeclarationList => n.flags().intersects(NodeFlags::Let | NodeFlags::Const),
-        K::FunctionDeclaration | K::Parameter | K::VariableDeclaration => {
+        K::TryStatement
+        | K::CatchClause
+        | K::ThrowStatement
+        | K::DeleteExpression
+        | K::TypeOfExpression
+        | K::BigIntLiteral
+        | K::ArrayLiteralExpression
+        | K::OmittedExpression => true,
+        K::Block => n
+            .parent()
+            .is_some_and(|p| function(p) || matches!(p.kind(), K::TryStatement | K::CatchClause)),
+        K::FunctionExpression | K::ArrowFunction => n.name().is_none(),
+        K::VariableDeclarationList => n.parent().is_some_and(|p| match p.kind() {
+            K::ForStatement => n.flags().intersects(NodeFlags::Let | NodeFlags::Const),
+            K::VariableStatement => p.parent().is_some_and(declaration_container),
+            _ => false,
+        }),
+        K::FunctionDeclaration => {
+            n.parent().is_some_and(declaration_container) && n.name().is_some()
+        }
+        K::Parameter | K::VariableDeclaration => {
             n.name().is_some_and(|id| id.kind() == K::Identifier)
         }
         _ => n.parent().is_some_and(|p| {
@@ -996,6 +1018,8 @@ mod tests {
 #[test]
 fn lexical_path_matches_bound_tree() {
     for source in [
+        include_str!("../../apps/cli/tests/oracle/cases/array/concat.js"),
+        "function outer(){var f=function(y){try{return y()}catch(e){return e;}};return f;}",
         "function f(x){let y=0;for(let i=0;i<x;i++)y+=i*i;return y;} const z=f(1);",
         "let x=1;function f(a){function g(){x+=a;return x;}return g();}",
         "let x=1;let x=2;",
