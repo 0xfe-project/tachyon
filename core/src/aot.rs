@@ -132,7 +132,6 @@ pub struct AotHeapView {
     pub array_push_slot: u32,
     pub array_push_fn: u64,
     closures: *const ClosureSlot,
-    cards: *mut u8,
 }
 
 // Weak, direct-mapped cache. A sweep clears it before any object ID can be reused.
@@ -161,7 +160,6 @@ impl Default for AotHeapViewCell {
                 objects_len: 0,
                 shape_epoch: 1,
                 values_ptr: ptr::null_mut(),
-                cards: ptr::null_mut(),
                 values_len: 0,
                 default_array_shape: u32::MAX,
                 array_proto_id: u32::MAX,
@@ -204,7 +202,6 @@ impl AotHeapViewCell {
         objects_len: u32,
         values_ptr: *mut u64,
         values_len: u32,
-        cards: *mut u8,
     ) {
         unsafe {
             let v = &mut *self.view.get();
@@ -212,7 +209,6 @@ impl AotHeapViewCell {
             v.objects_len = objects_len;
             v.values_ptr = values_ptr;
             v.values_len = values_len;
-            v.cards = cards;
         }
     }
 

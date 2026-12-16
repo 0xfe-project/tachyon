@@ -141,8 +141,6 @@ pub fn next_class_len(len: u32) -> u32 {
 
 pub struct ValueHeap {
     values: Vec<Value>,
-    // One dirty byte per 64 Value slots, shared with the native C backend.
-    pub(super) cards: Vec<u8>,
     free: [Vec<u32>; CLASSES],
     /// Bit `k` is set while list `k` may hold a range: set by every push,
     /// cleared when a split finds the list empty.
@@ -167,7 +165,6 @@ impl ValueHeap {
     pub fn new() -> Self {
         ValueHeap {
             values: Vec::new(),
-            cards: Vec::new(),
             free: core::array::from_fn(|_| Vec::new()),
             listed: 0,
             runs: Vec::new(),
@@ -289,7 +286,6 @@ impl ValueHeap {
             room.take((self.values.capacity() - before) * 8);
         }
         self.values.resize(end, Value::EMPTY);
-        self.cards.resize(end.div_ceil(64), 0);
         Range { start, len }
     }
 
@@ -340,7 +336,6 @@ impl ValueHeap {
     /// Copies `range`'s values into `new` and frees `range`.
     fn moved(&mut self, range: Range, new: Range) -> Range {
         let (from, to) = (range.start as usize, new.start as usize);
-        self.dirty(new);
         self.values.copy_within(from..from + range.len as usize, to);
         self.free(range);
         new
@@ -461,7 +456,7 @@ impl ValueHeap {
             "slot {slot} outside range of {}",
             range.len
         );
-        self.set_at(range.start + slot, value);
+        self.values[(range.start + slot) as usize] = value;
     }
 
     /// The value at `slot` of `range`, or `Value::EMPTY` past its end.
@@ -482,7 +477,6 @@ impl ValueHeap {
 
     #[inline]
     pub fn set_at(&mut self, index: u32, value: Value) {
-        self.cards[index as usize >> 6] = 1;
         self.values[index as usize] = value;
     }
 
@@ -493,24 +487,7 @@ impl ValueHeap {
     }
 
     #[inline]
-    pub(super) fn dirty_range(&self, range: Range) -> bool {
-        range.len != 0
-            && self.cards
-                [(range.start as usize >> 6)..((range.start + range.len) as usize).div_ceil(64)]
-                .contains(&1)
-    }
-
-    fn dirty(&mut self, range: Range) {
-        if range.len != 0 {
-            self.cards
-                [(range.start as usize >> 6)..((range.start + range.len) as usize).div_ceil(64)]
-                .fill(1);
-        }
-    }
-
-    #[inline]
     pub fn slice_mut(&mut self, range: Range) -> &mut [Value] {
-        self.dirty(range);
         let start = range.start as usize;
         &mut self.values[start..start + range.len as usize]
     }
@@ -551,7 +528,6 @@ impl ValueHeap {
 
     pub fn bytes(&self) -> usize {
         self.values.capacity() * 8
-            + self.cards.capacity()
             + self
                 .free
                 .iter()

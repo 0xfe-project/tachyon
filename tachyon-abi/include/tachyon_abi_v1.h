@@ -632,7 +632,6 @@ typedef struct TachyonHeapView {
         uint32_t id, env;
         TachyonAbiStatus_t (*entry)(void *, uint64_t, const uint64_t *, size_t, uint64_t *);
     } *closures;
-    uint8_t *cards;
 } TachyonHeapView;
 
 typedef struct TachyonCxHead {
@@ -673,7 +672,6 @@ static inline void tachyon_upvalue_set_inline(void *cx, uint32_t slot, uint64_t 
     if (__builtin_expect(eid < hv->objects_len, 1)) {
         const TachyonObjHeader *hdr = &hv->objects_ptr[eid];
         if (__builtin_expect(hdr->slots_log != 0xFFU && slot < (1U << hdr->slots_log), 1)) {
-            hv->cards[(hdr->slots_start + slot) >> 6] = 1;
             hv->values_ptr[hdr->slots_start + slot] = val;
         }
     }
@@ -723,7 +721,6 @@ static inline bool tachyon_elem_set_fast(const void *cx, uint64_t arr, uint32_t 
                 if (__builtin_expect(idx < cap, 1)) {
                     uint64_t *slot = &hv->values_ptr[hdr->elements_start + idx];
                     if (__builtin_expect(*slot != TACHYON_VAL_EMPTY, 1)) {
-                        hv->cards[(hdr->elements_start + idx) >> 6] = 1;
                         *slot = val;
                         return true;
                     }
@@ -760,7 +757,6 @@ static inline bool tachyon_array_push1_fast(
                         && hv->array_push_slot < (1U << phdr->slots_log)
                         && hv->values_ptr[phdr->slots_start + hv->array_push_slot] == hv->array_push_fn, 1))
                     {
-                        hv->cards[(hdr->elements_start + len) >> 6] = 1;
                         hv->values_ptr[hdr->elements_start + len] = val;
                         hdr->payload = len + 1U;
                         if (out_val) {

@@ -540,7 +540,6 @@ TACHYON_ALWAYS_INLINE bool tachyon_known_slot_set(
         if (__builtin_expect(cached_epoch != 0U && cached_epoch == hv->shape_epoch && oid < hv->objects_len, 1)) {
             const TachyonObjHeader *hdr = &hv->objects_ptr[oid];
             if (__builtin_expect(hdr->shape == cached_shape && hdr->slots_log != 0xFFU && slot < (1U << hdr->slots_log), 1)) {
-                hv->cards[(hdr->slots_start + slot) >> 6] = 1;
                 hv->values_ptr[hdr->slots_start + slot] = val;
                 return true;
             }
@@ -648,7 +647,6 @@ TACHYON_ALWAYS_INLINE TachyonAbiStatus_t tachyon_prop_set_inline(
             if (__builtin_expect(ic->shapes[idx] == sh, 1)) {
                 uint32_t slot = ic->slots[idx];
                 if (__builtin_expect(hdr->slots_log != 0xFFU && slot < (1U << hdr->slots_log), 1)) {
-                    hv->cards[(hdr->slots_start + slot) >> 6] = 1;
                     hv->values_ptr[hdr->slots_start + slot] = val;
                     return TACHYON_ABI_STATUS_OK;
                 }
