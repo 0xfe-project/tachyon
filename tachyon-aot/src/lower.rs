@@ -290,29 +290,48 @@ fn collect_closure_targets_expr(expr: &Expr, out: &mut Vec<FuncId>) {
 }
 
 struct BindingIndex<'a> {
-    by_symbol: HashMap<u32, &'a BindingMetadata>,
+    bindings: &'a [BindingMetadata],
+    // Frontend symbol IDs are dense. External callers of lower_program may
+    // supply sparse IDs, so retain the original lookup in that case.
+    sparse: Option<HashMap<u32, &'a BindingMetadata>>,
+    names: std::cell::OnceCell<NameIndex<'a>>,
+}
+struct NameIndex<'a> {
     by_name_span: HashMap<(&'a str, u32, u32), &'a BindingMetadata>,
     by_name_unique: HashMap<&'a str, Option<&'a BindingMetadata>>,
 }
 
 impl<'a> BindingIndex<'a> {
     fn build(metadata: &'a TachyonMetadata) -> Self {
-        let mut by_symbol = HashMap::with_capacity(metadata.bindings.len());
-        let mut by_name_span = HashMap::with_capacity(metadata.bindings.len());
-        let mut by_name_unique: HashMap<&'a str, Option<&'a BindingMetadata>> = HashMap::new();
-        for b in &metadata.bindings {
-            by_symbol.insert(b.symbol_id, b);
-            by_name_span.insert((b.name.as_str(), b.span.start, b.span.end), b);
-            by_name_unique
-                .entry(b.name.as_str())
-                .and_modify(|slot| *slot = None)
-                .or_insert(Some(b));
-        }
+        let bindings = &metadata.bindings;
+        let sparse = (!bindings
+            .iter()
+            .enumerate()
+            .all(|(i, b)| i == b.symbol_id as usize))
+        .then(|| bindings.iter().map(|b| (b.symbol_id, b)).collect());
         Self {
-            by_symbol,
-            by_name_span,
-            by_name_unique,
+            bindings,
+            sparse,
+            names: Default::default(),
         }
+    }
+    fn names(&self) -> &NameIndex<'a> {
+        self.names.get_or_init(|| {
+            let metadata = self;
+            let mut by_name_span = HashMap::with_capacity(metadata.bindings.len());
+            let mut by_name_unique: HashMap<&'a str, Option<&'a BindingMetadata>> = HashMap::new();
+            for b in metadata.bindings {
+                by_name_span.insert((b.name.as_str(), b.span.start, b.span.end), b);
+                by_name_unique
+                    .entry(b.name.as_str())
+                    .and_modify(|slot| *slot = None)
+                    .or_insert(Some(b));
+            }
+            NameIndex {
+                by_name_span,
+                by_name_unique,
+            }
+        })
     }
 
     fn lookup(
@@ -322,14 +341,17 @@ impl<'a> BindingIndex<'a> {
         sym_id: Option<u32>,
     ) -> Option<&'a BindingMetadata> {
         if let Some(id) = sym_id
-            && let Some(b) = self.by_symbol.get(&id)
+            && let Some(b) = match &self.sparse {
+                Some(index) => index.get(&id).copied(),
+                None => self.bindings.get(id as usize),
+            }
         {
+            return Some(b);
+        }
+        if let Some(b) = self.names().by_name_span.get(&(name, span.start, span.end)) {
             return Some(*b);
         }
-        if let Some(b) = self.by_name_span.get(&(name, span.start, span.end)) {
-            return Some(*b);
-        }
-        self.by_name_unique.get(name).and_then(|opt| *opt)
+        self.names().by_name_unique.get(name).and_then(|opt| *opt)
     }
 }
 
