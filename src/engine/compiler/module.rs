@@ -1,10 +1,10 @@
-//! Static ECMAScript module records and root-binding lowering (OXC path).
+//! Static ECMAScript module records and root-binding lowering (tsrs path).
 //!
 //! The layout follows QuickJS 2026-06-04's `JSModuleDef` boundary: module
 //! declarations/imports are closure slots on the synthetic root function,
 //! while this parser-owned record retains source-order request and export
-//! tables until those slots have been seeded and linked. The OXC AST
-//! lowering in `parser/oxc.rs` drives these helpers; no token walking
+//! tables until those slots have been seeded and linked. The tsrs AST
+//! lowering in `parser/tsrs.rs` drives these helpers; no token walking
 //! happens here.
 
 #![allow(dead_code)]
@@ -177,7 +177,7 @@ impl IrModule {
 }
 
 impl<'source> Parser<'source> {
-    /// OXC twin of the legacy `register_module_import_binding`. `span` is
+    /// tsrs twin of the legacy `register_module_import_binding`. `span` is
     /// the local binding identifier; `diagnostic_span` reproduces QuickJS's
     /// `add_import` current-token position, which the token parser only
     /// observed after advancing past the identifier.
@@ -394,11 +394,11 @@ impl<'source> Parser<'source> {
         }
     }
 
-    /// OXC twin of the legacy `with_module_declaration_export`: mark the
+    /// tsrs twin of the legacy `with_module_declaration_export`: mark the
     /// active declaration as exported while its lowering registers the
     /// binding, so `register_var_binding`/`register_lexical_binding` can
     /// publish it through `export_module_declaration`.
-    pub(super) fn with_oxc_module_declaration_export<R>(
+    pub(super) fn with_tsrs_module_declaration_export<R>(
         &mut self,
         export: ModuleDeclarationExport,
         lower: impl FnOnce(&mut Self) -> Result<R, Error>,

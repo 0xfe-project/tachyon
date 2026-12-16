@@ -460,7 +460,7 @@ mod tests {
             .unwrap();
     }
 
-    #[ignore = "OXC recursive descent breaks deep nesting; needs bracket depth precheck"]
+    #[ignore = "tsrs recursive descent breaks deep nesting; needs bracket depth precheck"]
     #[test]
     fn physical_backstop_stops_recursion_before_host_stack_overflow() {
         use crate::engine::compiler::parser::context::{Parser, RootCompileContext};
@@ -474,7 +474,7 @@ mod tests {
             .name("parser-physical-backstop".to_owned())
             .stack_size(2 * 1024 * 1024)
             .spawn(move || {
-                let error = Parser::parse_oxc(
+                let error = Parser::parse_tsrs(
                     &source,
                     JsString::from_static("<parser-physical-backstop>"),
                     RootCompileContext::Script,

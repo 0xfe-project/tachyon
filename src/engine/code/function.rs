@@ -319,7 +319,7 @@ impl UnlinkedFunction {
         }
     }
 
-    /// Attach OXC sidecar data. Register lowering and execution ignore it.
+    /// Attach tsrs sidecar data. Register lowering and execution ignore it.
     #[must_use]
     pub fn with_tachyon_metadata(
         mut self,

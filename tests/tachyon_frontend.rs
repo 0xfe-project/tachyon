@@ -9,7 +9,7 @@ fn eval(source: &str, filename: &str) -> Value {
 }
 
 #[test]
-fn direct_oxc_stack_ir_executes_closures_generators_and_loops() {
+fn direct_tsrs_stack_ir_executes_closures_generators_and_loops() {
     let source = r#"
         function outer(x) {
             let captured = x;

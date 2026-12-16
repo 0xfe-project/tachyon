@@ -1,4 +1,4 @@
-//! Stable, owned metadata associated with one OXC parse.
+//! Stable, owned metadata associated with one tsrs parse.
 
 /// A half-open UTF-8 byte range in the original source.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -7,7 +7,7 @@ pub struct SourceSpan {
     pub end: u32,
 }
 
-/// A preorder node identifier. It is stable for a stable OXC AST.
+/// A preorder node identifier. It is stable for a stable tsrs AST.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct NodeId(pub u32);
 
@@ -94,7 +94,7 @@ impl PrimitiveType {
     }
 }
 
-/// One AST node retained independently of OXC's allocator lifetime.
+/// One AST node retained independently of tsrs's allocator lifetime.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NodeMetadata {
     pub id: NodeId,
@@ -103,7 +103,7 @@ pub struct NodeMetadata {
     pub scope_id: Option<u32>,
 }
 
-/// One lexical binding from OXC Semantic.
+/// One lexical binding from tsrs Semantic.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BindingMetadata {
     pub symbol_id: u32,
@@ -147,7 +147,7 @@ pub struct FunctionTypeMetadata {
 pub struct TachyonMetadata {
     pub nodes: Vec<NodeMetadata>,
     pub bindings: Vec<BindingMetadata>,
-    /// Root Stack IR instruction -> smallest containing OXC node.
+    /// Root Stack IR instruction -> smallest containing tsrs node.
     /// Transformed sources leave these entries empty because their offsets differ.
     pub instruction_nodes: Vec<Option<NodeId>>,
     pub transformed: bool,
@@ -156,7 +156,7 @@ pub struct TachyonMetadata {
 }
 
 impl TachyonMetadata {
-    /// Look up a binding by its stable OXC `symbol_id`.
+    /// Look up a binding by its stable tsrs `symbol_id`.
     #[must_use]
     pub fn binding_by_symbol(&self, symbol_id: u32) -> Option<&BindingMetadata> {
         if let Some(binding) = self.bindings.get(symbol_id as usize)
@@ -177,7 +177,7 @@ impl TachyonMetadata {
             .find(|function| function.symbol_id == Some(symbol_id))
     }
 
-    /// Look up function type metadata by its OXC `NodeId`.
+    /// Look up function type metadata by its tsrs `NodeId`.
     #[must_use]
     pub fn function_by_node(&self, node_id: NodeId) -> Option<&FunctionTypeMetadata> {
         self.functions
@@ -189,7 +189,7 @@ impl TachyonMetadata {
     pub fn validate(&self, source_len: usize) -> Result<(), String> {
         for (index, node) in self.nodes.iter().enumerate() {
             if node.id.0 as usize != index {
-                return Err(format!("non-contiguous OXC node ID at index {index}"));
+                return Err(format!("non-contiguous tsrs node ID at index {index}"));
             }
             validate_span(node.span, source_len, "node")?;
         }
@@ -199,13 +199,13 @@ impl TachyonMetadata {
             .flatten()
             .any(|id| id.0 as usize >= self.nodes.len())
         {
-            return Err("instruction refers to a missing OXC node".to_owned());
+            return Err("instruction refers to a missing tsrs node".to_owned());
         }
         for binding in &self.bindings {
             validate_span(binding.span, source_len, "binding")?;
             if binding.declaration_node_id as usize >= self.nodes.len() {
                 return Err(format!(
-                    "binding {} refers to missing OXC node {}",
+                    "binding {} refers to missing tsrs node {}",
                     binding.name, binding.declaration_node_id
                 ));
             }
@@ -213,7 +213,7 @@ impl TachyonMetadata {
         for function in &self.functions {
             if function.node_id.0 as usize >= self.nodes.len() {
                 return Err(format!(
-                    "function metadata refers to missing OXC node {}",
+                    "function metadata refers to missing tsrs node {}",
                     function.node_id.0
                 ));
             }

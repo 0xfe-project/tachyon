@@ -1,8 +1,4 @@
-//! Direct OXC AST to Stack IR lowering.
-//!
-//! This module deliberately shares the existing identifier resolution and
-//! register lowering. OXC nodes emit the same IrOp operations as the QuickJS
-//! parser; no statement/expression compatibility IR is introduced.
+//! Lower the owned execution syntax projected from tsrs into Stack IR.
 
 #![allow(dead_code)]
 
@@ -30,14 +26,14 @@ use crate::engine::compiler::parser::context::{
 };
 use crate::engine::value::{JsString, PrimitiveValue as Value};
 use crate::source::{SourceLocation, SourceLocator, SourceOffset, SourceSpan};
-use tachyon_frontend::oxc::ast::ast::*;
-use tachyon_frontend::oxc::span::GetSpan;
+use tachyon_frontend::syntax::GetSpan;
+use tachyon_frontend::syntax::*;
 
 /// Role a class member plays in the class-definition protocol. The next
-/// `lower_oxc_function` call consumes it: class constructors must be created
+/// `lower_tsrs_function` call consumes it: class constructors must be created
 /// with their flags before the member body is lowered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub(in crate::engine::compiler) enum OxcClassFunctionRole {
+pub(in crate::engine::compiler) enum TsrsClassFunctionRole {
     #[default]
     NotInClass,
     ClassMethod,
@@ -50,7 +46,7 @@ pub(in crate::engine::compiler) enum OxcClassFunctionRole {
 /// ClassElementState. Initializer children are created lazily by the first
 /// element that needs them.
 #[derive(Clone, Debug, Default)]
-struct OxcClassElementState {
+struct TsrsClassElementState {
     instance_initializer: Option<usize>,
     static_initializer: Option<usize>,
     instance_computed_count: usize,
@@ -58,9 +54,9 @@ struct OxcClassElementState {
 }
 
 impl<'source> Parser<'source> {
-    pub(in crate::engine::compiler) fn lower_oxc_program(
+    pub(in crate::engine::compiler) fn lower_tsrs_program(
         &mut self,
-        program: &Program<'_>,
+        program: &Program,
     ) -> Result<(), Error> {
         let strict = self.functions[0].strict
             || program
@@ -78,14 +74,14 @@ impl<'source> Parser<'source> {
             StatementCompletion::Discard
         };
         for directive in &program.directives {
-            if strict && oxc_string_has_legacy_octal_escape(directive.expression.raw.as_deref()) {
+            if strict && tsrs_string_has_legacy_octal_escape(directive.expression.raw.as_deref()) {
                 return Err(Error::syntax(
                     "octal escape sequences are not allowed in strict mode",
-                    self.oxc_span(directive.span)?,
+                    self.tsrs_span(directive.span)?,
                 ));
             }
             let string = JsString::try_from_utf8(directive.expression.value.as_str())?;
-            self.emit_atom_string_at(string, self.oxc_offset(directive.span.start)?)?;
+            self.emit_atom_string_at(string, self.tsrs_offset(directive.span.start)?)?;
             match completion {
                 StatementCompletion::Eval => {
                     if let Some(slot) = self.current_ir().eval_ret_local {
@@ -100,7 +96,7 @@ impl<'source> Parser<'source> {
             }
         }
         for statement in &program.body {
-            self.lower_oxc_statement(statement, completion)?;
+            self.lower_tsrs_statement(statement, completion)?;
         }
         if self.current_ir().eval_ret_local.is_some() {
             self.emit_instruction(Instruction::GetLocal(
@@ -114,7 +110,7 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-    fn oxc_location(&self, offset: usize) -> Result<SourceLocation, Error> {
+    fn tsrs_location(&self, offset: usize) -> Result<SourceLocation, Error> {
         let index = if let Some(index) = self.source_index.get() {
             index
         } else {
@@ -137,29 +133,29 @@ impl<'source> Parser<'source> {
         ))
     }
 
-    fn oxc_span(&self, span: tachyon_frontend::oxc::span::Span) -> Result<Span, Error> {
+    fn tsrs_span(&self, span: tachyon_frontend::syntax::Span) -> Result<Span, Error> {
         Ok(SourceSpan::new(
-            self.oxc_location(span.start as usize)?,
-            self.oxc_location(span.end as usize)?,
+            self.tsrs_location(span.start as usize)?,
+            self.tsrs_location(span.end as usize)?,
         ))
     }
 
-    fn oxc_offset(&self, offset: u32) -> Result<SourceOffset, Error> {
+    fn tsrs_offset(&self, offset: u32) -> Result<SourceOffset, Error> {
         SourceOffset::try_from_usize(offset as usize)
             .map_err(|error| Error::internal(error.to_string()))
     }
     /// Locate the literal async keyword before a function/arrow whose
-    /// OXC span starts after its modifiers. QuickJS FunctionSourceInfo
+    /// tsrs span starts after its modifiers. QuickJS FunctionSourceInfo
     /// (span/definition/range) must point at the keyword itself, but
-    /// OXC MethodDefinition spans start at the static modifier, and an
+    /// tsrs MethodDefinition spans start at the static modifier, and an
     /// inner Function span of a method starts at the open paren. The
     /// scan skips whitespace, line and block comments, and the static
     /// modifier, and demands an unescaped async word: an escaped
     /// backslash-u spelling is not the keyword.
     fn find_async_keyword(
         &self,
-        span: tachyon_frontend::oxc::span::Span,
-    ) -> Result<Option<tachyon_frontend::oxc::span::Span>, Error> {
+        span: tachyon_frontend::syntax::Span,
+    ) -> Result<Option<tachyon_frontend::syntax::Span>, Error> {
         let source = self.lexer.source();
         let mut offset = span.start as usize;
         loop {
@@ -197,7 +193,7 @@ impl<'source> Parser<'source> {
                 .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$')
         {
             let start = offset as u32;
-            Ok(Some(tachyon_frontend::oxc::span::Span::new(
+            Ok(Some(tachyon_frontend::syntax::Span::new(
                 start,
                 start + "async".len() as u32,
             )))
@@ -206,46 +202,46 @@ impl<'source> Parser<'source> {
         }
     }
 
-    fn oxc_unsupported<T>(
+    fn tsrs_unsupported<T>(
         &self,
-        span: tachyon_frontend::oxc::span::Span,
+        span: tachyon_frontend::syntax::Span,
         name: &str,
     ) -> Result<T, Error> {
         Err(Error::unsupported(
-            format!("OXC frontend does not support {name} yet"),
-            self.oxc_span(span)?,
+            format!("tsrs frontend does not support {name} yet"),
+            self.tsrs_span(span)?,
         ))
     }
 
-    fn lower_oxc_statements(
+    fn lower_tsrs_statements(
         &mut self,
-        statements: &[Statement<'_>],
+        statements: &[Statement],
         completion: StatementCompletion,
     ) -> Result<(), Error> {
         for statement in statements {
-            self.lower_oxc_statement(statement, completion)?;
+            self.lower_tsrs_statement(statement, completion)?;
         }
         Ok(())
     }
 
-    fn lower_oxc_statement(
+    fn lower_tsrs_statement(
         &mut self,
-        statement: &Statement<'_>,
+        statement: &Statement,
         completion: StatementCompletion,
     ) -> Result<(), Error> {
-        self.oxc_check_lowering_stack(statement.span())?;
+        self.tsrs_check_lowering_stack(statement.span())?;
         match statement {
             Statement::EmptyStatement(_) | Statement::DebuggerStatement(_) => Ok(()),
             Statement::ExpressionStatement(statement) => {
-                self.lower_oxc_expression(&statement.expression)?;
+                self.lower_tsrs_expression(&statement.expression)?;
                 match completion {
                     StatementCompletion::Eval => {
                         let local = self.current_ir().eval_ret_local.ok_or_else(|| {
-                            Error::internal("OXC eval completion requested outside a script")
+                            Error::internal("tsrs eval completion requested outside a script")
                         })?;
                         self.emit_instruction_at(
                             Instruction::PutLocal(local),
-                            self.oxc_offset(statement.span.start)?,
+                            self.tsrs_offset(statement.span.start)?,
                         )?;
                     }
                     StatementCompletion::Discard => {
@@ -255,7 +251,7 @@ impl<'source> Parser<'source> {
                 Ok(())
             }
             Statement::VariableDeclaration(declaration) => {
-                self.lower_oxc_variable_declaration(declaration)
+                self.lower_tsrs_variable_declaration(declaration)
             }
             Statement::BlockStatement(block) => {
                 if block.body.is_empty() {
@@ -263,7 +259,7 @@ impl<'source> Parser<'source> {
                 }
                 let scope =
                     self.push_scope(crate::engine::compiler::model::scope::ScopeKind::Block);
-                let result = self.lower_oxc_statements(&block.body, completion);
+                let result = self.lower_tsrs_statements(&block.body, completion);
                 self.pop_scope(scope)?;
                 result
             }
@@ -276,17 +272,17 @@ impl<'source> Parser<'source> {
                 }
                 let if_scope = self.push_scope(ScopeKind::If);
                 let result = (|| {
-                    self.lower_oxc_expression(&statement.test)?;
+                    self.lower_tsrs_expression(&statement.test)?;
                     let otherwise = self.emit_instruction_at(
                         Instruction::IfFalse(u32::MAX),
-                        self.oxc_offset(statement.span.start)?,
+                        self.tsrs_offset(statement.span.start)?,
                     )?;
-                    self.lower_oxc_statement(&statement.consequent, completion)?;
+                    self.lower_tsrs_statement(&statement.consequent, completion)?;
                     if let Some(alternate) = &statement.alternate {
                         let end = self.emit_instruction(Instruction::Goto(u32::MAX))?;
                         let alternate_start = self.current_ir().ops.len();
                         self.patch_jump(otherwise, alternate_start)?;
-                        self.lower_oxc_statement(alternate, completion)?;
+                        self.lower_tsrs_statement(alternate, completion)?;
                         let end_target = self.current_ir().ops.len();
                         self.patch_jump(end, end_target)
                     } else {
@@ -306,13 +302,13 @@ impl<'source> Parser<'source> {
                 }
                 let entry = self.current_ir().context.stack_depth;
                 let start = self.current_ir().ops.len();
-                self.lower_oxc_expression(&statement.test)?;
+                self.lower_tsrs_expression(&statement.test)?;
                 let exit = self.emit_instruction_at(
                     Instruction::IfFalse(u32::MAX),
-                    self.oxc_offset(statement.span.start)?,
+                    self.tsrs_offset(statement.span.start)?,
                 )?;
                 self.push_loop_control(entry, None);
-                self.lower_oxc_statement(&statement.body, completion)?;
+                self.lower_tsrs_statement(&statement.body, completion)?;
                 self.emit_instruction(Instruction::Goto(start as u32))?;
                 let control = self.pop_break_control()?;
                 let end = self.current_ir().ops.len();
@@ -335,12 +331,12 @@ impl<'source> Parser<'source> {
                 let entry = self.current_ir().context.stack_depth;
                 let start = self.current_ir().ops.len();
                 self.push_loop_control(entry, None);
-                self.lower_oxc_statement(&statement.body, completion)?;
+                self.lower_tsrs_statement(&statement.body, completion)?;
                 let test = self.current_ir().ops.len();
-                self.lower_oxc_expression(&statement.test)?;
+                self.lower_tsrs_expression(&statement.test)?;
                 self.emit_instruction_at(
                     Instruction::IfTrue(start as u32),
-                    self.oxc_offset(statement.span.start)?,
+                    self.tsrs_offset(statement.span.start)?,
                 )?;
                 let control = self.pop_break_control()?;
                 let end = self.current_ir().ops.len();
@@ -353,10 +349,10 @@ impl<'source> Parser<'source> {
                 Ok(())
             }
             Statement::ThrowStatement(statement) => {
-                self.lower_oxc_expression(&statement.argument)?;
+                self.lower_tsrs_expression(&statement.argument)?;
                 self.emit_instruction_at(
                     Instruction::Throw,
-                    self.oxc_offset(statement.span.start)?,
+                    self.tsrs_offset(statement.span.start)?,
                 )?;
                 Ok(())
             }
@@ -366,49 +362,49 @@ impl<'source> Parser<'source> {
                 {
                     return Err(Error::syntax(
                         "return in a static initializer block",
-                        self.oxc_span(statement.span)?,
+                        self.tsrs_span(statement.span)?,
                     ));
                 }
                 if self.current_ir().eval_ret_local.is_some() {
                     return Err(Error::syntax(
                         "return not in a function",
-                        self.oxc_span(statement.span)?,
+                        self.tsrs_span(statement.span)?,
                     ));
                 }
                 let statement_depth = self.current_ir().context.stack_depth;
                 let has_value = statement.argument.is_some();
                 if let Some(argument) = &statement.argument {
-                    self.lower_oxc_expression(argument)?;
+                    self.lower_tsrs_expression(argument)?;
                 } else {
                     self.emit_instruction(Instruction::Undefined)?;
                 }
-                let span = self.oxc_span(statement.span)?;
+                let span = self.tsrs_span(statement.span)?;
                 self.emit_return_completion(span, has_value)?;
                 self.current_ir_mut().context.stack_depth = statement_depth;
                 Ok(())
             }
             Statement::FunctionDeclaration(function) => {
-                self.lower_oxc_function_declaration(function)
+                self.lower_tsrs_function_declaration(function)
             }
-            Statement::ClassDeclaration(class) => self.lower_oxc_class(class, false),
-            Statement::ForStatement(statement) => self.lower_oxc_for(statement, completion),
-            Statement::ForInStatement(statement) => self.lower_oxc_for_in(statement, completion),
-            Statement::ForOfStatement(statement) => self.lower_oxc_for_of(statement, completion),
-            Statement::SwitchStatement(statement) => self.lower_oxc_switch(statement, completion),
-            Statement::TryStatement(statement) => self.lower_oxc_try(statement, completion),
+            Statement::ClassDeclaration(class) => self.lower_tsrs_class(class, false),
+            Statement::ForStatement(statement) => self.lower_tsrs_for(statement, completion),
+            Statement::ForInStatement(statement) => self.lower_tsrs_for_in(statement, completion),
+            Statement::ForOfStatement(statement) => self.lower_tsrs_for_of(statement, completion),
+            Statement::SwitchStatement(statement) => self.lower_tsrs_switch(statement, completion),
+            Statement::TryStatement(statement) => self.lower_tsrs_try(statement, completion),
             Statement::BreakStatement(statement) => {
                 let label = statement
                     .label
                     .as_ref()
                     .map(|l| self.names.intern(l.name.as_str()));
-                self.lower_oxc_loop_jump(statement.span, false, label)
+                self.lower_tsrs_loop_jump(statement.span, false, label)
             }
             Statement::ContinueStatement(statement) => {
                 let label = statement
                     .label
                     .as_ref()
                     .map(|l| self.names.intern(l.name.as_str()));
-                self.lower_oxc_loop_jump(statement.span, true, label)
+                self.lower_tsrs_loop_jump(statement.span, true, label)
             }
             Statement::LabeledStatement(statement) => {
                 if statement.label.name.as_str() == "await"
@@ -416,39 +412,39 @@ impl<'source> Parser<'source> {
                 {
                     return Err(Error::syntax(
                         "unexpected 'await' keyword",
-                        self.oxc_span(statement.label.span)?,
+                        self.tsrs_span(statement.label.span)?,
                     ));
                 }
-                self.lower_oxc_labelled(statement, completion)
+                self.lower_tsrs_labelled(statement, completion)
             }
             Statement::WithStatement(statement) => {
                 if self.current_ir().strict {
                     return Err(Error::syntax(
                         "strict mode code cannot include a with statement",
-                        self.oxc_span(statement.span)?,
+                        self.tsrs_span(statement.span)?,
                     ));
                 }
-                self.oxc_unsupported(statement.span(), "with statements")
+                self.tsrs_unsupported(statement.span(), "with statements")
             }
             Statement::ImportDeclaration(declaration) => {
-                self.lower_oxc_import_declaration(declaration)
+                self.lower_tsrs_import_declaration(declaration)
             }
             Statement::ExportNamedDeclaration(declaration) => {
-                self.lower_oxc_export_named_declaration(declaration)
+                self.lower_tsrs_export_named_declaration(declaration)
             }
             Statement::ExportDefaultDeclaration(declaration) => {
-                self.lower_oxc_export_default_declaration(declaration)
+                self.lower_tsrs_export_default_declaration(declaration)
             }
             Statement::ExportAllDeclaration(declaration) => {
-                self.lower_oxc_export_all_declaration(declaration)
+                self.lower_tsrs_export_all_declaration(declaration)
             }
-            _ => self.oxc_unsupported(statement.span(), "this statement"),
+            _ => self.tsrs_unsupported(statement.span(), "this statement"),
         }
     }
 
     /// `import.meta` and `new.target`.
-    fn lower_oxc_meta_property(&mut self, meta: &MetaProperty<'_>) -> Result<(), Error> {
-        let span = self.oxc_span(meta.span)?;
+    fn lower_tsrs_meta_property(&mut self, meta: &MetaProperty) -> Result<(), Error> {
+        let span = self.tsrs_span(meta.span)?;
         if meta.meta.name.as_str() == "new" && meta.property.name.as_str() == "target" {
             let mut cursor = Some(self.current_function);
             let allowed = loop {
@@ -479,7 +475,7 @@ impl<'source> Parser<'source> {
                 ));
             }
             let name = self
-                .oxc_pseudo_name(crate::engine::compiler::pseudo_binding::NEW_TARGET_LOCAL_NAME);
+                .tsrs_pseudo_name(crate::engine::compiler::pseudo_binding::NEW_TARGET_LOCAL_NAME);
             self.emit_identifier(name, span, IdentifierAccess::Get)?;
             return Ok(());
         }
@@ -564,33 +560,33 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-    // === OXC module declaration lowering ===
+    // === tsrs module declaration lowering ===
     //
     // These functions drive the IrModule record restored in
     // `compiler::module`. The token parser's parse_module_* paths are their
-    // semantic reference; spans come from OXC nodes instead of the lexer's
+    // semantic reference; spans come from tsrs nodes instead of the lexer's
     // current-token positions.
 
     /// `import ...` / `import {...} from ...` declarations.
-    fn lower_oxc_import_declaration(
+    fn lower_tsrs_import_declaration(
         &mut self,
-        declaration: &ImportDeclaration<'_>,
+        declaration: &ImportDeclaration,
     ) -> Result<(), Error> {
         if declaration.phase.is_some() {
-            return self.oxc_unsupported(declaration.span, "import phase specifiers");
+            return self.tsrs_unsupported(declaration.span, "import phase specifiers");
         }
         if declaration.import_kind == ImportOrExportKind::Type {
-            return self.oxc_unsupported(declaration.span, "type-only imports");
+            return self.tsrs_unsupported(declaration.span, "type-only imports");
         }
         let request =
-            self.add_oxc_module_request(&declaration.source, declaration.with_clause.as_deref())?;
+            self.add_tsrs_module_request(&declaration.source, declaration.with_clause.as_deref())?;
         let mut imports: Vec<(module::ModuleBindingId, ModuleImportName)> = Vec::new();
         if let Some(specifiers) = &declaration.specifiers {
             for specifier in specifiers {
                 match specifier {
                     ImportDeclarationSpecifier::ImportDefaultSpecifier(specifier) => {
                         let (name, span, diagnostic_span) =
-                            self.oxc_module_local_binding_parts(&specifier.local)?;
+                            self.tsrs_module_local_binding_parts(&specifier.local)?;
                         let binding = self.register_module_import_binding(
                             name,
                             span,
@@ -604,15 +600,15 @@ impl<'source> Parser<'source> {
                     }
                     ImportDeclarationSpecifier::ImportNamespaceSpecifier(specifier) => {
                         let (name, span, diagnostic_span) =
-                            self.oxc_module_local_binding_parts(&specifier.local)?;
+                            self.tsrs_module_local_binding_parts(&specifier.local)?;
                         let binding =
                             self.register_module_import_binding(name, span, diagnostic_span, true)?;
                         imports.push((binding, ModuleImportName::Namespace));
                     }
                     ImportDeclarationSpecifier::ImportSpecifier(specifier) => {
-                        let import_name = self.oxc_module_exported_name(&specifier.imported)?;
+                        let import_name = self.tsrs_module_exported_name(&specifier.imported)?;
                         let (name, span, diagnostic_span) =
-                            self.oxc_module_local_binding_parts(&specifier.local)?;
+                            self.tsrs_module_local_binding_parts(&specifier.local)?;
                         let binding = self.register_module_import_binding(
                             name,
                             span,
@@ -640,42 +636,42 @@ impl<'source> Parser<'source> {
     }
 
     /// `export` with a declaration, a clause, or a re-export clause.
-    fn lower_oxc_export_named_declaration(
+    fn lower_tsrs_export_named_declaration(
         &mut self,
-        declaration: &ExportNamedDeclaration<'_>,
+        declaration: &ExportNamedDeclaration,
     ) -> Result<(), Error> {
         if declaration.export_kind == ImportOrExportKind::Type {
-            return self.oxc_unsupported(declaration.span, "type-only exports");
+            return self.tsrs_unsupported(declaration.span, "type-only exports");
         }
         if let Some(exported) = &declaration.declaration {
             return match exported {
                 Declaration::VariableDeclaration(variable) => self
-                    .with_oxc_module_declaration_export(ModuleDeclarationExport::Named, |parser| {
-                        parser.lower_oxc_variable_declaration(variable)
-                    }),
+                    .with_tsrs_module_declaration_export(
+                        ModuleDeclarationExport::Named,
+                        |parser| parser.lower_tsrs_variable_declaration(variable),
+                    ),
                 Declaration::FunctionDeclaration(function) => self
-                    .lower_oxc_module_function_declaration(
+                    .lower_tsrs_module_function_declaration(
                         function,
                         ModuleDeclarationExport::Named,
                     ),
-                Declaration::ClassDeclaration(class) => self
-                    .with_oxc_module_declaration_export(ModuleDeclarationExport::Named, |parser| {
-                        parser.lower_oxc_class(class, false)
-                    }),
-                _ => self.oxc_unsupported(exported.span(), "this exported declaration"),
+                Declaration::ClassDeclaration(class) => self.with_tsrs_module_declaration_export(
+                    ModuleDeclarationExport::Named,
+                    |parser| parser.lower_tsrs_class(class, false),
+                ),
             };
         }
         match &declaration.source {
             Some(source) => {
                 let request =
-                    self.add_oxc_module_request(source, declaration.with_clause.as_deref())?;
+                    self.add_tsrs_module_request(source, declaration.with_clause.as_deref())?;
                 for specifier in &declaration.specifiers {
                     // With a `from` clause the local position names the
                     // imported binding: an IdentifierName (including
                     // keywords such as `default`) or a string literal.
-                    let import_name = self.oxc_module_exported_name(&specifier.local)?;
-                    let export_name = self.oxc_module_exported_name(&specifier.exported)?;
-                    let span = self.oxc_span(specifier.span)?;
+                    let import_name = self.tsrs_module_exported_name(&specifier.local)?;
+                    let export_name = self.tsrs_module_exported_name(&specifier.exported)?;
+                    let span = self.tsrs_span(specifier.span)?;
                     self.module_ir_mut()?.add_indirect_export(
                         export_name,
                         ModuleExportTarget::Indirect {
@@ -700,12 +696,12 @@ impl<'source> Parser<'source> {
                         ModuleExportName::StringLiteral(_) => {
                             return Err(Error::syntax(
                                 "identifier expected",
-                                self.oxc_span(specifier.local.span())?,
+                                self.tsrs_span(specifier.local.span())?,
                             ));
                         }
                     };
-                    let export_name = self.oxc_module_exported_name(&specifier.exported)?;
-                    let span = self.oxc_span(specifier.span)?;
+                    let export_name = self.tsrs_module_exported_name(&specifier.exported)?;
+                    let span = self.tsrs_span(specifier.span)?;
                     self.module_ir_mut()?
                         .add_local_export(local_name, export_name, span)?;
                 }
@@ -715,31 +711,31 @@ impl<'source> Parser<'source> {
     }
 
     /// `export default ...`: function/class declaration or expression form.
-    fn lower_oxc_export_default_declaration(
+    fn lower_tsrs_export_default_declaration(
         &mut self,
-        declaration: &ExportDefaultDeclaration<'_>,
+        declaration: &ExportDefaultDeclaration,
     ) -> Result<(), Error> {
-        let export_span = self.oxc_span(declaration.span)?;
-        let declaration_span = self.oxc_span(declaration.declaration.span())?;
+        let export_span = self.tsrs_span(declaration.span)?;
+        let declaration_span = self.tsrs_span(declaration.declaration.span())?;
         match &declaration.declaration {
             ExportDefaultDeclarationKind::FunctionDeclaration(function) => self
-                .lower_oxc_module_function_declaration(function, ModuleDeclarationExport::Default),
+                .lower_tsrs_module_function_declaration(function, ModuleDeclarationExport::Default),
             ExportDefaultDeclarationKind::ClassDeclaration(class) => {
-                self.lower_oxc_default_class_declaration(class, export_span, declaration_span)
+                self.lower_tsrs_default_class_declaration(class, export_span, declaration_span)
             }
             _ => {
                 let Some(expression) = declaration.declaration.as_expression() else {
                     return self
-                        .oxc_unsupported(declaration.declaration.span(), "this default export");
+                        .tsrs_unsupported(declaration.declaration.span(), "this default export");
                 };
-                self.lower_oxc_expression(expression)?;
-                if oxc_is_anonymous_function_definition(expression) {
+                self.lower_tsrs_expression(expression)?;
+                if tsrs_is_anonymous_function_definition(expression) {
                     let name = self.add_constant(IrConstant::Primitive(Value::String(
                         JsString::from_static("default"),
                     )))?;
                     self.emit_instruction_at(
                         Instruction::SetName(name),
-                        self.oxc_offset(expression.span().start)?,
+                        self.tsrs_offset(expression.span().start)?,
                     )?;
                 }
                 let default_name = self.pseudo_name(MODULE_DEFAULT_BINDING_NAME);
@@ -772,12 +768,12 @@ impl<'source> Parser<'source> {
     }
 
     /// `export * from ...` / `export * as name from ...`.
-    fn lower_oxc_export_all_declaration(
+    fn lower_tsrs_export_all_declaration(
         &mut self,
-        declaration: &ExportAllDeclaration<'_>,
+        declaration: &ExportAllDeclaration,
     ) -> Result<(), Error> {
         let request =
-            self.add_oxc_module_request(&declaration.source, declaration.with_clause.as_deref())?;
+            self.add_tsrs_module_request(&declaration.source, declaration.with_clause.as_deref())?;
         match &declaration.exported {
             Some(exported) => {
                 // Pinned QuickJS 2026-06-04 accepts IdentifierName here,
@@ -786,11 +782,11 @@ impl<'source> Parser<'source> {
                 let ModuleExportName::IdentifierName(identifier) = exported else {
                     return Err(Error::syntax(
                         "identifier expected",
-                        self.oxc_span(exported.span())?,
+                        self.tsrs_span(exported.span())?,
                     ));
                 };
                 let export_name = JsString::try_from_utf8(identifier.name.as_str())?;
-                let span = self.oxc_span(identifier.span)?;
+                let span = self.tsrs_span(identifier.span)?;
                 self.module_ir_mut()?.add_indirect_export(
                     export_name,
                     ModuleExportTarget::Indirect {
@@ -812,12 +808,12 @@ impl<'source> Parser<'source> {
     /// Shared request registration for every module declaration: decodes the
     /// source string with the QuickJS string lexer (escapes and lone
     /// surrogate carriers included) and validates the `with` clause.
-    fn add_oxc_module_request(
+    fn add_tsrs_module_request(
         &mut self,
-        source: &StringLiteral<'_>,
-        with_clause: Option<&WithClause<'_>>,
+        source: &StringLiteral,
+        with_clause: Option<&WithClause>,
     ) -> Result<ModuleRequestIndex, Error> {
-        let specifier = self.decode_oxc_string_literal(source.span)?;
+        let specifier = self.decode_tsrs_string_literal(source.span)?;
         let attributes = match with_clause {
             None => ModuleImportAttributes::Absent,
             Some(clause) => {
@@ -828,17 +824,17 @@ impl<'source> Parser<'source> {
                             JsString::try_from_utf8(identifier.name.as_str())?
                         }
                         ImportAttributeKey::StringLiteral(literal) => {
-                            self.decode_oxc_string_literal(literal.span)?
+                            self.decode_tsrs_string_literal(literal.span)?
                         }
                     };
-                    let value = self.decode_oxc_string_literal(attribute.value.span)?;
+                    let value = self.decode_tsrs_string_literal(attribute.value.span)?;
                     // QuickJS checks for the duplicate while the value token
                     // is current, after proving that it is a StringLiteral.
                     if attributes
                         .iter()
                         .any(|attribute: &ModuleImportAttribute| attribute.key == key)
                     {
-                        let span = self.oxc_span(attribute.value.span)?;
+                        let span = self.tsrs_span(attribute.value.span)?;
                         return Err(Error::syntax("duplicate with key", span));
                     }
                     attributes.push(ModuleImportAttribute { key, value });
@@ -862,12 +858,12 @@ impl<'source> Parser<'source> {
     /// Local binding identifier of an import specifier. The diagnostic span
     /// reproduces QuickJS `add_import`'s current-token position, which the
     /// token parser observed only after advancing past the identifier.
-    fn oxc_module_local_binding_parts(
+    fn tsrs_module_local_binding_parts(
         &mut self,
-        identifier: &BindingIdentifier<'_>,
+        identifier: &BindingIdentifier,
     ) -> Result<(NameId, Span, Span), Error> {
         let name = self.names.intern(identifier.name.as_str());
-        let span = self.oxc_span(identifier.span)?;
+        let span = self.tsrs_span(identifier.span)?;
         let diagnostic_span = self.next_significant_token_span(span)?;
         Ok((name, span, diagnostic_span))
     }
@@ -875,7 +871,7 @@ impl<'source> Parser<'source> {
     /// Exported/imported name position: IdentifierName verbatim, or a string
     /// literal decoded with the QuickJS lexer and rejected on unpaired
     /// surrogates.
-    fn oxc_module_exported_name(&mut self, name: &ModuleExportName<'_>) -> Result<JsString, Error> {
+    fn tsrs_module_exported_name(&mut self, name: &ModuleExportName) -> Result<JsString, Error> {
         match name {
             ModuleExportName::IdentifierName(identifier) => {
                 Ok(JsString::try_from_utf8(identifier.name.as_str())?)
@@ -887,8 +883,8 @@ impl<'source> Parser<'source> {
                 Ok(JsString::try_from_utf8(identifier.name.as_str())?)
             }
             ModuleExportName::StringLiteral(literal) => {
-                let span = self.oxc_span(literal.span)?;
-                let decoded = self.decode_oxc_string_literal(literal.span)?;
+                let span = self.tsrs_span(literal.span)?;
+                let decoded = self.decode_tsrs_string_literal(literal.span)?;
                 let units: Vec<u16> = decoded.utf16_units().collect();
                 if String::from_utf16(&units).is_err() {
                     return Err(Error::syntax("contains unpaired surrogate", span));
@@ -930,22 +926,22 @@ impl<'source> Parser<'source> {
             }
             break;
         }
-        let location = self.oxc_location(offset)?;
+        let location = self.tsrs_location(offset)?;
         Ok(SourceSpan::new(location, location))
     }
 
-    /// Decode a committed OXC string literal through the QuickJS lexer so
+    /// Decode a committed tsrs string literal through the QuickJS lexer so
     /// escape sequences and lone-surrogate carriers match the token parser.
-    fn decode_oxc_string_literal(
+    fn decode_tsrs_string_literal(
         &self,
-        span: tachyon_frontend::oxc::span::Span,
+        span: tachyon_frontend::syntax::Span,
     ) -> Result<JsString, Error> {
-        let position = self.oxc_location(span.start as usize)?;
+        let position = self.tsrs_location(span.start as usize)?;
         let decoded = self
             .lexer
             .decode_string_literal(position)
             .map_err(|error| {
-                let span = self.oxc_span(span).unwrap_or_default();
+                let span = self.tsrs_span(span).unwrap_or_default();
                 Error::new(ErrorKind::Syntax, error.to_string()).with_span(span)
             })?;
         JsString::try_from_utf16_slice(&decoded.utf16)
@@ -956,9 +952,9 @@ impl<'source> Parser<'source> {
     /// statement path and both export forms. Ported from the legacy
     /// `parse_module_function_declaration`: the declaration publishes a
     /// link-time initializer instead of body bytecode.
-    fn lower_oxc_module_function_declaration(
+    fn lower_tsrs_module_function_declaration(
         &mut self,
-        function: &Function<'_>,
+        function: &Function,
         export: ModuleDeclarationExport,
     ) -> Result<(), Error> {
         if !matches!(self.current_ir().kind, FunctionKind::Module) {
@@ -972,7 +968,7 @@ impl<'source> Parser<'source> {
             .map(|identifier| -> Result<(NameId, Span), Error> {
                 Ok((
                     self.names.intern(identifier.name.as_str()),
-                    self.oxc_span(identifier.span)?,
+                    self.tsrs_span(identifier.span)?,
                 ))
             })
             .transpose()?;
@@ -980,7 +976,7 @@ impl<'source> Parser<'source> {
             Some((name, span)) => (name, span),
             None => (
                 self.pseudo_name(MODULE_DEFAULT_BINDING_NAME),
-                self.oxc_span(function.span)?,
+                self.tsrs_span(function.span)?,
             ),
         };
         // Module code is strict: a `yield`-named function declaration is
@@ -996,7 +992,7 @@ impl<'source> Parser<'source> {
         // function name (the parameter list header).
         let redefinition_span = match &function.id {
             Some(identifier) => {
-                self.next_significant_token_span(self.oxc_span(identifier.span)?)?
+                self.next_significant_token_span(self.tsrs_span(identifier.span)?)?
             }
             None => declaration_span,
         };
@@ -1031,7 +1027,7 @@ impl<'source> Parser<'source> {
                 redefinition_span,
             ));
         }
-        let constant = self.lower_oxc_function(function, FunctionKind::Ordinary)?;
+        let constant = self.lower_tsrs_function(function, FunctionKind::Ordinary)?;
         let inferred_name = if source_name.is_none() {
             let name = self.add_constant(IrConstant::Primitive(Value::String(
                 JsString::from_static("default"),
@@ -1102,9 +1098,9 @@ impl<'source> Parser<'source> {
     /// initializing the `*default*` cell. The authored class name stays a
     /// class-local binding; the runtime class name is the authored name or
     /// `"default"` for anonymous classes.
-    fn lower_oxc_default_class_declaration(
+    fn lower_tsrs_default_class_declaration(
         &mut self,
-        class: &Class<'_>,
+        class: &Class,
         export_span: Span,
         declaration_span: Span,
     ) -> Result<(), Error> {
@@ -1127,7 +1123,7 @@ impl<'source> Parser<'source> {
             Some(identifier) => JsString::try_from_utf8(identifier.name.as_str())?,
             None => JsString::from_static("default"),
         };
-        self.lower_oxc_class_named(class, true, display_name)?;
+        self.lower_tsrs_class_named(class, true, display_name)?;
         self.emit_identifier(default_name, declaration_span, IdentifierAccess::Initialize)?;
         let actual_name = self.module_ir_mut()?.binding(binding)?.name;
         self.module_ir_mut()?.add_local_export(
@@ -1137,9 +1133,9 @@ impl<'source> Parser<'source> {
         )
     }
 
-    fn lower_oxc_loop_jump(
+    fn lower_tsrs_loop_jump(
         &mut self,
-        statement: tachyon_frontend::oxc::span::Span,
+        statement: tachyon_frontend::syntax::Span,
         is_continue: bool,
         label: Option<NameId>,
     ) -> Result<(), Error> {
@@ -1180,7 +1176,7 @@ impl<'source> Parser<'source> {
                 } else {
                     "break must be inside loop or switch"
                 },
-                self.oxc_span(statement)?,
+                self.tsrs_span(statement)?,
             ));
         };
         let source_depth = self.current_ir().context.stack_depth;
@@ -1281,9 +1277,9 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-    fn lower_oxc_labelled(
+    fn lower_tsrs_labelled(
         &mut self,
-        statement: &tachyon_frontend::oxc::ast::ast::LabeledStatement<'_>,
+        statement: &tachyon_frontend::syntax::LabeledStatement,
         completion: StatementCompletion,
     ) -> Result<(), Error> {
         use crate::engine::compiler::parser::context::{BreakControlContext, BreakControlKind};
@@ -1297,7 +1293,7 @@ impl<'source> Parser<'source> {
         {
             return Err(Error::syntax(
                 "duplicate label name",
-                self.oxc_span(statement.label.span)?,
+                self.tsrs_span(statement.label.span)?,
             ));
         }
         let entry_depth = self.current_ir().context.stack_depth;
@@ -1311,7 +1307,7 @@ impl<'source> Parser<'source> {
             | Statement::ForInStatement(_)
             | Statement::ForOfStatement(_) => {
                 self.pending_label = Some(label_str);
-                return self.lower_oxc_statement(&statement.body, completion);
+                return self.lower_tsrs_statement(&statement.body, completion);
             }
             _ => {}
         }
@@ -1332,18 +1328,18 @@ impl<'source> Parser<'source> {
         let result = if let Statement::FunctionDeclaration(function) = &statement.body {
             if self.current_ir().context.current_scope == self.current_ir().body_scope {
                 if matches!(self.current_ir().kind, FunctionKind::Script) {
-                    self.lower_oxc_program_labelled_function_declaration(function)
+                    self.lower_tsrs_program_labelled_function_declaration(function)
                 } else {
                     let block_scope = self.push_scope(ScopeKind::Block);
-                    let res = self.lower_oxc_function_declaration(function);
+                    let res = self.lower_tsrs_function_declaration(function);
                     self.pop_scope(block_scope)?;
                     res
                 }
             } else {
-                self.lower_oxc_function_declaration(function)
+                self.lower_tsrs_function_declaration(function)
             }
         } else {
-            self.lower_oxc_statement(&statement.body, completion)
+            self.lower_tsrs_statement(&statement.body, completion)
         };
 
         let control = self
@@ -1359,18 +1355,18 @@ impl<'source> Parser<'source> {
         result
     }
 
-    fn lower_oxc_template_literal(&mut self, template: &TemplateLiteral<'_>) -> Result<(), Error> {
+    fn lower_tsrs_template_literal(&mut self, template: &TemplateLiteral) -> Result<(), Error> {
         let quasis = &template.quasis;
         let expressions = &template.expressions;
         let head = &quasis[0];
         let head_cooked = head.value.cooked.as_deref().ok_or_else(|| {
             Error::syntax(
                 "malformed escape sequence in string literal",
-                self.oxc_span(head.span).unwrap_or_default(),
+                self.tsrs_span(head.span).unwrap_or_default(),
             )
         })?;
         self.emit_atom_string(JsString::try_from_utf8(head_cooked)?)?;
-        if head.tail {
+        if expressions.is_empty() {
             return Ok(());
         }
 
@@ -1380,13 +1376,13 @@ impl<'source> Parser<'source> {
         self.emit_instruction(Instruction::GetField2(concat_key))?;
         let mut argument_count: u32 = 0;
         for (i, expression) in expressions.iter().enumerate() {
-            self.lower_oxc_expression(expression)?;
+            self.lower_tsrs_expression(expression)?;
             argument_count += 1;
             let quasi = &quasis[i + 1];
             let quasi_cooked = quasi.value.cooked.as_deref().ok_or_else(|| {
                 Error::syntax(
                     "malformed escape sequence in string literal",
-                    self.oxc_span(quasi.span).unwrap_or_default(),
+                    self.tsrs_span(quasi.span).unwrap_or_default(),
                 )
             })?;
             if !quasi_cooked.is_empty() {
@@ -1401,9 +1397,9 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-    fn lower_oxc_tagged_template(
+    fn lower_tsrs_tagged_template(
         &mut self,
-        tagged: &TaggedTemplateExpression<'_>,
+        tagged: &TaggedTemplateExpression,
     ) -> Result<(), Error> {
         let mut unwrapped_tag = &tagged.tag;
         while let Expression::ParenthesizedExpression(paren) = unwrapped_tag {
@@ -1413,7 +1409,7 @@ impl<'source> Parser<'source> {
             unwrapped_tag,
             Expression::StaticMemberExpression(_) | Expression::ComputedMemberExpression(_)
         );
-        self.lower_oxc_expression(&tagged.tag)?;
+        self.lower_tsrs_expression(&tagged.tag)?;
         if method {
             let last =
                 self.current_ir().ops.len().checked_sub(1).ok_or_else(|| {
@@ -1454,7 +1450,7 @@ impl<'source> Parser<'source> {
         )))?;
         self.emit(IrOp::PushConstant(site))?;
         for expression in &tagged.quasi.expressions {
-            self.lower_oxc_expression(expression)?;
+            self.lower_tsrs_expression(expression)?;
         }
         let argument_count = (1 + tagged.quasi.expressions.len()) as u32;
         self.emit_at(
@@ -1462,14 +1458,14 @@ impl<'source> Parser<'source> {
                 argument_count,
                 method,
             },
-            self.oxc_offset(tagged.span.start)?,
+            self.tsrs_offset(tagged.span.start)?,
         )?;
         Ok(())
     }
 
-    fn lower_oxc_for(
+    fn lower_tsrs_for(
         &mut self,
-        statement: &ForStatement<'_>,
+        statement: &ForStatement,
         completion: StatementCompletion,
     ) -> Result<(), Error> {
         use crate::engine::compiler::model::scope::ScopeKind;
@@ -1486,9 +1482,9 @@ impl<'source> Parser<'source> {
         let scope = self.push_scope(ScopeKind::For);
         if let Some(init) = &statement.init {
             if let ForStatementInit::VariableDeclaration(declaration) = init {
-                self.lower_oxc_variable_declaration(declaration)?;
+                self.lower_tsrs_variable_declaration(declaration)?;
             } else if let Some(expression) = init.as_expression() {
-                self.lower_oxc_expression(expression)?;
+                self.lower_tsrs_expression(expression)?;
                 self.emit_instruction(Instruction::Drop)?;
             }
             self.emit_scope_closures(scope, outer_scope)?;
@@ -1496,17 +1492,17 @@ impl<'source> Parser<'source> {
         let entry = self.current_ir().context.stack_depth;
         let start = self.current_ir().ops.len();
         let exit = if let Some(test) = &statement.test {
-            self.lower_oxc_expression(test)?;
+            self.lower_tsrs_expression(test)?;
             Some(self.emit_instruction(Instruction::IfFalse(u32::MAX))?)
         } else {
             None
         };
         self.push_loop_control(entry, None);
-        self.lower_oxc_statement(&statement.body, completion)?;
+        self.lower_tsrs_statement(&statement.body, completion)?;
         self.emit_scope_closures(scope, outer_scope)?;
         let update = self.current_ir().ops.len();
         if let Some(update_expression) = &statement.update {
-            self.lower_oxc_expression(update_expression)?;
+            self.lower_tsrs_expression(update_expression)?;
             self.emit_instruction(Instruction::Drop)?;
         }
         self.emit_instruction(Instruction::Goto(start as u32))?;
@@ -1525,12 +1521,12 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-    fn lower_oxc_for_in(
+    fn lower_tsrs_for_in(
         &mut self,
-        statement: &ForInStatement<'_>,
+        statement: &ForInStatement,
         completion: StatementCompletion,
     ) -> Result<(), Error> {
-        self.lower_oxc_for_in_of(
+        self.lower_tsrs_for_in_of(
             true,
             false,
             statement.span,
@@ -1541,12 +1537,12 @@ impl<'source> Parser<'source> {
         )
     }
 
-    fn lower_oxc_for_of(
+    fn lower_tsrs_for_of(
         &mut self,
-        statement: &ForOfStatement<'_>,
+        statement: &ForOfStatement,
         completion: StatementCompletion,
     ) -> Result<(), Error> {
-        self.lower_oxc_for_in_of(
+        self.lower_tsrs_for_in_of(
             false,
             statement.r#await,
             statement.span,
@@ -1562,21 +1558,21 @@ impl<'source> Parser<'source> {
     /// expression, then skipped on first entry; each `done == false` edge
     /// jumps back into it with the yielded value above the retained record.
     #[allow(clippy::too_many_arguments)]
-    fn lower_oxc_for_in_of(
+    fn lower_tsrs_for_in_of(
         &mut self,
         is_for_in: bool,
         is_for_await: bool,
-        span: tachyon_frontend::oxc::span::Span,
-        left: &ForStatementLeft<'_>,
-        right: &Expression<'_>,
-        body: &Statement<'_>,
+        span: tachyon_frontend::syntax::Span,
+        left: &ForStatementLeft,
+        right: &Expression,
+        body: &Statement,
         completion: StatementCompletion,
     ) -> Result<(), Error> {
         use crate::engine::compiler::model::scope::ScopeKind;
         if is_for_await && is_for_in {
             return Err(Error::syntax(
                 "'for await' loop should be used with 'of'",
-                self.oxc_span(span)?,
+                self.tsrs_span(span)?,
             ));
         }
         if completion == StatementCompletion::Eval
@@ -1598,7 +1594,7 @@ impl<'source> Parser<'source> {
         if !is_for_in {
             self.push_for_of_assignment_fragment_control(entry_depth)?;
         }
-        self.lower_oxc_for_in_of_lhs_assign(left, is_for_in)?;
+        self.lower_tsrs_for_in_of_lhs_assign(left, is_for_in)?;
         self.require_stack_depth(entry_depth + retained_slots, "for-in/of assignment target")?;
         if !is_for_in {
             self.pop_for_of_assignment_fragment_control(entry_depth)?;
@@ -1607,7 +1603,7 @@ impl<'source> Parser<'source> {
         let expression_target = self.current_ir().ops.len();
         self.patch_jump(expression_jump, expression_target)?;
         self.current_ir_mut().context.stack_depth = entry_depth;
-        self.lower_oxc_expression(right)?;
+        self.lower_tsrs_expression(right)?;
         self.emit_scope_closures(scope, outer_scope)?;
         self.emit_instruction(match (is_for_in, is_for_await) {
             (true, false) => Instruction::ForInStart,
@@ -1628,7 +1624,7 @@ impl<'source> Parser<'source> {
         } else {
             self.push_for_of_control(entry_depth, label_name, outer_scope)?;
         }
-        self.lower_oxc_statement(body, completion)?;
+        self.lower_tsrs_statement(body, completion)?;
         self.require_stack_depth(record_depth, "for-in/of body")?;
         self.emit_scope_closures(scope, outer_scope)?;
         let next_target = self.current_ir().ops.len();
@@ -1683,9 +1679,9 @@ impl<'source> Parser<'source> {
 
     /// Lower the assignment fragment target. TOS is the iterated value;
     /// every arm consumes it and leaves the retained record below intact.
-    fn lower_oxc_for_in_of_lhs_assign(
+    fn lower_tsrs_for_in_of_lhs_assign(
         &mut self,
-        left: &ForStatementLeft<'_>,
+        left: &ForStatementLeft,
         is_for_in: bool,
     ) -> Result<(), Error> {
         match left {
@@ -1705,14 +1701,14 @@ impl<'source> Parser<'source> {
                             format!(
                                 "a declaration in the head of a for-{loop_kind} loop can't have an initializer"
                             ),
-                            self.oxc_span(init.span())?,
+                            self.tsrs_span(init.span())?,
                         ));
                     }
                 }
                 match &declarator.id.kind {
                     BindingPatternKind::BindingIdentifier(id) => {
                         let name = self.names.intern(id.name.as_str());
-                        let span = self.oxc_span(id.span)?;
+                        let span = self.tsrs_span(id.span)?;
                         match decl.kind {
                             VariableDeclarationKind::Var => {
                                 self.register_var_binding(name, span, span)?;
@@ -1725,52 +1721,52 @@ impl<'source> Parser<'source> {
                             }
                             VariableDeclarationKind::Using
                             | VariableDeclarationKind::AwaitUsing => {
-                                self.oxc_unsupported(decl.span, "using in for-in/of")?;
+                                self.tsrs_unsupported(decl.span, "using in for-in/of")?;
                             }
                         }
                     }
                     BindingPatternKind::ObjectPattern(_) | BindingPatternKind::ArrayPattern(_) => {
                         match decl.kind {
                             VariableDeclarationKind::Var => {
-                                self.lower_oxc_binding_pattern(&declarator.id, false, false)?;
+                                self.lower_tsrs_binding_pattern(&declarator.id, false, false)?;
                             }
                             VariableDeclarationKind::Let | VariableDeclarationKind::Const => {
                                 let is_const = decl.kind == VariableDeclarationKind::Const;
-                                self.lower_oxc_binding_pattern(&declarator.id, true, is_const)?;
+                                self.lower_tsrs_binding_pattern(&declarator.id, true, is_const)?;
                             }
                             VariableDeclarationKind::Using
                             | VariableDeclarationKind::AwaitUsing => {
-                                self.oxc_unsupported(decl.span, "using in for-in/of")?;
+                                self.tsrs_unsupported(decl.span, "using in for-in/of")?;
                             }
                         }
                     }
                     _ => {
-                        self.oxc_unsupported(decl.span, "this for-in/of binding pattern")?;
+                        self.tsrs_unsupported(decl.span, "this for-in/of binding pattern")?;
                     }
                 }
             }
             ForStatementLeft::AssignmentTargetIdentifier(id) => {
                 let name = self.names.intern(id.name.as_str());
-                let span = self.oxc_span(id.span)?;
+                let span = self.tsrs_span(id.span)?;
                 self.emit_identifier(name, span, IdentifierAccess::Put)?;
             }
             ForStatementLeft::ObjectAssignmentTarget(pat) => {
-                self.lower_oxc_object_assignment_target(pat)?;
+                self.lower_tsrs_object_assignment_target(pat)?;
             }
             ForStatementLeft::ArrayAssignmentTarget(pat) => {
-                self.lower_oxc_array_assignment_target(pat)?;
+                self.lower_tsrs_array_assignment_target(pat)?;
             }
             ForStatementLeft::StaticMemberExpression(member) => {
-                if self.oxc_is_super_expression(&member.object) {
-                    let span = self.oxc_span(member.span)?;
-                    self.lower_oxc_super_base(span)?;
+                if self.tsrs_is_super_expression(&member.object) {
+                    let span = self.tsrs_span(member.span)?;
+                    self.lower_tsrs_super_base(span)?;
                     let key = JsString::try_from_utf8(member.property.name.as_str())?;
-                    self.emit_atom_string_at(key, self.oxc_offset(member.span.start)?)?;
+                    self.emit_atom_string_at(key, self.tsrs_offset(member.span.start)?)?;
                     self.emit_instruction(Instruction::Rot4Left)?;
                     self.emit_instruction(Instruction::PutSuperValue)?;
                 } else {
                     // stack: ... value obj  ->  obj value  ->  PutField
-                    self.lower_oxc_expression(&member.object)?;
+                    self.lower_tsrs_expression(&member.object)?;
                     self.emit_instruction(Instruction::Insert2)?;
                     self.emit_instruction(Instruction::Drop)?;
                     let key = self.add_constant(IrConstant::Primitive(Value::String(
@@ -1780,16 +1776,16 @@ impl<'source> Parser<'source> {
                 }
             }
             ForStatementLeft::ComputedMemberExpression(member) => {
-                if self.oxc_is_super_expression(&member.object) {
-                    let span = self.oxc_span(member.span)?;
-                    self.lower_oxc_super_base(span)?;
-                    self.lower_oxc_expression(&member.expression)?;
+                if self.tsrs_is_super_expression(&member.object) {
+                    let span = self.tsrs_span(member.span)?;
+                    self.lower_tsrs_super_base(span)?;
+                    self.lower_tsrs_expression(&member.expression)?;
                     self.emit_instruction(Instruction::Rot4Left)?;
                     self.emit_instruction(Instruction::PutSuperValue)?;
                 } else {
                     // stack: ... value obj key -> obj value key -> obj key value
-                    self.lower_oxc_expression(&member.object)?;
-                    self.lower_oxc_expression(&member.expression)?;
+                    self.lower_tsrs_expression(&member.object)?;
+                    self.lower_tsrs_expression(&member.expression)?;
                     self.emit_instruction(Instruction::Perm3)?;
                     self.emit_instruction(Instruction::Insert2)?;
                     self.emit_instruction(Instruction::Drop)?;
@@ -1797,7 +1793,7 @@ impl<'source> Parser<'source> {
                 }
             }
             _ => {
-                self.oxc_unsupported(left.span(), "complex lhs in for-in/of")?;
+                self.tsrs_unsupported(left.span(), "complex lhs in for-in/of")?;
             }
         }
         Ok(())
@@ -1810,9 +1806,9 @@ impl<'source> Parser<'source> {
     //   Goto(default_body || end)
     //   [bodies in case order, fall-through]
     //   [end] Drop discriminant
-    fn lower_oxc_switch(
+    fn lower_tsrs_switch(
         &mut self,
-        statement: &SwitchStatement<'_>,
+        statement: &SwitchStatement,
         completion: StatementCompletion,
     ) -> Result<(), Error> {
         use crate::engine::compiler::model::scope::ScopeKind;
@@ -1823,7 +1819,7 @@ impl<'source> Parser<'source> {
             self.emit_instruction(Instruction::PutLocal(eval_ret))?;
         }
         let entry_depth = self.current_ir().context.stack_depth;
-        self.lower_oxc_expression(&statement.discriminant)?;
+        self.lower_tsrs_expression(&statement.discriminant)?;
         let switch_depth = entry_depth + 1;
         self.require_stack_depth(switch_depth, "switch discriminant")?;
         let scope = self.push_scope(ScopeKind::Switch);
@@ -1835,7 +1831,7 @@ impl<'source> Parser<'source> {
                 if seen_default {
                     return Err(Error::syntax(
                         "duplicate default",
-                        self.oxc_span(case.span)?,
+                        self.tsrs_span(case.span)?,
                     ));
                 }
                 seen_default = true;
@@ -1847,7 +1843,7 @@ impl<'source> Parser<'source> {
             let Some(test) = &case.test else { continue };
             let start = self.current_ir().ops.len();
             self.emit_instruction(Instruction::Dup)?;
-            self.lower_oxc_expression(test)?;
+            self.lower_tsrs_expression(test)?;
             self.emit_instruction(Instruction::StrictEq)?;
             let if_false = self.emit_instruction(Instruction::IfFalse(u32::MAX))?;
             let goto_body = self.emit_instruction(Instruction::Goto(u32::MAX))?;
@@ -1859,7 +1855,7 @@ impl<'source> Parser<'source> {
         for case in statement.cases.iter() {
             body_starts.push(self.current_ir().ops.len());
             for stmt in case.consequent.iter() {
-                self.lower_oxc_statement(stmt, completion)?;
+                self.lower_tsrs_statement(stmt, completion)?;
             }
         }
 
@@ -1901,9 +1897,9 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-    fn lower_oxc_try(
+    fn lower_tsrs_try(
         &mut self,
-        statement: &TryStatement<'_>,
+        statement: &TryStatement,
         completion: StatementCompletion,
     ) -> Result<(), Error> {
         use crate::engine::compiler::model::scope::ScopeKind;
@@ -1911,13 +1907,13 @@ impl<'source> Parser<'source> {
         let has_catch = statement.handler.is_some();
         let has_finally = statement.finalizer.is_some();
         if !has_catch && !has_finally {
-            return Err(Error::internal("OXC try has neither catch nor finally"));
+            return Err(Error::internal("tsrs try has neither catch nor finally"));
         }
 
         let catch_jump = self.emit_instruction(Instruction::Catch(u32::MAX))?;
         self.push_break_control(BreakControlKind::TryFinally, None, entry_depth + 1, 1);
         let block_scope = self.push_scope(ScopeKind::Block);
-        self.lower_oxc_statements(&statement.block.body, completion)?;
+        self.lower_tsrs_statements(&statement.block.body, completion)?;
         self.pop_scope(block_scope)?;
         self.require_stack_depth(entry_depth + 1, "try block")?;
         let try_control = self.pop_break_control()?;
@@ -1953,15 +1949,14 @@ impl<'source> Parser<'source> {
             if let Some(parameter) = &handler.param {
                 match &parameter.pattern.kind {
                     BindingPatternKind::BindingIdentifier(identifier) => {
-                        let span = self.oxc_span(identifier.span)?;
+                        let span = self.tsrs_span(identifier.span)?;
                         if self.current_ir().strict
                             && matches!(identifier.name.as_str(), "eval" | "arguments")
                         {
-                            let end_span =
-                                self.oxc_span(tachyon_frontend::oxc::span::Span::new(
-                                    identifier.span.end,
-                                    identifier.span.end,
-                                ))?;
+                            let end_span = self.tsrs_span(tachyon_frontend::syntax::Span::new(
+                                identifier.span.end,
+                                identifier.span.end,
+                            ))?;
                             return Err(Error::syntax(
                                 "invalid variable name in strict mode",
                                 end_span,
@@ -1978,10 +1973,10 @@ impl<'source> Parser<'source> {
                     }
                     BindingPatternKind::ObjectPattern(_) | BindingPatternKind::ArrayPattern(_) => {
                         // Destructuring catch: the exception value is on TOS.
-                        self.lower_oxc_binding_pattern(&parameter.pattern, true, false)?;
+                        self.lower_tsrs_binding_pattern(&parameter.pattern, true, false)?;
                     }
                     BindingPatternKind::AssignmentPattern(_) => {
-                        return self.oxc_unsupported(
+                        return self.tsrs_unsupported(
                             parameter.pattern.span(),
                             "assignment pattern catch parameter",
                         );
@@ -1996,7 +1991,7 @@ impl<'source> Parser<'source> {
             let catch2_jump = self.emit_instruction(Instruction::Catch(u32::MAX))?;
             self.push_break_control(BreakControlKind::TryFinally, None, entry_depth + 1, 1);
             let catch_body_scope = self.push_scope(ScopeKind::Block);
-            self.lower_oxc_statements(&handler.body.body, completion)?;
+            self.lower_tsrs_statements(&handler.body.body, completion)?;
             self.require_stack_depth(entry_depth + 1, "catch block")?;
             let catch_control = self.pop_break_control()?;
             if catch_control.kind != BreakControlKind::TryFinally {
@@ -2056,7 +2051,7 @@ impl<'source> Parser<'source> {
         if let Some(finalizer) = &statement.finalizer {
             self.push_break_control(BreakControlKind::FinallyBody, None, entry_depth + 2, 2);
             let finally_scope = self.push_scope(ScopeKind::Block);
-            self.lower_oxc_statements(&finalizer.body, completion)?;
+            self.lower_tsrs_statements(&finalizer.body, completion)?;
             self.require_stack_depth(entry_depth + 2, "finally block")?;
             let finally_control = self.pop_break_control()?;
             if finally_control.kind != BreakControlKind::FinallyBody
@@ -2083,9 +2078,9 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-    fn lower_oxc_variable_declaration(
+    fn lower_tsrs_variable_declaration(
         &mut self,
-        declaration: &VariableDeclaration<'_>,
+        declaration: &VariableDeclaration,
     ) -> Result<(), Error> {
         let is_const = declaration.kind == VariableDeclarationKind::Const;
         let lexical = !matches!(
@@ -2098,15 +2093,15 @@ impl<'source> Parser<'source> {
             match &declarator.id.kind {
                 BindingPatternKind::BindingIdentifier(identifier) => {
                     let name = self.names.intern(identifier.name.as_str());
-                    let span = self.oxc_span(identifier.span)?;
+                    let span = self.tsrs_span(identifier.span)?;
                     if lexical {
                         self.register_lexical_binding(name, span, span, is_const, false)?;
                     } else {
                         self.register_var_binding(name, span, span)?;
                     }
                     if let Some(initializer) = &declarator.init {
-                        self.lower_oxc_expression(initializer)?;
-                        if oxc_is_anonymous_function_definition(initializer) {
+                        self.lower_tsrs_expression(initializer)?;
+                        if tsrs_is_anonymous_function_definition(initializer) {
                             let name_const = self.add_constant(IrConstant::Primitive(
                                 Value::String(JsString::try_from_utf8(identifier.name.as_str())?),
                             ))?;
@@ -2120,7 +2115,7 @@ impl<'source> Parser<'source> {
                             } else {
                                 IdentifierAccess::Put
                             },
-                            self.oxc_offset(declarator.span.start)?,
+                            self.tsrs_offset(declarator.span.start)?,
                         )?;
                     } else if is_const {
                         return Err(Error::syntax(
@@ -2133,7 +2128,7 @@ impl<'source> Parser<'source> {
                             name,
                             span,
                             IdentifierAccess::Initialize,
-                            self.oxc_offset(declarator.span.start)?,
+                            self.tsrs_offset(declarator.span.start)?,
                         )?;
                     }
                     // A `var` without an initializer emits nothing: the
@@ -2143,9 +2138,9 @@ impl<'source> Parser<'source> {
                 BindingPatternKind::ObjectPattern(_) | BindingPatternKind::ArrayPattern(_) => {
                     // Push the RHS value
                     if let Some(initializer) = &declarator.init {
-                        self.lower_oxc_expression(initializer)?;
+                        self.lower_tsrs_expression(initializer)?;
                     } else if is_const {
-                        let span = self.oxc_span(declarator.id.span())?;
+                        let span = self.tsrs_span(declarator.id.span())?;
                         return Err(Error::syntax(
                             "missing initializer for const destructuring",
                             span,
@@ -2153,11 +2148,11 @@ impl<'source> Parser<'source> {
                     } else {
                         self.emit_instruction(Instruction::Undefined)?;
                     }
-                    // TOS = rhs value; lower_oxc_binding_pattern consumes it
-                    self.lower_oxc_binding_pattern(&declarator.id, lexical, is_const)?;
+                    // TOS = rhs value; lower_tsrs_binding_pattern consumes it
+                    self.lower_tsrs_binding_pattern(&declarator.id, lexical, is_const)?;
                 }
                 _ => {
-                    return self.oxc_unsupported(declarator.span(), "this binding pattern");
+                    return self.tsrs_unsupported(declarator.span(), "this binding pattern");
                 }
             }
         }
@@ -2185,20 +2180,20 @@ impl<'source> Parser<'source> {
     fn check_strict_reserved_target(
         &mut self,
         name: &str,
-        span: tachyon_frontend::oxc::span::Span,
+        span: tachyon_frontend::syntax::Span,
     ) -> Result<(), Error> {
         if self.current_ir().strict && name == "yield" {
             return Err(Error::syntax(
                 "unexpected token in expression: 'yield'",
-                self.oxc_span(span)?,
+                self.tsrs_span(span)?,
             ));
         }
         Ok(())
     }
 
-    fn lower_oxc_object_assignment_target(
+    fn lower_tsrs_object_assignment_target(
         &mut self,
-        obj: &ObjectAssignmentTarget<'_>,
+        obj: &ObjectAssignmentTarget,
     ) -> Result<(), Error> {
         // Phase 1: assign all named properties.
         for property in &obj.properties {
@@ -2210,7 +2205,7 @@ impl<'source> Parser<'source> {
                         id_prop.binding.span,
                     )?;
                     let name = self.names.intern(id_prop.binding.name.as_str());
-                    let span = self.oxc_span(id_prop.binding.span)?;
+                    let span = self.tsrs_span(id_prop.binding.span)?;
                     let key = self.add_constant(IrConstant::Primitive(Value::String(
                         JsString::try_from_utf8(id_prop.binding.name.as_str())?,
                     )))?;
@@ -2225,7 +2220,7 @@ impl<'source> Parser<'source> {
                         self.emit_instruction(Instruction::StrictEq)?;
                         let skip = self.emit_instruction(Instruction::IfFalse(u32::MAX))?;
                         self.emit_instruction(Instruction::Drop)?;
-                        self.lower_oxc_expression(default_expr)?;
+                        self.lower_tsrs_expression(default_expr)?;
                         let after = self.current_ir().ops.len();
                         self.patch_jump(skip, after)?;
                     }
@@ -2240,7 +2235,7 @@ impl<'source> Parser<'source> {
                             .name
                             .as_expression()
                             .ok_or_else(|| Error::internal("computed assignment target key"))?;
-                        self.lower_oxc_expression(key_expr)?;
+                        self.lower_tsrs_expression(key_expr)?;
                         self.emit_instruction(Instruction::GetArrayEl)?;
                     } else {
                         let key_str = match &prop_prop.name {
@@ -2250,8 +2245,10 @@ impl<'source> Parser<'source> {
                                 n.raw.as_deref().unwrap_or("0").to_owned()
                             }
                             _ => {
-                                return self
-                                    .oxc_unsupported(prop_prop.span, "this assignment target key");
+                                return self.tsrs_unsupported(
+                                    prop_prop.span,
+                                    "this assignment target key",
+                                );
                             }
                         };
                         let key = self.add_constant(IrConstant::Primitive(Value::String(
@@ -2261,7 +2258,7 @@ impl<'source> Parser<'source> {
                         self.emit_instruction(Instruction::GetField(key))?;
                     }
                     // stack: ... obj value_or_default
-                    self.lower_oxc_assignment_target_maybe_default(&prop_prop.binding)?;
+                    self.lower_tsrs_assignment_target_maybe_default(&prop_prop.binding)?;
                 }
             }
         }
@@ -2278,7 +2275,7 @@ impl<'source> Parser<'source> {
             self.emit_instruction(Instruction::Nip)?;
             self.emit_instruction(Instruction::Nip)?;
             // stack: ... rest_obj
-            self.lower_oxc_assignment_target(&rest.target)?;
+            self.lower_tsrs_assignment_target(&rest.target)?;
         } else {
             self.emit_instruction(Instruction::Drop)?;
         }
@@ -2289,9 +2286,9 @@ impl<'source> Parser<'source> {
     ///
     /// Stack before: ... value
     /// Stack after:  ... (value consumed)
-    fn lower_oxc_array_assignment_target(
+    fn lower_tsrs_array_assignment_target(
         &mut self,
-        arr: &ArrayAssignmentTarget<'_>,
+        arr: &ArrayAssignmentTarget,
     ) -> Result<(), Error> {
         let entry_depth = self.current_ir().context.stack_depth;
         self.emit_instruction(Instruction::ForOfStart)?;
@@ -2308,7 +2305,7 @@ impl<'source> Parser<'source> {
                     self.emit_instruction(Instruction::Drop)?;
                 }
                 Some(elem) => {
-                    self.lower_oxc_assignment_target_maybe_default_consume(elem)?;
+                    self.lower_tsrs_assignment_target_maybe_default_consume(elem)?;
                 }
             }
         }
@@ -2336,7 +2333,7 @@ impl<'source> Parser<'source> {
             // record + rest array: bind the rest target against the array so
             // the record stays the top stack region for the close below.
             self.current_ir_mut().context.stack_depth = entry_depth + 3;
-            self.lower_oxc_assignment_target(&rest.target)?;
+            self.lower_tsrs_assignment_target(&rest.target)?;
             // The exhausted record remains alone on TOS.
             self.emit_instruction(Instruction::IteratorClose)?;
             self.pop_destructuring_iterator_control()?;
@@ -2351,21 +2348,24 @@ impl<'source> Parser<'source> {
     }
 
     /// Assign TOS value to an AssignmentTargetMaybeDefault (consuming TOS).
-    fn lower_oxc_assignment_target_maybe_default_consume(
+    fn lower_tsrs_assignment_target_maybe_default_consume(
         &mut self,
-        target: &AssignmentTargetMaybeDefault<'_>,
+        target: &AssignmentTargetMaybeDefault,
     ) -> Result<(), Error> {
         match target {
+            AssignmentTargetMaybeDefault::Pattern(target) => {
+                self.lower_tsrs_assignment_target(target)?
+            }
             AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(def) => {
                 self.emit_instruction(Instruction::Dup)?;
                 self.emit_instruction(Instruction::Undefined)?;
                 self.emit_instruction(Instruction::StrictEq)?;
                 let skip = self.emit_instruction(Instruction::IfFalse(u32::MAX))?;
                 self.emit_instruction(Instruction::Drop)?;
-                self.lower_oxc_expression(&def.init)?;
+                self.lower_tsrs_expression(&def.init)?;
                 let after = self.current_ir().ops.len();
                 self.patch_jump(skip, after)?;
-                self.lower_oxc_assignment_target(&def.binding)?;
+                self.lower_tsrs_assignment_target(&def.binding)?;
             }
             other => {
                 // Simple assignment target (identifier or member)
@@ -2376,19 +2376,19 @@ impl<'source> Parser<'source> {
                     SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
                         self.check_strict_reserved_target(id.name.as_str(), id.span)?;
                         let name = self.names.intern(id.name.as_str());
-                        let span = self.oxc_span(id.span)?;
+                        let span = self.tsrs_span(id.span)?;
                         self.emit_identifier(name, span, IdentifierAccess::Put)?;
                     }
                     SimpleAssignmentTarget::StaticMemberExpression(m) => {
-                        if self.oxc_is_super_expression(&m.object) {
-                            let span = self.oxc_span(m.span)?;
-                            self.lower_oxc_super_base(span)?;
+                        if self.tsrs_is_super_expression(&m.object) {
+                            let span = self.tsrs_span(m.span)?;
+                            self.lower_tsrs_super_base(span)?;
                             let key = JsString::try_from_utf8(m.property.name.as_str())?;
-                            self.emit_atom_string_at(key, self.oxc_offset(m.span.start)?)?;
+                            self.emit_atom_string_at(key, self.tsrs_offset(m.span.start)?)?;
                             self.emit_instruction(Instruction::Rot4Left)?;
                             self.emit_instruction(Instruction::PutSuperValue)?;
                         } else {
-                            self.lower_oxc_expression(&m.object)?;
+                            self.lower_tsrs_expression(&m.object)?;
                             self.emit_instruction(Instruction::Swap)?;
                             let key = self.add_constant(IrConstant::Primitive(Value::String(
                                 JsString::try_from_utf8(m.property.name.as_str())?,
@@ -2397,25 +2397,25 @@ impl<'source> Parser<'source> {
                         }
                     }
                     SimpleAssignmentTarget::ComputedMemberExpression(m) => {
-                        if self.oxc_is_super_expression(&m.object) {
-                            let span = self.oxc_span(m.span)?;
-                            self.lower_oxc_super_base(span)?;
-                            self.lower_oxc_expression(&m.expression)?;
+                        if self.tsrs_is_super_expression(&m.object) {
+                            let span = self.tsrs_span(m.span)?;
+                            self.lower_tsrs_super_base(span)?;
+                            self.lower_tsrs_expression(&m.expression)?;
                             self.emit_instruction(Instruction::Rot4Left)?;
                             self.emit_instruction(Instruction::PutSuperValue)?;
                         } else {
-                            self.lower_oxc_expression(&m.object)?;
-                            self.lower_oxc_expression(&m.expression)?;
+                            self.lower_tsrs_expression(&m.object)?;
+                            self.lower_tsrs_expression(&m.expression)?;
                             self.emit_instruction(Instruction::Perm3)?;
                             self.emit_instruction(Instruction::Swap)?;
                             self.emit_instruction(Instruction::PutArrayEl)?;
                         }
                     }
                     SimpleAssignmentTarget::PrivateFieldExpression(m) => {
-                        self.lower_oxc_expression(&m.object)?;
+                        self.lower_tsrs_expression(&m.object)?;
                         self.emit_instruction(Instruction::Swap)?;
                         let name = self.names.intern(m.field.name.as_str());
-                        let span = self.oxc_span(m.field.span)?;
+                        let span = self.tsrs_span(m.field.span)?;
                         let scope = self.current_ir().context.current_scope;
                         let span_idx = self.current_ir_mut().operands.add_span(span)?;
                         self.emit(IrOp::PrivateField {
@@ -2426,7 +2426,7 @@ impl<'source> Parser<'source> {
                         })?;
                     }
                     _ => {
-                        return self.oxc_unsupported(
+                        return self.tsrs_unsupported(
                             target.span(),
                             "this destructuring assignment target",
                         );
@@ -2438,30 +2438,30 @@ impl<'source> Parser<'source> {
     }
 
     /// Assign TOS value to an AssignmentTarget, consuming TOS.
-    fn lower_oxc_assignment_target(&mut self, target: &AssignmentTarget<'_>) -> Result<(), Error> {
+    fn lower_tsrs_assignment_target(&mut self, target: &AssignmentTarget) -> Result<(), Error> {
         match target {
             AssignmentTarget::AssignmentTargetIdentifier(id) => {
                 self.check_strict_reserved_target(id.name.as_str(), id.span)?;
                 let name = self.names.intern(id.name.as_str());
-                let span = self.oxc_span(id.span)?;
+                let span = self.tsrs_span(id.span)?;
                 self.emit_identifier(name, span, IdentifierAccess::Put)?;
             }
             AssignmentTarget::ObjectAssignmentTarget(obj) => {
-                self.lower_oxc_object_assignment_target(obj)?;
+                self.lower_tsrs_object_assignment_target(obj)?;
             }
             AssignmentTarget::ArrayAssignmentTarget(arr) => {
-                self.lower_oxc_array_assignment_target(arr)?;
+                self.lower_tsrs_array_assignment_target(arr)?;
             }
             AssignmentTarget::StaticMemberExpression(m) => {
-                if self.oxc_is_super_expression(&m.object) {
-                    let span = self.oxc_span(m.span)?;
-                    self.lower_oxc_super_base(span)?;
+                if self.tsrs_is_super_expression(&m.object) {
+                    let span = self.tsrs_span(m.span)?;
+                    self.lower_tsrs_super_base(span)?;
                     let key = JsString::try_from_utf8(m.property.name.as_str())?;
-                    self.emit_atom_string_at(key, self.oxc_offset(m.span.start)?)?;
+                    self.emit_atom_string_at(key, self.tsrs_offset(m.span.start)?)?;
                     self.emit_instruction(Instruction::Rot4Left)?;
                     self.emit_instruction(Instruction::PutSuperValue)?;
                 } else {
-                    self.lower_oxc_expression(&m.object)?;
+                    self.lower_tsrs_expression(&m.object)?;
                     self.emit_instruction(Instruction::Swap)?;
                     let key = self.add_constant(IrConstant::Primitive(Value::String(
                         JsString::try_from_utf8(m.property.name.as_str())?,
@@ -2470,25 +2470,25 @@ impl<'source> Parser<'source> {
                 }
             }
             AssignmentTarget::ComputedMemberExpression(m) => {
-                if self.oxc_is_super_expression(&m.object) {
-                    let span = self.oxc_span(m.span)?;
-                    self.lower_oxc_super_base(span)?;
-                    self.lower_oxc_expression(&m.expression)?;
+                if self.tsrs_is_super_expression(&m.object) {
+                    let span = self.tsrs_span(m.span)?;
+                    self.lower_tsrs_super_base(span)?;
+                    self.lower_tsrs_expression(&m.expression)?;
                     self.emit_instruction(Instruction::Rot4Left)?;
                     self.emit_instruction(Instruction::PutSuperValue)?;
                 } else {
-                    self.lower_oxc_expression(&m.object)?;
-                    self.lower_oxc_expression(&m.expression)?;
+                    self.lower_tsrs_expression(&m.object)?;
+                    self.lower_tsrs_expression(&m.expression)?;
                     self.emit_instruction(Instruction::Perm3)?;
                     self.emit_instruction(Instruction::Swap)?;
                     self.emit_instruction(Instruction::PutArrayEl)?;
                 }
             }
             AssignmentTarget::PrivateFieldExpression(m) => {
-                self.lower_oxc_expression(&m.object)?;
+                self.lower_tsrs_expression(&m.object)?;
                 self.emit_instruction(Instruction::Swap)?;
                 let name = self.names.intern(m.field.name.as_str());
-                let span = self.oxc_span(m.field.span)?;
+                let span = self.tsrs_span(m.field.span)?;
                 let scope = self.current_ir().context.current_scope;
                 let span_idx = self.current_ir_mut().operands.add_span(span)?;
                 self.emit(IrOp::PrivateField {
@@ -2499,7 +2499,7 @@ impl<'source> Parser<'source> {
                 })?;
             }
             other => {
-                return self.oxc_unsupported(other.span(), "this assignment target type");
+                return self.tsrs_unsupported(other.span(), "this assignment target type");
             }
         }
         Ok(())
@@ -2507,19 +2507,19 @@ impl<'source> Parser<'source> {
 
     /// Handle a property value that is an AssignmentTargetMaybeDefault where
     /// TOS = extracted value. Consumes TOS.
-    fn lower_oxc_assignment_target_maybe_default(
+    fn lower_tsrs_assignment_target_maybe_default(
         &mut self,
-        target: &AssignmentTargetMaybeDefault<'_>,
+        target: &AssignmentTargetMaybeDefault,
     ) -> Result<(), Error> {
-        self.lower_oxc_assignment_target_maybe_default_consume(target)
+        self.lower_tsrs_assignment_target_maybe_default_consume(target)
     }
 
     /// Recursively collect (name-string, span) pairs bound by a pattern.
     #[allow(dead_code)]
     fn collect_bound_names(
         &mut self,
-        pattern: &BindingPattern<'_>,
-        out: &mut Vec<(String, tachyon_frontend::oxc::span::Span)>,
+        pattern: &BindingPattern,
+        out: &mut Vec<(String, tachyon_frontend::syntax::Span)>,
     ) -> Result<(), Error> {
         match &pattern.kind {
             BindingPatternKind::BindingIdentifier(id) => {
@@ -2548,15 +2548,15 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-    fn lower_oxc_binding_pattern(
+    fn lower_tsrs_binding_pattern(
         &mut self,
-        pattern: &BindingPattern<'_>,
+        pattern: &BindingPattern,
         lexical: bool,
         is_const: bool,
     ) -> Result<(), Error> {
         match &pattern.kind {
             BindingPatternKind::BindingIdentifier(id) => {
-                let span = self.oxc_span(id.span)?;
+                let span = self.tsrs_span(id.span)?;
                 if self.current_ir().strict && matches!(id.name.as_str(), "eval" | "arguments") {
                     return Err(Error::syntax("invalid destructuring target", span));
                 }
@@ -2578,15 +2578,15 @@ impl<'source> Parser<'source> {
                 Ok(())
             }
             BindingPatternKind::ObjectPattern(obj) => {
-                self.lower_oxc_object_binding_pattern(obj, lexical, is_const)
+                self.lower_tsrs_object_binding_pattern(obj, lexical, is_const)
             }
             BindingPatternKind::ArrayPattern(arr) => {
-                self.lower_oxc_array_binding_pattern(arr, lexical, is_const)
+                self.lower_tsrs_array_binding_pattern(arr, lexical, is_const)
             }
             BindingPatternKind::AssignmentPattern(_) => {
                 // Should not appear as a top-level binding pattern kind —
                 // defaults are handled by the parent (array/object) helpers.
-                self.oxc_unsupported(pattern.span(), "assignment pattern at binding position")
+                self.tsrs_unsupported(pattern.span(), "assignment pattern at binding position")
             }
         }
     }
@@ -2595,9 +2595,9 @@ impl<'source> Parser<'source> {
     ///
     /// Stack before:  ... src
     /// Stack after:   ...
-    fn lower_oxc_object_binding_pattern(
+    fn lower_tsrs_object_binding_pattern(
         &mut self,
-        obj: &ObjectPattern<'_>,
+        obj: &ObjectPattern,
         lexical: bool,
         is_const: bool,
     ) -> Result<(), Error> {
@@ -2622,11 +2622,11 @@ impl<'source> Parser<'source> {
                     .key
                     .as_expression()
                     .ok_or_else(|| Error::internal("computed binding key is not an expression"))?;
-                self.lower_oxc_expression(key_expr)?;
+                self.lower_tsrs_expression(key_expr)?;
                 // stack: ... src src key
                 self.emit_instruction(Instruction::GetArrayEl)?;
                 // stack: ... src value
-                self.lower_oxc_binding_value(&property.value, lexical, is_const)?;
+                self.lower_tsrs_binding_value(&property.value, lexical, is_const)?;
                 // stack: ... src
             } else {
                 // static key: identifier / string / numeric literal
@@ -2639,7 +2639,9 @@ impl<'source> Parser<'source> {
                         Some(Expression::NumericLiteral(n)) => {
                             n.raw.as_deref().unwrap_or("0").to_owned()
                         }
-                        _ => return self.oxc_unsupported(property.span, "this object pattern key"),
+                        _ => {
+                            return self.tsrs_unsupported(property.span, "this object pattern key");
+                        }
                     },
                 };
                 // Strict code reserves `yield`/`await` as binding names:
@@ -2649,7 +2651,7 @@ impl<'source> Parser<'source> {
                     && (key_str == "yield" || key_str == "await")
                     && self.current_ir().strict
                 {
-                    let span = self.oxc_span(property.span)?;
+                    let span = self.tsrs_span(property.span)?;
                     return Err(Error::syntax("unexpected token in expression", span));
                 }
                 let key = self.add_constant(IrConstant::Primitive(Value::String(
@@ -2661,7 +2663,7 @@ impl<'source> Parser<'source> {
                 // stack: ... src
                 self.emit_instruction(Instruction::Dup)?;
                 self.emit_instruction(Instruction::GetField(key))?;
-                self.lower_oxc_binding_value(&property.value, lexical, is_const)?;
+                self.lower_tsrs_binding_value(&property.value, lexical, is_const)?;
             }
         }
 
@@ -2685,7 +2687,7 @@ impl<'source> Parser<'source> {
             // stack unchanged: ... src excl target
             self.emit_instruction(Instruction::Nip)?; // ... src target
             self.emit_instruction(Instruction::Nip)?; // ... target
-            self.lower_oxc_binding_pattern(&rest.argument, lexical, is_const)?;
+            self.lower_tsrs_binding_pattern(&rest.argument, lexical, is_const)?;
         } else {
             // Drop the source object
             self.emit_instruction(Instruction::Drop)?;
@@ -2700,23 +2702,23 @@ impl<'source> Parser<'source> {
     }
 
     /// Consume an extracted object property or array element, applying its default only for undefined.
-    fn lower_oxc_binding_value(
+    fn lower_tsrs_binding_value(
         &mut self,
-        value: &BindingPattern<'_>,
+        value: &BindingPattern,
         lexical: bool,
         is_const: bool,
     ) -> Result<(), Error> {
         let BindingPatternKind::AssignmentPattern(def) = &value.kind else {
-            return self.lower_oxc_binding_pattern(value, lexical, is_const);
+            return self.lower_tsrs_binding_pattern(value, lexical, is_const);
         };
         self.emit_instruction(Instruction::Dup)?;
         self.emit_instruction(Instruction::Undefined)?;
         self.emit_instruction(Instruction::StrictEq)?;
         let skip = self.emit_instruction(Instruction::IfFalse(u32::MAX))?;
         self.emit_instruction(Instruction::Drop)?;
-        self.lower_oxc_expression(&def.right)?;
+        self.lower_tsrs_expression(&def.right)?;
         if let BindingPatternKind::BindingIdentifier(id) = &def.left.kind
-            && oxc_is_anonymous_function_definition(&def.right)
+            && tsrs_is_anonymous_function_definition(&def.right)
         {
             let name = self.add_constant(IrConstant::Primitive(Value::String(
                 JsString::try_from_utf8(id.name.as_str())?,
@@ -2725,7 +2727,7 @@ impl<'source> Parser<'source> {
         }
         let end = self.current_ir().ops.len();
         self.patch_jump(skip, end)?;
-        self.lower_oxc_binding_pattern(&def.left, lexical, is_const)
+        self.lower_tsrs_binding_pattern(&def.left, lexical, is_const)
     }
 
     /// Array pattern: [a, , b, ...rest]
@@ -2738,9 +2740,9 @@ impl<'source> Parser<'source> {
     ///
     /// Stack before:  ... src
     /// Stack after:   ...
-    fn lower_oxc_array_binding_pattern(
+    fn lower_tsrs_array_binding_pattern(
         &mut self,
-        arr: &ArrayPattern<'_>,
+        arr: &ArrayPattern,
         lexical: bool,
         is_const: bool,
     ) -> Result<(), Error> {
@@ -2759,7 +2761,7 @@ impl<'source> Parser<'source> {
                 None => {
                     self.emit_instruction(Instruction::Drop)?;
                 }
-                Some(elem) => self.lower_oxc_binding_value(elem, lexical, is_const)?,
+                Some(elem) => self.lower_tsrs_binding_value(elem, lexical, is_const)?,
             }
         }
 
@@ -2786,7 +2788,7 @@ impl<'source> Parser<'source> {
             // record + rest array: bind the rest pattern against the array so
             // the record stays the top stack region for the close below.
             self.current_ir_mut().context.stack_depth = entry_depth + 3;
-            self.lower_oxc_binding_pattern(&rest.argument, lexical, is_const)?;
+            self.lower_tsrs_binding_pattern(&rest.argument, lexical, is_const)?;
             // The exhausted record remains alone on TOS.
             self.emit_instruction(Instruction::IteratorClose)?;
             self.pop_destructuring_iterator_control()?;
@@ -2799,48 +2801,45 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-    /// OXC parses iteratively, so an AST can nest far deeper than the
+    /// tsrs parses iteratively, so an AST can nest far deeper than the
     /// recursive descent QuickJS (and the old parser) would ever produce.
     /// The lowering walk is recursive; charge the parser stack guard so
     /// pathological nesting reports QuickJS's stack-overflow diagnostic
     /// instead of exhausting the native stack.
-    fn oxc_check_lowering_stack(
-        &self,
-        span: tachyon_frontend::oxc::span::Span,
-    ) -> Result<(), Error> {
+    fn tsrs_check_lowering_stack(&self, span: tachyon_frontend::syntax::Span) -> Result<(), Error> {
         if self.stack_guard.check_physical().is_err() {
-            let span = self.oxc_span(span).unwrap_or_default();
+            let span = self.tsrs_span(span).unwrap_or_default();
             return Err(Error::syntax("stack overflow".to_string(), span));
         }
         Ok(())
     }
 
-    fn lower_oxc_expression(&mut self, expression: &Expression<'_>) -> Result<(), Error> {
-        self.oxc_check_lowering_stack(expression.span())?;
+    fn lower_tsrs_expression(&mut self, expression: &Expression) -> Result<(), Error> {
+        self.tsrs_check_lowering_stack(expression.span())?;
         match expression {
             Expression::NumericLiteral(literal) => {
-                if self.current_ir().strict && oxc_number_is_legacy_octal(literal.raw.as_deref()) {
+                if self.current_ir().strict && tsrs_number_is_legacy_octal(literal.raw.as_deref()) {
                     return Err(Error::syntax(
                         "octal literals are deprecated in strict mode",
-                        self.oxc_span(literal.span)?,
+                        self.tsrs_span(literal.span)?,
                     ));
                 }
                 self.emit_value_at(
                     Value::number(literal.value),
-                    Some(self.oxc_offset(literal.span.start)?),
+                    Some(self.tsrs_offset(literal.span.start)?),
                 )
             }
             Expression::StringLiteral(literal) => {
                 if self.current_ir().strict
-                    && oxc_string_has_legacy_octal_escape(literal.raw.as_deref())
+                    && tsrs_string_has_legacy_octal_escape(literal.raw.as_deref())
                 {
                     return Err(Error::syntax(
                         "octal escape sequences are not allowed in strict mode",
-                        self.oxc_span(literal.span)?,
+                        self.tsrs_span(literal.span)?,
                     ));
                 }
                 let string = JsString::try_from_utf8(literal.value.as_str())?;
-                self.emit_atom_string_at(string, self.oxc_offset(literal.span.start)?)
+                self.emit_atom_string_at(string, self.tsrs_offset(literal.span.start)?)
             }
             Expression::BooleanLiteral(literal) => self
                 .emit_instruction_at(
@@ -2849,22 +2848,22 @@ impl<'source> Parser<'source> {
                     } else {
                         Instruction::PushFalse
                     },
-                    self.oxc_offset(literal.span.start)?,
+                    self.tsrs_offset(literal.span.start)?,
                 )
                 .map(|_| ()),
             Expression::NullLiteral(literal) => self
-                .emit_instruction_at(Instruction::Null, self.oxc_offset(literal.span.start)?)
+                .emit_instruction_at(Instruction::Null, self.tsrs_offset(literal.span.start)?)
                 .map(|_| ()),
             Expression::BigIntLiteral(literal) => {
                 let value =
                     crate::engine::value::bigint::JsBigInt::parse_js_string(literal.value.as_str())
                         .map_err(|error| {
-                            let span = self.oxc_span(literal.span()).unwrap_or_default();
+                            let span = self.tsrs_span(literal.span()).unwrap_or_default();
                             Error::syntax(format!("invalid BigInt literal: {error}"), span)
                         })?;
                 self.emit_value_at(
                     Value::BigInt(value),
-                    Some(self.oxc_offset(literal.span.start)?),
+                    Some(self.tsrs_offset(literal.span.start)?),
                 )
             }
             Expression::RegExpLiteral(literal) => {
@@ -2873,28 +2872,28 @@ impl<'source> Parser<'source> {
                 let pattern = JsString::try_from_utf8(pattern_text)?;
                 let mut flags_string = String::new();
                 let flags = literal.regex.flags;
-                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::G) {
+                if flags.contains(tachyon_frontend::syntax::RegExpFlags::G) {
                     flags_string.push('g');
                 }
-                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::I) {
+                if flags.contains(tachyon_frontend::syntax::RegExpFlags::I) {
                     flags_string.push('i');
                 }
-                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::M) {
+                if flags.contains(tachyon_frontend::syntax::RegExpFlags::M) {
                     flags_string.push('m');
                 }
-                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::S) {
+                if flags.contains(tachyon_frontend::syntax::RegExpFlags::S) {
                     flags_string.push('s');
                 }
-                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::U) {
+                if flags.contains(tachyon_frontend::syntax::RegExpFlags::U) {
                     flags_string.push('u');
                 }
-                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::Y) {
+                if flags.contains(tachyon_frontend::syntax::RegExpFlags::Y) {
                     flags_string.push('y');
                 }
-                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::D) {
+                if flags.contains(tachyon_frontend::syntax::RegExpFlags::D) {
                     flags_string.push('d');
                 }
-                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::V) {
+                if flags.contains(tachyon_frontend::syntax::RegExpFlags::V) {
                     flags_string.push('v');
                 }
                 let flags = JsString::try_from_utf8(&flags_string)?;
@@ -2911,7 +2910,7 @@ impl<'source> Parser<'source> {
                     };
                     let message =
                         tachyon_regexp::javascript_compile_error_message(&error).to_owned();
-                    let span = self.oxc_span(literal.span()).unwrap_or_default();
+                    let span = self.tsrs_span(literal.span()).unwrap_or_default();
                     Error::new(kind, message).with_span(span)
                 })?;
                 let constant = self.add_constant(IrConstant::RegExp {
@@ -2920,7 +2919,7 @@ impl<'source> Parser<'source> {
                 })?;
                 self.emit_instruction_at(
                     Instruction::RegExp(constant),
-                    self.oxc_offset(literal.span.start)?,
+                    self.tsrs_offset(literal.span.start)?,
                 )
                 .map(|_| ())
             }
@@ -2929,7 +2928,7 @@ impl<'source> Parser<'source> {
                 {
                     return Err(Error::syntax(
                         "'arguments' identifier is not allowed in class field initializer",
-                        self.oxc_span(identifier.span)?,
+                        self.tsrs_span(identifier.span)?,
                     ));
                 }
                 if identifier.name.as_str() == "await"
@@ -2937,7 +2936,7 @@ impl<'source> Parser<'source> {
                 {
                     return Err(Error::syntax(
                         "unexpected 'await' keyword",
-                        self.oxc_span(identifier.span)?,
+                        self.tsrs_span(identifier.span)?,
                     ));
                 }
                 if identifier.name.as_str() == "yield"
@@ -2949,51 +2948,56 @@ impl<'source> Parser<'source> {
                 {
                     return Err(Error::syntax(
                         "unexpected 'yield' keyword",
-                        self.oxc_span(identifier.span)?,
+                        self.tsrs_span(identifier.span)?,
                     ));
                 }
-                if self.current_ir().strict && oxc_is_strict_reserved_word(identifier.name.as_str())
+                if self.current_ir().strict
+                    && tsrs_is_strict_reserved_word(identifier.name.as_str())
                 {
                     return Err(Error::syntax(
                         format!(
                             "unexpected token in expression: '{}'",
                             identifier.name.as_str()
                         ),
-                        self.oxc_span(identifier.span)?,
+                        self.tsrs_span(identifier.span)?,
                     ));
                 }
                 let name = self.names.intern(identifier.name.as_str());
-                self.emit_identifier(name, self.oxc_span(identifier.span)?, IdentifierAccess::Get)?;
+                self.emit_identifier(
+                    name,
+                    self.tsrs_span(identifier.span)?,
+                    IdentifierAccess::Get,
+                )?;
                 Ok(())
             }
             Expression::ThisExpression(expression) => {
                 if self.current_ir().kind == FunctionKind::Arrow
                     || self.current_ir().derived_class_constructor
                 {
-                    let span = self.oxc_span(expression.span)?;
+                    let span = self.tsrs_span(expression.span)?;
                     let name = self
-                        .oxc_pseudo_name(crate::engine::compiler::pseudo_binding::THIS_LOCAL_NAME);
+                        .tsrs_pseudo_name(crate::engine::compiler::pseudo_binding::THIS_LOCAL_NAME);
                     self.emit_identifier(name, span, IdentifierAccess::Get)?;
                 } else {
                     self.emit_instruction_at(
                         Instruction::PushThis,
-                        self.oxc_offset(expression.span.start)?,
+                        self.tsrs_offset(expression.span.start)?,
                     )?;
                 }
                 Ok(())
             }
             Expression::BinaryExpression(expression) => {
-                self.lower_oxc_expression(&expression.left)?;
-                self.lower_oxc_expression(&expression.right)?;
-                let instruction = oxc_binary_instruction(expression.operator)
-                    .ok_or_else(|| Error::internal("unknown OXC binary operator"))?;
-                self.emit_instruction_at(instruction, self.oxc_offset(expression.span.start)?)?;
+                self.lower_tsrs_expression(&expression.left)?;
+                self.lower_tsrs_expression(&expression.right)?;
+                let instruction = tsrs_binary_instruction(expression.operator)
+                    .ok_or_else(|| Error::internal("unknown tsrs binary operator"))?;
+                self.emit_instruction_at(instruction, self.tsrs_offset(expression.span.start)?)?;
                 Ok(())
             }
             Expression::LogicalExpression(expression) => {
                 if expression.operator == LogicalOperator::Coalesce {
                     let mut operands = Vec::new();
-                    let mut current: &Expression<'_> = &expression.left;
+                    let mut current: &Expression = &expression.left;
                     operands.push(&expression.right);
                     while let Expression::LogicalExpression(left_logical) = current {
                         if left_logical.operator == LogicalOperator::Coalesce {
@@ -3007,7 +3011,7 @@ impl<'source> Parser<'source> {
                     operands.reverse();
                     let mut jumps = Vec::with_capacity(operands.len() - 1);
                     for (index, operand) in operands.iter().enumerate() {
-                        self.lower_oxc_expression(operand)?;
+                        self.lower_tsrs_expression(operand)?;
                         if index + 1 < operands.len() {
                             self.emit_instruction(Instruction::Dup)?;
                             self.emit_instruction(Instruction::IsUndefinedOrNull)?;
@@ -3021,7 +3025,7 @@ impl<'source> Parser<'source> {
                     }
                     return Ok(());
                 }
-                self.lower_oxc_expression(&expression.left)?;
+                self.lower_tsrs_expression(&expression.left)?;
                 self.emit_instruction(Instruction::Dup)?;
                 let jump =
                     self.emit_instruction(if expression.operator == LogicalOperator::And {
@@ -3030,7 +3034,7 @@ impl<'source> Parser<'source> {
                         Instruction::IfTrue(u32::MAX)
                     })?;
                 self.emit_instruction(Instruction::Drop)?;
-                self.lower_oxc_expression(&expression.right)?;
+                self.lower_tsrs_expression(&expression.right)?;
                 let end = self.current_ir().ops.len();
                 self.patch_jump(jump, end)
             }
@@ -3045,45 +3049,48 @@ impl<'source> Parser<'source> {
                         Expression::PrivateFieldExpression(member) => {
                             return Err(Error::syntax(
                                 "cannot delete a private class field",
-                                self.oxc_span(member.field.span)?,
+                                self.tsrs_span(member.field.span)?,
                             ));
                         }
                         Expression::ChainExpression(chain) => {
-                            return self.lower_oxc_chain_expression(chain, true);
+                            return self.lower_tsrs_chain_expression(chain, true);
                         }
                         Expression::StaticMemberExpression(member) => {
-                            if self.oxc_is_super_expression(&member.object) {
-                                let span = self.oxc_span(member.span)?;
-                                self.lower_oxc_super_base(span)?;
+                            if self.tsrs_is_super_expression(&member.object) {
+                                let span = self.tsrs_span(member.span)?;
+                                self.lower_tsrs_super_base(span)?;
                                 let key = JsString::try_from_utf8(member.property.name.as_str())?;
-                                self.emit_atom_string_at(key, self.oxc_offset(member.span.start)?)?;
+                                self.emit_atom_string_at(
+                                    key,
+                                    self.tsrs_offset(member.span.start)?,
+                                )?;
                                 self.emit_instruction(Instruction::ThrowDeleteSuper)?;
                                 return Ok(());
                             }
-                            self.lower_oxc_expression(&member.object)?;
+                            self.lower_tsrs_expression(&member.object)?;
                             let key = JsString::try_from_utf8(member.property.name.as_str())?;
-                            self.emit_atom_string_at(key, self.oxc_offset(member.span.start)?)?;
+                            self.emit_atom_string_at(key, self.tsrs_offset(member.span.start)?)?;
                             self.emit_instruction(Instruction::Delete)?;
                             return Ok(());
                         }
                         Expression::ComputedMemberExpression(member) => {
-                            if self.oxc_is_super_expression(&member.object) {
-                                let span = self.oxc_span(member.span)?;
-                                self.lower_oxc_super_base(span)?;
-                                self.lower_oxc_expression(&member.expression)?;
+                            if self.tsrs_is_super_expression(&member.object) {
+                                let span = self.tsrs_span(member.span)?;
+                                self.lower_tsrs_super_base(span)?;
+                                self.lower_tsrs_expression(&member.expression)?;
                                 self.emit_instruction(Instruction::ThrowDeleteSuper)?;
                                 return Ok(());
                             }
-                            self.lower_oxc_expression(&member.object)?;
-                            self.lower_oxc_expression(&member.expression)?;
+                            self.lower_tsrs_expression(&member.object)?;
+                            self.lower_tsrs_expression(&member.expression)?;
                             self.emit_instruction(Instruction::Delete)?;
                             return Ok(());
                         }
                         Expression::Identifier(identifier) => {
-                            let span = self.oxc_span(identifier.span)?;
+                            let span = self.tsrs_span(identifier.span)?;
                             if self.current_ir().strict {
                                 let end_span =
-                                    self.oxc_span(tachyon_frontend::oxc::span::Span::new(
+                                    self.tsrs_span(tachyon_frontend::syntax::Span::new(
                                         expression.span.end,
                                         expression.span.end,
                                     ))?;
@@ -3098,7 +3105,7 @@ impl<'source> Parser<'source> {
                         }
                         _ => {
                             // delete <non-reference> evaluates but always returns true
-                            self.lower_oxc_expression(target)?;
+                            self.lower_tsrs_expression(target)?;
                             self.emit_instruction(Instruction::Drop)?;
                             self.emit_instruction(Instruction::PushTrue)?;
                             return Ok(());
@@ -3107,7 +3114,7 @@ impl<'source> Parser<'source> {
                 }
                 let typeof_identifier = expression.operator == UnaryOperator::Typeof;
                 let start = self.current_ir().ops.len();
-                self.lower_oxc_expression(&expression.argument)?;
+                self.lower_tsrs_expression(&expression.argument)?;
                 if typeof_identifier
                     && self.current_ir().ops.len() == start + 1
                     && let Some(operation) = self.current_ir_mut().ops.get_mut(start)
@@ -3124,7 +3131,7 @@ impl<'source> Parser<'source> {
                     UnaryOperator::Void => Instruction::Drop,
                     UnaryOperator::Delete => unreachable!(),
                 };
-                self.emit_instruction_at(instruction, self.oxc_offset(expression.span.start)?)?;
+                self.emit_instruction_at(instruction, self.tsrs_offset(expression.span.start)?)?;
                 if expression.operator == UnaryOperator::Void {
                     self.emit_instruction(Instruction::Undefined)?;
                 }
@@ -3132,20 +3139,20 @@ impl<'source> Parser<'source> {
             }
             Expression::ConditionalExpression(expression) => {
                 let entry_depth = self.current_ir().context.stack_depth;
-                self.lower_oxc_expression(&expression.test)?;
+                self.lower_tsrs_expression(&expression.test)?;
                 let otherwise = self.emit_instruction(Instruction::IfFalse(u32::MAX))?;
-                self.lower_oxc_expression(&expression.consequent)?;
+                self.lower_tsrs_expression(&expression.consequent)?;
                 let end = self.emit_instruction(Instruction::Goto(u32::MAX))?;
                 let alternate = self.current_ir().ops.len();
                 self.patch_jump(otherwise, alternate)?;
                 self.current_ir_mut().context.stack_depth = entry_depth;
-                self.lower_oxc_expression(&expression.alternate)?;
+                self.lower_tsrs_expression(&expression.alternate)?;
                 let target = self.current_ir().ops.len();
                 self.patch_jump(end, target)
             }
             Expression::SequenceExpression(expression) => {
                 for (index, item) in expression.expressions.iter().enumerate() {
-                    self.lower_oxc_expression(item)?;
+                    self.lower_tsrs_expression(item)?;
                     if index + 1 != expression.expressions.len() {
                         self.emit_instruction(Instruction::Drop)?;
                     }
@@ -3153,13 +3160,13 @@ impl<'source> Parser<'source> {
                 Ok(())
             }
             Expression::ParenthesizedExpression(expression) => {
-                self.lower_oxc_expression(&expression.expression)
+                self.lower_tsrs_expression(&expression.expression)
             }
-            Expression::AssignmentExpression(expression) => self.lower_oxc_assignment(expression),
+            Expression::AssignmentExpression(expression) => self.lower_tsrs_assignment(expression),
             Expression::PrivateFieldExpression(expression) => {
-                self.lower_oxc_expression(&expression.object)?;
+                self.lower_tsrs_expression(&expression.object)?;
                 let name = self.names.intern(expression.field.name.as_str());
-                let span = self.oxc_span(expression.field.span)?;
+                let span = self.tsrs_span(expression.field.span)?;
                 let scope = self.current_ir().context.current_scope;
                 let span_idx = self.current_ir_mut().operands.add_span(span)?;
                 self.emit(IrOp::PrivateField {
@@ -3171,9 +3178,9 @@ impl<'source> Parser<'source> {
                 Ok(())
             }
             Expression::PrivateInExpression(expression) => {
-                self.lower_oxc_expression(&expression.right)?;
+                self.lower_tsrs_expression(&expression.right)?;
                 let name = self.names.intern(expression.left.name.as_str());
-                let span = self.oxc_span(expression.left.span)?;
+                let span = self.tsrs_span(expression.left.span)?;
                 let scope = self.current_ir().context.current_scope;
                 let span_idx = self.current_ir_mut().operands.add_span(span)?;
                 self.emit(IrOp::PrivateField {
@@ -3185,10 +3192,10 @@ impl<'source> Parser<'source> {
                 Ok(())
             }
             Expression::StaticMemberExpression(expression) => {
-                if self.oxc_is_super_expression(&expression.object) {
-                    return self.lower_oxc_super_property_static(expression);
+                if self.tsrs_is_super_expression(&expression.object) {
+                    return self.lower_tsrs_super_property_static(expression);
                 }
-                self.lower_oxc_expression(&expression.object)?;
+                self.lower_tsrs_expression(&expression.object)?;
                 let key =
                     self.add_constant(crate::engine::compiler::model::ir::IrConstant::Primitive(
                         Value::String(JsString::try_from_utf8(expression.property.name.as_str())?),
@@ -3203,46 +3210,49 @@ impl<'source> Parser<'source> {
                     .and_then(|s| s.find('.'))
                     .map(|i| expression.object.span().end + i as u32)
                     .unwrap_or(expression.span.start);
-                self.emit_instruction_at(Instruction::GetField(key), self.oxc_offset(dot_pos)?)?;
+                self.emit_instruction_at(Instruction::GetField(key), self.tsrs_offset(dot_pos)?)?;
                 Ok(())
             }
             Expression::ComputedMemberExpression(expression) => {
-                if self.oxc_is_super_expression(&expression.object) {
-                    return self.lower_oxc_super_property_computed(expression);
+                if self.tsrs_is_super_expression(&expression.object) {
+                    return self.lower_tsrs_super_property_computed(expression);
                 }
-                self.lower_oxc_expression(&expression.object)?;
-                self.lower_oxc_expression(&expression.expression)?;
+                self.lower_tsrs_expression(&expression.object)?;
+                self.lower_tsrs_expression(&expression.expression)?;
                 self.emit_instruction_at(
                     Instruction::GetArrayEl,
-                    self.oxc_offset(expression.span.start)?,
+                    self.tsrs_offset(expression.span.start)?,
                 )?;
                 Ok(())
             }
-            Expression::CallExpression(expression) => self.lower_oxc_call(expression),
-            Expression::ChainExpression(chain) => self.lower_oxc_chain_expression(chain, false),
+            Expression::CallExpression(expression) => self.lower_tsrs_call(expression),
+            Expression::ChainExpression(chain) => self.lower_tsrs_chain_expression(chain, false),
             Expression::FunctionExpression(function) => {
-                let constant = self.lower_oxc_function(function, FunctionKind::Ordinary)?;
+                let constant = self.lower_tsrs_function(function, FunctionKind::Ordinary)?;
                 self.emit(IrOp::MakeClosure(constant))?;
                 Ok(())
             }
-            Expression::ArrowFunctionExpression(function) => self.lower_oxc_arrow(function),
-            Expression::ArrayExpression(array) => self.lower_oxc_array(array),
-            Expression::ObjectExpression(object) => self.lower_oxc_object(object),
-            Expression::ClassExpression(class) => self.lower_oxc_class(class, true),
-            Expression::NewExpression(expression) => self.lower_oxc_new(expression),
-            Expression::UpdateExpression(expression) => self.lower_oxc_update(expression),
-            Expression::TemplateLiteral(template) => self.lower_oxc_template_literal(template),
+            Expression::ArrowFunctionExpression(function) => self.lower_tsrs_arrow(function),
+            Expression::ArrayExpression(array) => self.lower_tsrs_array(array),
+            Expression::ObjectExpression(object) => self.lower_tsrs_object(object),
+            Expression::ClassExpression(class) => self.lower_tsrs_class(class, true),
+            Expression::NewExpression(expression) => self.lower_tsrs_new(expression),
+            Expression::UpdateExpression(expression) => self.lower_tsrs_update(expression),
+            Expression::TemplateLiteral(template) => self.lower_tsrs_template_literal(template),
             Expression::TaggedTemplateExpression(template) => {
-                self.lower_oxc_tagged_template(template)
+                self.lower_tsrs_tagged_template(template)
             }
             Expression::ImportExpression(import) => {
-                self.lower_oxc_expression(&import.source)?;
+                self.lower_tsrs_expression(&import.source)?;
                 if let Some(options) = &import.options {
-                    self.lower_oxc_expression(options)?;
+                    self.lower_tsrs_expression(options)?;
                 } else {
                     self.emit_instruction(Instruction::Undefined)?;
                 }
-                self.emit_instruction_at(Instruction::Import, self.oxc_offset(import.span.start)?)?;
+                self.emit_instruction_at(
+                    Instruction::Import,
+                    self.tsrs_offset(import.span.start)?,
+                )?;
                 Ok(())
             }
             Expression::AwaitExpression(expression) => {
@@ -3256,50 +3266,50 @@ impl<'source> Parser<'source> {
                 ) {
                     return Err(Error::syntax(
                         "unexpected 'await' keyword",
-                        self.oxc_span(expression.span)?,
+                        self.tsrs_span(expression.span)?,
                     ));
                 }
                 if !self.current_ir().context.in_function_body {
                     return Err(Error::syntax(
                         "await in default expression",
-                        self.oxc_span(expression.span)?,
+                        self.tsrs_span(expression.span)?,
                     ));
                 }
-                self.lower_oxc_expression(&expression.argument)?;
+                self.lower_tsrs_expression(&expression.argument)?;
                 self.emit_instruction(Instruction::Await)?;
                 Ok(())
             }
-            Expression::YieldExpression(expression) => self.lower_oxc_yield(expression),
-            Expression::MetaProperty(meta) => self.lower_oxc_meta_property(meta),
+            Expression::YieldExpression(expression) => self.lower_tsrs_yield(expression),
+            Expression::MetaProperty(meta) => self.lower_tsrs_meta_property(meta),
             Expression::Super(expression) => {
                 // A Super node outside member/call positions is a syntax
                 // error; QuickJS reports it at the token following 'super'.
                 Err(Error::syntax(
                     "invalid use of 'super'".to_string(),
-                    self.oxc_span(expression.span)?,
+                    self.tsrs_span(expression.span)?,
                 ))
             }
-            _ => self.oxc_unsupported(expression.span(), "this expression"),
+            _ => self.tsrs_unsupported(expression.span(), "this expression"),
         }
     }
 
-    fn lower_oxc_assignment(&mut self, expression: &AssignmentExpression<'_>) -> Result<(), Error> {
+    fn lower_tsrs_assignment(&mut self, expression: &AssignmentExpression) -> Result<(), Error> {
         if self.current_ir().strict
             && let AssignmentTarget::AssignmentTargetIdentifier(identifier) = &expression.left
         {
             if matches!(identifier.name.as_str(), "eval" | "arguments") {
                 return Err(Error::syntax(
                     "invalid lvalue in strict mode",
-                    self.oxc_span(identifier.span)?,
+                    self.tsrs_span(identifier.span)?,
                 ));
             }
-            if oxc_is_strict_reserved_word(identifier.name.as_str()) {
+            if tsrs_is_strict_reserved_word(identifier.name.as_str()) {
                 return Err(Error::syntax(
                     format!(
                         "unexpected token in expression: '{}'",
                         identifier.name.as_str()
                     ),
-                    self.oxc_span(identifier.span)?,
+                    self.tsrs_span(identifier.span)?,
                 ));
             }
         }
@@ -3309,7 +3319,7 @@ impl<'source> Parser<'source> {
                 AssignmentTarget::AssignmentTargetIdentifier(identifier) => {
                     use crate::engine::compiler::model::ir::IdentifierReferenceAccess;
                     let name = self.names.intern(identifier.name.as_str());
-                    let span = self.oxc_span(identifier.span)?;
+                    let span = self.tsrs_span(identifier.span)?;
                     let scope = self.current_ir().context.current_scope;
                     let mut is_static_local_or_closure = false;
                     let mut has_dynamic_env = false;
@@ -3345,9 +3355,9 @@ impl<'source> Parser<'source> {
                         }
                     }
                     if is_static_local_or_closure || !has_dynamic_env {
-                        self.lower_oxc_expression(&expression.right)?;
+                        self.lower_tsrs_expression(&expression.right)?;
                         if expression.span.start == identifier.span.start
-                            && oxc_is_anonymous_function_definition(&expression.right)
+                            && tsrs_is_anonymous_function_definition(&expression.right)
                         {
                             let name_const = self.add_constant(IrConstant::Primitive(
                                 Value::String(JsString::try_from_utf8(identifier.name.as_str())?),
@@ -3362,9 +3372,9 @@ impl<'source> Parser<'source> {
                             scope,
                             IdentifierReferenceAccess::Prepare,
                         )?;
-                        self.lower_oxc_expression(&expression.right)?;
+                        self.lower_tsrs_expression(&expression.right)?;
                         if expression.span.start == identifier.span.start
-                            && oxc_is_anonymous_function_definition(&expression.right)
+                            && tsrs_is_anonymous_function_definition(&expression.right)
                         {
                             let name_const = self.add_constant(IrConstant::Primitive(
                                 Value::String(JsString::try_from_utf8(identifier.name.as_str())?),
@@ -3381,18 +3391,18 @@ impl<'source> Parser<'source> {
                     return Ok(());
                 }
                 AssignmentTarget::StaticMemberExpression(member) => {
-                    if self.oxc_is_super_expression(&member.object) {
-                        let span = self.oxc_span(member.span)?;
-                        self.lower_oxc_super_base(span)?;
+                    if self.tsrs_is_super_expression(&member.object) {
+                        let span = self.tsrs_span(member.span)?;
+                        self.lower_tsrs_super_base(span)?;
                         let key = JsString::try_from_utf8(member.property.name.as_str())?;
-                        self.emit_atom_string_at(key, self.oxc_offset(member.span.start)?)?;
-                        self.lower_oxc_expression(&expression.right)?;
+                        self.emit_atom_string_at(key, self.tsrs_offset(member.span.start)?)?;
+                        self.lower_tsrs_expression(&expression.right)?;
                         self.emit_instruction(Instruction::Insert4)?;
                         self.emit_instruction(Instruction::PutSuperValue)?;
                         return Ok(());
                     }
-                    self.lower_oxc_expression(&member.object)?;
-                    self.lower_oxc_expression(&expression.right)?;
+                    self.lower_tsrs_expression(&member.object)?;
+                    self.lower_tsrs_expression(&expression.right)?;
                     let key = self.add_constant(IrConstant::Primitive(Value::String(
                         JsString::try_from_utf8(member.property.name.as_str())?,
                     )))?;
@@ -3401,18 +3411,18 @@ impl<'source> Parser<'source> {
                     return Ok(());
                 }
                 AssignmentTarget::ComputedMemberExpression(member) => {
-                    if self.oxc_is_super_expression(&member.object) {
-                        let span = self.oxc_span(member.span)?;
-                        self.lower_oxc_super_base(span)?;
-                        self.lower_oxc_expression(&member.expression)?;
-                        self.lower_oxc_expression(&expression.right)?;
+                    if self.tsrs_is_super_expression(&member.object) {
+                        let span = self.tsrs_span(member.span)?;
+                        self.lower_tsrs_super_base(span)?;
+                        self.lower_tsrs_expression(&member.expression)?;
+                        self.lower_tsrs_expression(&expression.right)?;
                         self.emit_instruction(Instruction::Insert4)?;
                         self.emit_instruction(Instruction::PutSuperValue)?;
                         return Ok(());
                     }
-                    self.lower_oxc_expression(&member.object)?;
-                    self.lower_oxc_expression(&member.expression)?;
-                    self.lower_oxc_expression(&expression.right)?;
+                    self.lower_tsrs_expression(&member.object)?;
+                    self.lower_tsrs_expression(&member.expression)?;
+                    self.lower_tsrs_expression(&expression.right)?;
                     self.emit_instruction(Instruction::Insert3)?;
                     self.emit_instruction(Instruction::PutArrayEl)?;
                     return Ok(());
@@ -3426,13 +3436,13 @@ impl<'source> Parser<'source> {
                     self.current_ir_mut().context.stack_depth = entry_depth
                         .checked_add(2)
                         .ok_or_else(|| Error::new(ErrorKind::JsInternal, "stack overflow"))?;
-                    self.lower_oxc_array_assignment_target(array)?;
+                    self.lower_tsrs_array_assignment_target(array)?;
                     self.require_stack_depth(entry_depth + 1, "assignment pattern")?;
                     let done_jump = self.emit_instruction(Instruction::Goto(u32::MAX))?;
                     let initializer_target = self.current_ir().ops.len();
                     self.patch_jump(initializer_jump, initializer_target)?;
                     self.current_ir_mut().context.stack_depth = entry_depth;
-                    self.lower_oxc_expression(&expression.right)?;
+                    self.lower_tsrs_expression(&expression.right)?;
                     self.emit_instruction(Instruction::Dup)?;
                     self.require_stack_depth(entry_depth + 2, "assignment pattern initializer")?;
                     self.emit_instruction(Instruction::Goto(
@@ -3445,11 +3455,11 @@ impl<'source> Parser<'source> {
                     return Ok(());
                 }
                 AssignmentTarget::PrivateFieldExpression(member) => {
-                    self.lower_oxc_expression(&member.object)?;
-                    self.lower_oxc_expression(&expression.right)?;
+                    self.lower_tsrs_expression(&member.object)?;
+                    self.lower_tsrs_expression(&expression.right)?;
                     self.emit_instruction(Instruction::Insert2)?;
                     let name = self.names.intern(member.field.name.as_str());
-                    let span = self.oxc_span(member.field.span)?;
+                    let span = self.tsrs_span(member.field.span)?;
                     let scope = self.current_ir().context.current_scope;
                     let span_idx = self.current_ir_mut().operands.add_span(span)?;
                     self.emit(IrOp::PrivateField {
@@ -3467,13 +3477,13 @@ impl<'source> Parser<'source> {
                     self.current_ir_mut().context.stack_depth = entry_depth
                         .checked_add(2)
                         .ok_or_else(|| Error::new(ErrorKind::JsInternal, "stack overflow"))?;
-                    self.lower_oxc_object_assignment_target(object)?;
+                    self.lower_tsrs_object_assignment_target(object)?;
                     self.require_stack_depth(entry_depth + 1, "assignment pattern")?;
                     let done_jump = self.emit_instruction(Instruction::Goto(u32::MAX))?;
                     let initializer_target = self.current_ir().ops.len();
                     self.patch_jump(initializer_jump, initializer_target)?;
                     self.current_ir_mut().context.stack_depth = entry_depth;
-                    self.lower_oxc_expression(&expression.right)?;
+                    self.lower_tsrs_expression(&expression.right)?;
                     self.emit_instruction(Instruction::Dup)?;
                     self.require_stack_depth(entry_depth + 2, "assignment pattern initializer")?;
                     self.emit_instruction(Instruction::Goto(
@@ -3485,7 +3495,7 @@ impl<'source> Parser<'source> {
                     self.current_ir_mut().context.stack_depth = entry_depth + 1;
                     return Ok(());
                 }
-                _ => return self.oxc_unsupported(expression.span(), "this assignment target"),
+                _ => return self.tsrs_unsupported(expression.span(), "this assignment target"),
             }
         }
 
@@ -3499,7 +3509,7 @@ impl<'source> Parser<'source> {
             match &expression.left {
                 AssignmentTarget::AssignmentTargetIdentifier(identifier) => {
                     let name = self.names.intern(identifier.name.as_str());
-                    let span = self.oxc_span(identifier.span)?;
+                    let span = self.tsrs_span(identifier.span)?;
                     self.emit_identifier(name, span, IdentifierAccess::Get)?;
                     self.emit_instruction(Instruction::Dup)?;
                     let jump = match expression.operator {
@@ -3517,9 +3527,9 @@ impl<'source> Parser<'source> {
                     };
                     // condition branch: drop dup, eval rhs, Set leaves value on stack
                     self.emit_instruction(Instruction::Drop)?;
-                    self.lower_oxc_expression(&expression.right)?;
+                    self.lower_tsrs_expression(&expression.right)?;
                     if expression.span.start == identifier.span.start
-                        && oxc_is_anonymous_function_definition(&expression.right)
+                        && tsrs_is_anonymous_function_definition(&expression.right)
                     {
                         let name_const = self.add_constant(IrConstant::Primitive(
                             Value::String(JsString::try_from_utf8(identifier.name.as_str())?),
@@ -3535,11 +3545,11 @@ impl<'source> Parser<'source> {
                 }
                 AssignmentTarget::StaticMemberExpression(member) => {
                     let entry_depth = self.current_ir().context.stack_depth;
-                    if self.oxc_is_super_expression(&member.object) {
-                        let span = self.oxc_span(member.span)?;
-                        self.lower_oxc_super_base(span)?;
+                    if self.tsrs_is_super_expression(&member.object) {
+                        let span = self.tsrs_span(member.span)?;
+                        self.lower_tsrs_super_base(span)?;
                         let key = JsString::try_from_utf8(member.property.name.as_str())?;
-                        self.emit_atom_string_at(key, self.oxc_offset(member.span.start)?)?;
+                        self.emit_atom_string_at(key, self.tsrs_offset(member.span.start)?)?;
                         self.emit_instruction(Instruction::Dup3)?;
                         self.emit_instruction(Instruction::GetSuperValue)?;
                         self.emit_instruction(Instruction::Dup)?;
@@ -3557,7 +3567,7 @@ impl<'source> Parser<'source> {
                             _ => unreachable!(),
                         };
                         self.emit_instruction(Instruction::Drop)?;
-                        self.lower_oxc_expression(&expression.right)?;
+                        self.lower_tsrs_expression(&expression.right)?;
                         self.emit_instruction(Instruction::Insert4)?;
                         self.emit_instruction(Instruction::PutSuperValue)?;
                         let end_goto = self.emit_instruction(Instruction::Goto(u32::MAX))?;
@@ -3571,7 +3581,7 @@ impl<'source> Parser<'source> {
                         self.patch_jump(end_goto, end)?;
                         return Ok(());
                     }
-                    self.lower_oxc_expression(&member.object)?;
+                    self.lower_tsrs_expression(&member.object)?;
                     let key = self.add_constant(IrConstant::Primitive(Value::String(
                         JsString::try_from_utf8(member.property.name.as_str())?,
                     )))?;
@@ -3596,7 +3606,7 @@ impl<'source> Parser<'source> {
                     // After IfFalse: depth = entry+2 (obj, old_val)
                     // Assign path (fall-through):
                     self.emit_instruction(Instruction::Drop)?; // drop old_val → entry+1
-                    self.lower_oxc_expression(&expression.right)?; // → entry+2
+                    self.lower_tsrs_expression(&expression.right)?; // → entry+2
                     self.emit_instruction(Instruction::Insert2)?; // → entry+3
                     self.emit_instruction(Instruction::PutField(key))?; // → entry+1
                     let end_goto = self.emit_instruction(Instruction::Goto(u32::MAX))?;
@@ -3613,10 +3623,10 @@ impl<'source> Parser<'source> {
                 AssignmentTarget::ComputedMemberExpression(member) => {
                     // Logical computed member: a[k] &&= v etc.
                     let entry_depth = self.current_ir().context.stack_depth;
-                    if self.oxc_is_super_expression(&member.object) {
-                        let span = self.oxc_span(member.span)?;
-                        self.lower_oxc_super_base(span)?;
-                        self.lower_oxc_expression(&member.expression)?;
+                    if self.tsrs_is_super_expression(&member.object) {
+                        let span = self.tsrs_span(member.span)?;
+                        self.lower_tsrs_super_base(span)?;
+                        self.lower_tsrs_expression(&member.expression)?;
                         self.emit_instruction(Instruction::Dup3)?;
                         self.emit_instruction(Instruction::GetSuperValue)?;
                         self.emit_instruction(Instruction::Dup)?;
@@ -3634,7 +3644,7 @@ impl<'source> Parser<'source> {
                             _ => unreachable!(),
                         };
                         self.emit_instruction(Instruction::Drop)?;
-                        self.lower_oxc_expression(&expression.right)?;
+                        self.lower_tsrs_expression(&expression.right)?;
                         self.emit_instruction(Instruction::Insert4)?;
                         self.emit_instruction(Instruction::PutSuperValue)?;
                         let end_goto = self.emit_instruction(Instruction::Goto(u32::MAX))?;
@@ -3648,8 +3658,8 @@ impl<'source> Parser<'source> {
                         self.patch_jump(end_goto, end)?;
                         return Ok(());
                     }
-                    self.lower_oxc_expression(&member.object)?;
-                    self.lower_oxc_expression(&member.expression)?;
+                    self.lower_tsrs_expression(&member.object)?;
+                    self.lower_tsrs_expression(&member.expression)?;
                     // GetArrayEl3 (2,3): obj key → obj key old_val
                     self.emit_instruction(Instruction::GetArrayEl3)?;
                     // Dup (1,2): → obj, key, old_val, old_val(dup)
@@ -3670,7 +3680,7 @@ impl<'source> Parser<'source> {
                     // After branch: depth = entry+3 (obj, key, old_val)
                     // Assign path:
                     self.emit_instruction(Instruction::Drop)?; // → entry+2 (obj, key)
-                    self.lower_oxc_expression(&expression.right)?; // → entry+3
+                    self.lower_tsrs_expression(&expression.right)?; // → entry+3
                     self.emit_instruction(Instruction::Insert3)?; // → entry+4
                     self.emit_instruction(Instruction::PutArrayEl)?; // → entry+1 (rhs)
                     let end_goto = self.emit_instruction(Instruction::Goto(u32::MAX))?;
@@ -3686,9 +3696,9 @@ impl<'source> Parser<'source> {
                 }
                 AssignmentTarget::PrivateFieldExpression(member) => {
                     let entry_depth = self.current_ir().context.stack_depth;
-                    self.lower_oxc_expression(&member.object)?;
+                    self.lower_tsrs_expression(&member.object)?;
                     let name = self.names.intern(member.field.name.as_str());
-                    let span = self.oxc_span(member.field.span)?;
+                    let span = self.tsrs_span(member.field.span)?;
                     let scope = self.current_ir().context.current_scope;
                     let span_idx = self.current_ir_mut().operands.add_span(span)?;
                     self.emit(IrOp::PrivateField {
@@ -3713,7 +3723,7 @@ impl<'source> Parser<'source> {
                         _ => unreachable!(),
                     };
                     self.emit_instruction(Instruction::Drop)?;
-                    self.lower_oxc_expression(&expression.right)?;
+                    self.lower_tsrs_expression(&expression.right)?;
                     self.emit_instruction(Instruction::Insert2)?;
                     self.emit(IrOp::PrivateField {
                         name,
@@ -3730,7 +3740,7 @@ impl<'source> Parser<'source> {
                     self.patch_jump(end_goto, end)?;
                     return Ok(());
                 }
-                _ => return self.oxc_unsupported(expression.span, "logical member assignment"),
+                _ => return self.tsrs_unsupported(expression.span, "logical member assignment"),
             }
         }
 
@@ -3748,70 +3758,72 @@ impl<'source> Parser<'source> {
             AssignmentOperator::BitwiseOR => Instruction::BitOr,
             AssignmentOperator::BitwiseXOR => Instruction::BitXor,
             AssignmentOperator::BitwiseAnd => Instruction::BitAnd,
-            _ => return self.oxc_unsupported(expression.span, "this compound assignment operator"),
+            _ => {
+                return self.tsrs_unsupported(expression.span, "this compound assignment operator");
+            }
         };
         match &expression.left {
             AssignmentTarget::AssignmentTargetIdentifier(identifier) => {
                 let name = self.names.intern(identifier.name.as_str());
-                let span = self.oxc_span(identifier.span)?;
+                let span = self.tsrs_span(identifier.span)?;
                 self.emit_identifier(name, span, IdentifierAccess::Get)?;
-                self.lower_oxc_expression(&expression.right)?;
+                self.lower_tsrs_expression(&expression.right)?;
                 self.emit_instruction(instruction)?;
                 self.emit_identifier(name, span, IdentifierAccess::Set)?;
                 Ok(())
             }
             AssignmentTarget::StaticMemberExpression(member) => {
-                if self.oxc_is_super_expression(&member.object) {
-                    let span = self.oxc_span(member.span)?;
-                    self.lower_oxc_super_base(span)?;
+                if self.tsrs_is_super_expression(&member.object) {
+                    let span = self.tsrs_span(member.span)?;
+                    self.lower_tsrs_super_base(span)?;
                     let key = JsString::try_from_utf8(member.property.name.as_str())?;
-                    self.emit_atom_string_at(key, self.oxc_offset(member.span.start)?)?;
+                    self.emit_atom_string_at(key, self.tsrs_offset(member.span.start)?)?;
                     self.emit_instruction(Instruction::Dup3)?;
                     self.emit_instruction(Instruction::GetSuperValue)?;
-                    self.lower_oxc_expression(&expression.right)?;
+                    self.lower_tsrs_expression(&expression.right)?;
                     self.emit_instruction(instruction)?;
                     self.emit_instruction(Instruction::Insert4)?;
                     self.emit_instruction(Instruction::PutSuperValue)?;
                     return Ok(());
                 }
-                self.lower_oxc_expression(&member.object)?;
+                self.lower_tsrs_expression(&member.object)?;
                 let key = self.add_constant(IrConstant::Primitive(Value::String(
                     JsString::try_from_utf8(member.property.name.as_str())?,
                 )))?;
                 self.emit_instruction(Instruction::GetField2(key))?;
-                self.lower_oxc_expression(&expression.right)?;
+                self.lower_tsrs_expression(&expression.right)?;
                 self.emit_instruction(instruction)?;
                 self.emit_instruction(Instruction::Insert2)?;
                 self.emit_instruction(Instruction::PutField(key))?;
                 Ok(())
             }
             AssignmentTarget::ComputedMemberExpression(member) => {
-                if self.oxc_is_super_expression(&member.object) {
-                    let span = self.oxc_span(member.span)?;
-                    self.lower_oxc_super_base(span)?;
-                    self.lower_oxc_expression(&member.expression)?;
+                if self.tsrs_is_super_expression(&member.object) {
+                    let span = self.tsrs_span(member.span)?;
+                    self.lower_tsrs_super_base(span)?;
+                    self.lower_tsrs_expression(&member.expression)?;
                     self.emit_instruction(Instruction::Dup3)?;
                     self.emit_instruction(Instruction::GetSuperValue)?;
-                    self.lower_oxc_expression(&expression.right)?;
+                    self.lower_tsrs_expression(&expression.right)?;
                     self.emit_instruction(instruction)?;
                     self.emit_instruction(Instruction::Insert4)?;
                     self.emit_instruction(Instruction::PutSuperValue)?;
                     return Ok(());
                 }
-                self.lower_oxc_expression(&member.object)?;
-                self.lower_oxc_expression(&member.expression)?;
+                self.lower_tsrs_expression(&member.object)?;
+                self.lower_tsrs_expression(&member.expression)?;
                 // GetArrayEl3: base key → base converted-key value  (net +1)
                 self.emit_instruction(Instruction::GetArrayEl3)?;
-                self.lower_oxc_expression(&expression.right)?;
+                self.lower_tsrs_expression(&expression.right)?;
                 self.emit_instruction(instruction)?;
                 self.emit_instruction(Instruction::Insert3)?;
                 self.emit_instruction(Instruction::PutArrayEl)?;
                 Ok(())
             }
             AssignmentTarget::PrivateFieldExpression(member) => {
-                self.lower_oxc_expression(&member.object)?;
+                self.lower_tsrs_expression(&member.object)?;
                 let name = self.names.intern(member.field.name.as_str());
-                let span = self.oxc_span(member.field.span)?;
+                let span = self.tsrs_span(member.field.span)?;
                 let scope = self.current_ir().context.current_scope;
                 let span_idx = self.current_ir_mut().operands.add_span(span)?;
                 self.emit(IrOp::PrivateField {
@@ -3820,7 +3832,7 @@ impl<'source> Parser<'source> {
                     scope,
                     access: crate::engine::compiler::model::ir::PrivateFieldAccess::GetKeepReceiver,
                 })?;
-                self.lower_oxc_expression(&expression.right)?;
+                self.lower_tsrs_expression(&expression.right)?;
                 self.emit_instruction(instruction)?;
                 self.emit_instruction(Instruction::Insert2)?;
                 self.emit(IrOp::PrivateField {
@@ -3831,19 +3843,19 @@ impl<'source> Parser<'source> {
                 })?;
                 Ok(())
             }
-            _ => self.oxc_unsupported(expression.span(), "this assignment target"),
+            _ => self.tsrs_unsupported(expression.span(), "this assignment target"),
         }
     }
     /// Whether an expression is a Super node, looking through preserved
-    /// parentheses on the way (OXC keeps ParenthesizedExpression nodes).
-    fn oxc_is_super_expression(&mut self, mut expression: &Expression<'_>) -> bool {
+    /// parentheses on the way (tsrs keeps ParenthesizedExpression nodes).
+    fn tsrs_is_super_expression(&mut self, mut expression: &Expression) -> bool {
         while let Expression::ParenthesizedExpression(paren) = expression {
             expression = &paren.expression;
         }
         matches!(expression, Expression::Super(_))
     }
 
-    fn oxc_pseudo_name(&mut self, prefix: &'static str) -> NameId {
+    fn tsrs_pseudo_name(&mut self, prefix: &'static str) -> NameId {
         self.names.intern(prefix)
     }
 
@@ -3851,47 +3863,47 @@ impl<'source> Parser<'source> {
     /// reference QuickJS authenticates before a SuperProperty key runs.
     /// Both pseudo locals resolve in the owning method, or relay through an
     /// arrow's / direct eval's closure chain.
-    fn lower_oxc_super_base(&mut self, span: Span) -> Result<(), Error> {
+    fn lower_tsrs_super_base(&mut self, span: Span) -> Result<(), Error> {
         if !self.current_ir().super_allowed {
             return Err(Error::syntax(
                 "'super' is only valid in a method".to_string(),
                 span,
             ));
         }
-        let name = self.oxc_pseudo_name(crate::engine::compiler::pseudo_binding::THIS_LOCAL_NAME);
+        let name = self.tsrs_pseudo_name(crate::engine::compiler::pseudo_binding::THIS_LOCAL_NAME);
         self.emit_identifier(name, span, IdentifierAccess::Get)?;
         let name =
-            self.oxc_pseudo_name(crate::engine::compiler::pseudo_binding::HOME_OBJECT_LOCAL_NAME);
+            self.tsrs_pseudo_name(crate::engine::compiler::pseudo_binding::HOME_OBJECT_LOCAL_NAME);
         self.emit_identifier(name, span, IdentifierAccess::Get)?;
         self.emit_instruction(Instruction::GetSuper)?;
         Ok(())
     }
 
-    fn lower_oxc_super_property_static(
+    fn lower_tsrs_super_property_static(
         &mut self,
-        member: &StaticMemberExpression<'_>,
+        member: &StaticMemberExpression,
     ) -> Result<(), Error> {
-        let span = self.oxc_span(member.span)?;
-        self.lower_oxc_super_base(span)?;
+        let span = self.tsrs_span(member.span)?;
+        self.lower_tsrs_super_base(span)?;
         let key = JsString::try_from_utf8(member.property.name.as_str())?;
-        self.emit_atom_string_at(key, self.oxc_offset(member.span.start)?)?;
+        self.emit_atom_string_at(key, self.tsrs_offset(member.span.start)?)?;
         self.emit_instruction_at(
             Instruction::GetSuperValue,
-            self.oxc_offset(member.span.start)?,
+            self.tsrs_offset(member.span.start)?,
         )?;
         Ok(())
     }
 
-    fn lower_oxc_super_property_computed(
+    fn lower_tsrs_super_property_computed(
         &mut self,
-        member: &ComputedMemberExpression<'_>,
+        member: &ComputedMemberExpression,
     ) -> Result<(), Error> {
-        let span = self.oxc_span(member.span)?;
-        self.lower_oxc_super_base(span)?;
-        self.lower_oxc_expression(&member.expression)?;
+        let span = self.tsrs_span(member.span)?;
+        self.lower_tsrs_super_base(span)?;
+        self.lower_tsrs_expression(&member.expression)?;
         self.emit_instruction_at(
             Instruction::GetSuperValue,
-            self.oxc_offset(member.span.start)?,
+            self.tsrs_offset(member.span.start)?,
         )?;
         Ok(())
     }
@@ -3899,8 +3911,8 @@ impl<'source> Parser<'source> {
     /// QuickJS super() in a derived constructor: authenticate the active
     /// function, super prototype and new.target before the arguments, then
     /// run the instance-initializer fixup.
-    fn lower_oxc_super_call(&mut self, expression: &CallExpression<'_>) -> Result<(), Error> {
-        let span = self.oxc_span(expression.span)?;
+    fn lower_tsrs_super_call(&mut self, expression: &CallExpression) -> Result<(), Error> {
+        let span = self.tsrs_span(expression.span)?;
         if !self.current_ir().super_call_allowed {
             return Err(Error::syntax(
                 "super() is only valid in a derived class constructor".to_string(),
@@ -3908,11 +3920,11 @@ impl<'source> Parser<'source> {
             ));
         }
         let name = self
-            .oxc_pseudo_name(crate::engine::compiler::pseudo_binding::ACTIVE_FUNCTION_LOCAL_NAME);
+            .tsrs_pseudo_name(crate::engine::compiler::pseudo_binding::ACTIVE_FUNCTION_LOCAL_NAME);
         self.emit_identifier(name, span, IdentifierAccess::Get)?;
         self.emit_instruction(Instruction::GetSuper)?;
         let name =
-            self.oxc_pseudo_name(crate::engine::compiler::pseudo_binding::NEW_TARGET_LOCAL_NAME);
+            self.tsrs_pseudo_name(crate::engine::compiler::pseudo_binding::NEW_TARGET_LOCAL_NAME);
         self.emit_identifier(name, span, IdentifierAccess::Get)?;
         self.emit_instruction(Instruction::MarkSuperCall)?;
         if expression
@@ -3926,7 +3938,7 @@ impl<'source> Parser<'source> {
                 .take_while(|a| a.as_expression().is_some())
                 .count();
             for argument in expression.arguments.iter().take(prefix_count) {
-                self.lower_oxc_expression(argument.as_expression().unwrap())?;
+                self.lower_tsrs_expression(argument.as_expression().unwrap())?;
             }
             let prefix = u16::try_from(prefix_count)
                 .map_err(|_| Error::internal("too many prefix args before spread"))?;
@@ -3934,46 +3946,46 @@ impl<'source> Parser<'source> {
             self.emit_instruction(Instruction::PushI32(prefix as i32))?;
             for argument in expression.arguments.iter().skip(prefix_count) {
                 if let Some(value) = argument.as_expression() {
-                    self.lower_oxc_expression(value)?;
+                    self.lower_tsrs_expression(value)?;
                     self.emit_instruction(Instruction::DefineArrayEl)?;
                     self.emit_instruction(Instruction::Inc)?;
                 } else {
                     let Argument::SpreadElement(spread) = argument else {
                         unreachable!()
                     };
-                    self.lower_oxc_expression(&spread.argument)?;
+                    self.lower_tsrs_expression(&spread.argument)?;
                     self.emit_instruction(Instruction::Append)?;
                 }
             }
             self.emit_instruction(Instruction::Drop)?;
             self.emit_instruction_at(
                 Instruction::ApplySuper,
-                self.oxc_offset(expression.span.start)?,
+                self.tsrs_offset(expression.span.start)?,
             )?;
         } else {
             for argument in &expression.arguments {
-                self.lower_oxc_expression(argument.as_expression().unwrap())?;
+                self.lower_tsrs_expression(argument.as_expression().unwrap())?;
             }
             let count = u16::try_from(expression.arguments.len())
                 .map_err(|_| Error::new(ErrorKind::JsInternal, "too many call arguments"))?;
             self.emit_instruction_at(
                 Instruction::ConstructSuper(count),
-                self.oxc_offset(expression.span.start)?,
+                self.tsrs_offset(expression.span.start)?,
             )?;
         }
         self.emit_instruction(Instruction::Dup)?;
-        let name = self.oxc_pseudo_name(crate::engine::compiler::pseudo_binding::THIS_LOCAL_NAME);
+        let name = self.tsrs_pseudo_name(crate::engine::compiler::pseudo_binding::THIS_LOCAL_NAME);
         self.emit_identifier(name, span, IdentifierAccess::InitializeDerivedThis)?;
         let name = self
-            .oxc_pseudo_name(crate::engine::compiler::pseudo_binding::ACTIVE_FUNCTION_LOCAL_NAME);
+            .tsrs_pseudo_name(crate::engine::compiler::pseudo_binding::ACTIVE_FUNCTION_LOCAL_NAME);
         self.emit_identifier(name, span, IdentifierAccess::Get)?;
         self.emit_instruction(Instruction::CallClassInstanceInitializer)?;
         Ok(())
     }
 
-    fn lower_oxc_chain_expression(
+    fn lower_tsrs_chain_expression(
         &mut self,
-        chain: &ChainExpression<'_>,
+        chain: &ChainExpression,
         is_delete: bool,
     ) -> Result<(), Error> {
         let entry_depth = self.current_ir().context.stack_depth;
@@ -3981,7 +3993,7 @@ impl<'source> Parser<'source> {
         let mut short_circuit_method_jumps = Vec::new();
         match &chain.expression {
             ChainElement::StaticMemberExpression(member) => {
-                self.lower_oxc_chain_inner(
+                self.lower_tsrs_chain_inner(
                     &member.object,
                     &mut short_circuit_jumps,
                     &mut short_circuit_method_jumps,
@@ -3993,7 +4005,7 @@ impl<'source> Parser<'source> {
                 }
                 if is_delete {
                     let key = JsString::try_from_utf8(member.property.name.as_str())?;
-                    self.emit_atom_string_at(key, self.oxc_offset(member.span.start)?)?;
+                    self.emit_atom_string_at(key, self.tsrs_offset(member.span.start)?)?;
                     self.emit_instruction(Instruction::Delete)?;
                 } else {
                     let key = self.add_constant(IrConstant::Primitive(Value::String(
@@ -4001,12 +4013,12 @@ impl<'source> Parser<'source> {
                     )))?;
                     self.emit_instruction_at(
                         Instruction::GetField(key),
-                        self.oxc_offset(member.span.start)?,
+                        self.tsrs_offset(member.span.start)?,
                     )?;
                 }
             }
             ChainElement::ComputedMemberExpression(member) => {
-                self.lower_oxc_chain_inner(
+                self.lower_tsrs_chain_inner(
                     &member.object,
                     &mut short_circuit_jumps,
                     &mut short_circuit_method_jumps,
@@ -4016,13 +4028,13 @@ impl<'source> Parser<'source> {
                     self.emit_instruction(Instruction::IsUndefinedOrNull)?;
                     short_circuit_jumps.push(self.emit_instruction(Instruction::IfTrue(u32::MAX))?);
                 }
-                self.lower_oxc_expression(&member.expression)?;
+                self.lower_tsrs_expression(&member.expression)?;
                 if is_delete {
                     self.emit_instruction(Instruction::Delete)?;
                 } else {
                     self.emit_instruction_at(
                         Instruction::GetArrayEl,
-                        self.oxc_offset(member.span.start)?,
+                        self.tsrs_offset(member.span.start)?,
                     )?;
                 }
             }
@@ -4030,10 +4042,10 @@ impl<'source> Parser<'source> {
                 if is_delete {
                     return Err(Error::syntax(
                         "cannot delete a private class field",
-                        self.oxc_span(member.field.span)?,
+                        self.tsrs_span(member.field.span)?,
                     ));
                 }
-                self.lower_oxc_chain_inner(
+                self.lower_tsrs_chain_inner(
                     &member.object,
                     &mut short_circuit_jumps,
                     &mut short_circuit_method_jumps,
@@ -4044,7 +4056,7 @@ impl<'source> Parser<'source> {
                     short_circuit_jumps.push(self.emit_instruction(Instruction::IfTrue(u32::MAX))?);
                 }
                 let name = self.names.intern(member.field.name.as_str());
-                let span = self.oxc_span(member.field.span)?;
+                let span = self.tsrs_span(member.field.span)?;
                 let scope = self.current_ir().context.current_scope;
                 let span_idx = self.current_ir_mut().operands.add_span(span)?;
                 self.emit(IrOp::PrivateField {
@@ -4055,7 +4067,7 @@ impl<'source> Parser<'source> {
                 })?;
             }
             ChainElement::CallExpression(call) => {
-                self.lower_oxc_chain_call(
+                self.lower_tsrs_chain_call(
                     call,
                     &mut short_circuit_jumps,
                     &mut short_circuit_method_jumps,
@@ -4065,7 +4077,6 @@ impl<'source> Parser<'source> {
                     self.emit_instruction(Instruction::PushTrue)?;
                 }
             }
-            _ => return self.oxc_unsupported(chain.span, "this optional chain element"),
         }
         if !short_circuit_jumps.is_empty() || !short_circuit_method_jumps.is_empty() {
             let end_jump = self.emit_instruction(Instruction::Goto(u32::MAX))?;
@@ -4095,15 +4106,15 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-    fn lower_oxc_chain_inner(
+    fn lower_tsrs_chain_inner(
         &mut self,
-        expression: &Expression<'_>,
+        expression: &Expression,
         short_circuit_jumps: &mut Vec<usize>,
         short_circuit_method_jumps: &mut Vec<usize>,
     ) -> Result<(), Error> {
         match expression {
             Expression::StaticMemberExpression(member) => {
-                self.lower_oxc_chain_inner(
+                self.lower_tsrs_chain_inner(
                     &member.object,
                     short_circuit_jumps,
                     short_circuit_method_jumps,
@@ -4118,12 +4129,12 @@ impl<'source> Parser<'source> {
                 )))?;
                 self.emit_instruction_at(
                     Instruction::GetField(key),
-                    self.oxc_offset(member.span.start)?,
+                    self.tsrs_offset(member.span.start)?,
                 )?;
                 Ok(())
             }
             Expression::ComputedMemberExpression(member) => {
-                self.lower_oxc_chain_inner(
+                self.lower_tsrs_chain_inner(
                     &member.object,
                     short_circuit_jumps,
                     short_circuit_method_jumps,
@@ -4133,15 +4144,15 @@ impl<'source> Parser<'source> {
                     self.emit_instruction(Instruction::IsUndefinedOrNull)?;
                     short_circuit_jumps.push(self.emit_instruction(Instruction::IfTrue(u32::MAX))?);
                 }
-                self.lower_oxc_expression(&member.expression)?;
+                self.lower_tsrs_expression(&member.expression)?;
                 self.emit_instruction_at(
                     Instruction::GetArrayEl,
-                    self.oxc_offset(member.span.start)?,
+                    self.tsrs_offset(member.span.start)?,
                 )?;
                 Ok(())
             }
             Expression::PrivateFieldExpression(member) => {
-                self.lower_oxc_chain_inner(
+                self.lower_tsrs_chain_inner(
                     &member.object,
                     short_circuit_jumps,
                     short_circuit_method_jumps,
@@ -4152,7 +4163,7 @@ impl<'source> Parser<'source> {
                     short_circuit_jumps.push(self.emit_instruction(Instruction::IfTrue(u32::MAX))?);
                 }
                 let name = self.names.intern(member.field.name.as_str());
-                let span = self.oxc_span(member.field.span)?;
+                let span = self.tsrs_span(member.field.span)?;
                 let scope = self.current_ir().context.current_scope;
                 let span_idx = self.current_ir_mut().operands.add_span(span)?;
                 self.emit(IrOp::PrivateField {
@@ -4164,15 +4175,15 @@ impl<'source> Parser<'source> {
                 Ok(())
             }
             Expression::CallExpression(call) => {
-                self.lower_oxc_chain_call(call, short_circuit_jumps, short_circuit_method_jumps)
+                self.lower_tsrs_chain_call(call, short_circuit_jumps, short_circuit_method_jumps)
             }
-            _ => self.lower_oxc_expression(expression),
+            _ => self.lower_tsrs_expression(expression),
         }
     }
 
-    fn lower_oxc_chain_call(
+    fn lower_tsrs_chain_call(
         &mut self,
-        expression: &CallExpression<'_>,
+        expression: &CallExpression,
         short_circuit_jumps: &mut Vec<usize>,
         short_circuit_method_jumps: &mut Vec<usize>,
     ) -> Result<(), Error> {
@@ -4186,7 +4197,7 @@ impl<'source> Parser<'source> {
         if is_method {
             match &expression.callee {
                 Expression::StaticMemberExpression(member) => {
-                    self.lower_oxc_chain_inner(
+                    self.lower_tsrs_chain_inner(
                         &member.object,
                         short_circuit_jumps,
                         short_circuit_method_jumps,
@@ -4202,11 +4213,11 @@ impl<'source> Parser<'source> {
                     )))?;
                     self.emit_instruction_at(
                         Instruction::GetField2(key),
-                        self.oxc_offset(member.span.start)?,
+                        self.tsrs_offset(member.span.start)?,
                     )?;
                 }
                 Expression::ComputedMemberExpression(member) => {
-                    self.lower_oxc_chain_inner(
+                    self.lower_tsrs_chain_inner(
                         &member.object,
                         short_circuit_jumps,
                         short_circuit_method_jumps,
@@ -4217,14 +4228,14 @@ impl<'source> Parser<'source> {
                         short_circuit_jumps
                             .push(self.emit_instruction(Instruction::IfTrue(u32::MAX))?);
                     }
-                    self.lower_oxc_expression(&member.expression)?;
+                    self.lower_tsrs_expression(&member.expression)?;
                     self.emit_instruction_at(
                         Instruction::GetArrayEl2,
-                        self.oxc_offset(member.span.start)?,
+                        self.tsrs_offset(member.span.start)?,
                     )?;
                 }
                 Expression::PrivateFieldExpression(member) => {
-                    self.lower_oxc_chain_inner(
+                    self.lower_tsrs_chain_inner(
                         &member.object,
                         short_circuit_jumps,
                         short_circuit_method_jumps,
@@ -4236,7 +4247,7 @@ impl<'source> Parser<'source> {
                             .push(self.emit_instruction(Instruction::IfTrue(u32::MAX))?);
                     }
                     let name = self.names.intern(member.field.name.as_str());
-                    let span = self.oxc_span(member.field.span)?;
+                    let span = self.tsrs_span(member.field.span)?;
                     let scope = self.current_ir().context.current_scope;
                     let span_idx = self.current_ir_mut().operands.add_span(span)?;
                     self.emit(IrOp::PrivateField {
@@ -4256,7 +4267,7 @@ impl<'source> Parser<'source> {
                     .push(self.emit_instruction(Instruction::IfTrue(u32::MAX))?);
             }
         } else {
-            self.lower_oxc_chain_inner(
+            self.lower_tsrs_chain_inner(
                 &expression.callee,
                 short_circuit_jumps,
                 short_circuit_method_jumps,
@@ -4278,7 +4289,7 @@ impl<'source> Parser<'source> {
                 .take_while(|a| a.as_expression().is_some())
                 .count();
             for arg in expression.arguments.iter().take(prefix_count) {
-                self.lower_oxc_expression(arg.as_expression().unwrap())?;
+                self.lower_tsrs_expression(arg.as_expression().unwrap())?;
             }
             let prefix = u16::try_from(prefix_count)
                 .map_err(|_| Error::internal("too many prefix args before spread"))?;
@@ -4286,14 +4297,14 @@ impl<'source> Parser<'source> {
             self.emit_instruction(Instruction::PushI32(prefix as i32))?;
             for arg in expression.arguments.iter().skip(prefix_count) {
                 if let Some(expr) = arg.as_expression() {
-                    self.lower_oxc_expression(expr)?;
+                    self.lower_tsrs_expression(expr)?;
                     self.emit_instruction(Instruction::DefineArrayEl)?;
                     self.emit_instruction(Instruction::Inc)?;
                 } else {
                     let Argument::SpreadElement(spread) = arg else {
                         unreachable!()
                     };
-                    self.lower_oxc_expression(&spread.argument)?;
+                    self.lower_tsrs_expression(&spread.argument)?;
                     self.emit_instruction(Instruction::Append)?;
                 }
             }
@@ -4306,33 +4317,33 @@ impl<'source> Parser<'source> {
             }
             self.emit_instruction_at(
                 Instruction::Apply(ApplyKind::Call),
-                self.oxc_offset(expression.span.start)?,
+                self.tsrs_offset(expression.span.start)?,
             )?;
         } else {
             let count = u16::try_from(expression.arguments.len()).map_err(|_| {
                 Error::syntax(
                     "Too many call arguments",
-                    self.oxc_span(expression.span).unwrap_or_default(),
+                    self.tsrs_span(expression.span).unwrap_or_default(),
                 )
             })?;
             for arg in &expression.arguments {
-                self.lower_oxc_expression(arg.as_expression().unwrap())?;
+                self.lower_tsrs_expression(arg.as_expression().unwrap())?;
             }
             let inst = if is_method {
                 Instruction::CallMethod(count)
             } else {
                 Instruction::Call(count)
             };
-            self.emit_instruction_at(inst, self.oxc_offset(expression.span.start)?)?;
+            self.emit_instruction_at(inst, self.tsrs_offset(expression.span.start)?)?;
         }
         Ok(())
     }
 
-    fn lower_oxc_call(&mut self, expression: &CallExpression<'_>) -> Result<(), Error> {
+    fn lower_tsrs_call(&mut self, expression: &CallExpression) -> Result<(), Error> {
         use crate::engine::code::bytecode::ApplyKind;
 
         if matches!(expression.callee, Expression::Super(_)) {
-            return self.lower_oxc_super_call(expression);
+            return self.lower_tsrs_super_call(expression);
         }
         let mut unwrapped_callee = &expression.callee;
         while let Expression::ParenthesizedExpression(paren) = unwrapped_callee {
@@ -4356,14 +4367,14 @@ impl<'source> Parser<'source> {
         {
             return Err(Error::syntax(
                 "Too many call arguments",
-                self.oxc_span(expression.span)?,
+                self.tsrs_span(expression.span)?,
             ));
         }
 
-        self.lower_oxc_expression(&expression.callee)?;
+        self.lower_tsrs_expression(&expression.callee)?;
         // QuickJS selects OP_eval from the syntactic callee before binding
         // resolution: a bare eval identifier call (parentheses are not AST
-        // nodes in OXC) is the direct-eval form, while sequences like
+        // nodes in tsrs) is the direct-eval form, while sequences like
         // (0, eval), conditionals, assignments, member calls and eval?.()
         // stay ordinary. The identifier getter stays on the stack as the
         // callee. Deciding from the AST callee keeps a SequenceExpression
@@ -4371,7 +4382,7 @@ impl<'source> Parser<'source> {
         let direct_eval_scope = if method || expression.optional {
             None
         } else {
-            // OXC preserves ParenthesizedExpression nodes, and the
+            // tsrs preserves ParenthesizedExpression nodes, and the
             // identifier operand has not been emitted yet at this point, so
             // decide directness from the callee's syntax: exactly a bare
             // `eval` identifier reference, looking through parentheses.
@@ -4430,7 +4441,7 @@ impl<'source> Parser<'source> {
                 .count();
             // Emit fixed prefix args first.
             for arg in expression.arguments.iter().take(prefix_count) {
-                self.lower_oxc_expression(arg.as_expression().unwrap())?;
+                self.lower_tsrs_expression(arg.as_expression().unwrap())?;
             }
             let prefix = u16::try_from(prefix_count)
                 .map_err(|_| Error::internal("too many prefix args before spread"))?;
@@ -4440,7 +4451,7 @@ impl<'source> Parser<'source> {
             for arg in expression.arguments.iter().skip(prefix_count) {
                 if let Some(expr) = arg.as_expression() {
                     // Normal arg.
-                    self.lower_oxc_expression(expr)?;
+                    self.lower_tsrs_expression(expr)?;
                     self.emit_instruction(Instruction::DefineArrayEl)?;
                     self.emit_instruction(Instruction::Inc)?;
                 } else {
@@ -4448,7 +4459,7 @@ impl<'source> Parser<'source> {
                     let Argument::SpreadElement(spread) = arg else {
                         unreachable!()
                     };
-                    self.lower_oxc_expression(&spread.argument)?;
+                    self.lower_tsrs_expression(&spread.argument)?;
                     self.emit_instruction(Instruction::Append)?;
                 }
             }
@@ -4470,19 +4481,19 @@ impl<'source> Parser<'source> {
                         scope,
                         environment: None,
                     },
-                    self.oxc_offset(expression.span.start)?,
+                    self.tsrs_offset(expression.span.start)?,
                 )?;
             } else {
                 self.emit_instruction_at(
                     Instruction::Apply(ApplyKind::Call),
-                    self.oxc_offset(expression.span.start)?,
+                    self.tsrs_offset(expression.span.start)?,
                 )?;
             }
         } else {
             let count = u16::try_from(expression.arguments.len())
                 .map_err(|_| Error::new(ErrorKind::JsInternal, "too many call arguments"))?;
             for argument in &expression.arguments {
-                self.lower_oxc_expression(argument.as_expression().unwrap())?;
+                self.lower_tsrs_expression(argument.as_expression().unwrap())?;
             }
             if let Some(scope) = direct_eval_scope {
                 self.emit_at(
@@ -4491,7 +4502,7 @@ impl<'source> Parser<'source> {
                         scope,
                         environment: None,
                     },
-                    self.oxc_offset(expression.span.start)?,
+                    self.tsrs_offset(expression.span.start)?,
                 )?;
             } else {
                 let paren_pos = self
@@ -4507,14 +4518,14 @@ impl<'source> Parser<'source> {
                     } else {
                         Instruction::Call(count)
                     },
-                    self.oxc_offset(paren_pos)?,
+                    self.tsrs_offset(paren_pos)?,
                 )?;
             }
         }
         Ok(())
     }
 
-    fn lower_oxc_yield(&mut self, expression: &YieldExpression<'_>) -> Result<(), Error> {
+    fn lower_tsrs_yield(&mut self, expression: &YieldExpression) -> Result<(), Error> {
         // QuickJS checks the execution kind at the yield token: a
         // non-generator rejects the keyword outright, and a parameter
         // default reports the default-expression error (both at the
@@ -4523,25 +4534,25 @@ impl<'source> Parser<'source> {
             self.current_ir().execution_kind,
             BytecodeFunctionKind::Generator | BytecodeFunctionKind::AsyncGenerator
         ) {
-            let span = self.oxc_span(expression.span)?;
+            let span = self.tsrs_span(expression.span)?;
             return Err(Error::syntax("unexpected 'yield' keyword", span));
         }
         if !self.current_ir().context.in_function_body {
-            let span = self.oxc_span(expression.span)?;
+            let span = self.tsrs_span(expression.span)?;
             return Err(Error::syntax("yield in default expression", span));
         }
         if let Some(argument) = &expression.argument {
-            self.lower_oxc_expression(argument)?;
+            self.lower_tsrs_expression(argument)?;
         } else {
             self.emit_instruction(Instruction::Undefined)?;
         }
         self.anonymous_function_definition = None;
-        let span = self.oxc_span(expression.span)?;
-        let offset = self.oxc_offset(expression.span.start)?;
+        let span = self.tsrs_span(expression.span)?;
+        let offset = self.tsrs_offset(expression.span.start)?;
         if expression.delegate {
             let asynchronous =
                 self.current_ir().execution_kind == BytecodeFunctionKind::AsyncGenerator;
-            self.lower_oxc_yield_star(span, offset, asynchronous)?;
+            self.lower_tsrs_yield_star(span, offset, asynchronous)?;
         } else {
             // AsyncGenerator awaits every ordinary yield operand before
             // publishing the iterator result.
@@ -4565,7 +4576,7 @@ impl<'source> Parser<'source> {
     /// parser. Retains `iterator, next, placeholder, value/result`; the loop
     /// calls the delegate's cached `next`, suspends with each result, and
     /// handles `.return`/`.throw` resumptions through IteratorCall.
-    fn lower_oxc_yield_star(
+    fn lower_tsrs_yield_star(
         &mut self,
         yield_span: Span,
         yield_offset: SourceOffset,
@@ -4681,7 +4692,7 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-    fn lower_oxc_update(&mut self, expression: &UpdateExpression<'_>) -> Result<(), Error> {
+    fn lower_tsrs_update(&mut self, expression: &UpdateExpression) -> Result<(), Error> {
         let is_inc = expression.operator == UpdateOperator::Increment;
         let op = match (expression.prefix, is_inc) {
             (true, true) => Instruction::Inc,
@@ -4696,11 +4707,11 @@ impl<'source> Parser<'source> {
                 {
                     return Err(Error::syntax(
                         "invalid lvalue in strict mode",
-                        self.oxc_span(identifier.span)?,
+                        self.tsrs_span(identifier.span)?,
                     ));
                 }
                 let name = self.names.intern(identifier.name.as_str());
-                let span = self.oxc_span(identifier.span)?;
+                let span = self.tsrs_span(identifier.span)?;
                 self.emit_identifier(name, span, IdentifierAccess::Get)?;
                 self.emit_instruction(op)?;
                 if expression.prefix {
@@ -4711,11 +4722,11 @@ impl<'source> Parser<'source> {
                 Ok(())
             }
             SimpleAssignmentTarget::StaticMemberExpression(member) => {
-                if self.oxc_is_super_expression(&member.object) {
-                    let span = self.oxc_span(member.span)?;
-                    self.lower_oxc_super_base(span)?;
+                if self.tsrs_is_super_expression(&member.object) {
+                    let span = self.tsrs_span(member.span)?;
+                    self.lower_tsrs_super_base(span)?;
                     let key = JsString::try_from_utf8(member.property.name.as_str())?;
-                    self.emit_atom_string_at(key, self.oxc_offset(member.span.start)?)?;
+                    self.emit_atom_string_at(key, self.tsrs_offset(member.span.start)?)?;
                     self.emit_instruction(Instruction::Dup3)?;
                     self.emit_instruction(Instruction::GetSuperValue)?;
                     self.emit_instruction(op)?;
@@ -4727,7 +4738,7 @@ impl<'source> Parser<'source> {
                     self.emit_instruction(Instruction::PutSuperValue)?;
                     return Ok(());
                 }
-                self.lower_oxc_expression(&member.object)?;
+                self.lower_tsrs_expression(&member.object)?;
                 let key = self.add_constant(IrConstant::Primitive(Value::String(
                     JsString::try_from_utf8(member.property.name.as_str())?,
                 )))?;
@@ -4742,10 +4753,10 @@ impl<'source> Parser<'source> {
                 Ok(())
             }
             SimpleAssignmentTarget::ComputedMemberExpression(member) => {
-                if self.oxc_is_super_expression(&member.object) {
-                    let span = self.oxc_span(member.span)?;
-                    self.lower_oxc_super_base(span)?;
-                    self.lower_oxc_expression(&member.expression)?;
+                if self.tsrs_is_super_expression(&member.object) {
+                    let span = self.tsrs_span(member.span)?;
+                    self.lower_tsrs_super_base(span)?;
+                    self.lower_tsrs_expression(&member.expression)?;
                     self.emit_instruction(Instruction::Dup3)?;
                     self.emit_instruction(Instruction::GetSuperValue)?;
                     self.emit_instruction(op)?;
@@ -4757,8 +4768,8 @@ impl<'source> Parser<'source> {
                     self.emit_instruction(Instruction::PutSuperValue)?;
                     return Ok(());
                 }
-                self.lower_oxc_expression(&member.object)?;
-                self.lower_oxc_expression(&member.expression)?;
+                self.lower_tsrs_expression(&member.object)?;
+                self.lower_tsrs_expression(&member.expression)?;
                 self.emit_instruction(Instruction::GetArrayEl3)?;
                 self.emit_instruction(op)?;
                 if expression.prefix {
@@ -4770,9 +4781,9 @@ impl<'source> Parser<'source> {
                 Ok(())
             }
             SimpleAssignmentTarget::PrivateFieldExpression(member) => {
-                self.lower_oxc_expression(&member.object)?;
+                self.lower_tsrs_expression(&member.object)?;
                 let name = self.names.intern(member.field.name.as_str());
-                let span = self.oxc_span(member.field.span)?;
+                let span = self.tsrs_span(member.field.span)?;
                 let scope = self.current_ir().context.current_scope;
                 let span_idx = self.current_ir_mut().operands.add_span(span)?;
                 self.emit(IrOp::PrivateField {
@@ -4795,13 +4806,13 @@ impl<'source> Parser<'source> {
                 })?;
                 Ok(())
             }
-            _ => self.oxc_unsupported(expression.span, "this update expression"),
+            _ => self.tsrs_unsupported(expression.span, "this update expression"),
         }
     }
 
-    fn lower_oxc_array(&mut self, array: &ArrayExpression<'_>) -> Result<(), Error> {
+    fn lower_tsrs_array(&mut self, array: &ArrayExpression) -> Result<(), Error> {
         const MAX_DENSE_ARRAY_FROM: usize = 32;
-        let offset = self.oxc_offset(array.span.start)?;
+        let offset = self.tsrs_offset(array.span.start)?;
         let prefix_count = array
             .elements
             .iter()
@@ -4809,7 +4820,7 @@ impl<'source> Parser<'source> {
             .take_while(|e| e.as_expression().is_some())
             .count();
         for element in array.elements.iter().take(prefix_count) {
-            self.lower_oxc_expression(element.as_expression().unwrap())?;
+            self.lower_tsrs_expression(element.as_expression().unwrap())?;
         }
         self.emit_instruction_at(Instruction::ArrayFrom(prefix_count as u16), offset)?;
         if prefix_count == array.elements.len() {
@@ -4827,7 +4838,7 @@ impl<'source> Parser<'source> {
                         self.emit_instruction(Instruction::PushI32(index as i32))?;
                         dynamic_index = true;
                     }
-                    self.lower_oxc_expression(&spread.argument)?;
+                    self.lower_tsrs_expression(&spread.argument)?;
                     self.emit_instruction(Instruction::Append)?;
                     needs_length = false;
                 }
@@ -4843,11 +4854,11 @@ impl<'source> Parser<'source> {
                 _ => {
                     let expr = element.as_expression().unwrap();
                     if dynamic_index {
-                        self.lower_oxc_expression(expr)?;
+                        self.lower_tsrs_expression(expr)?;
                         self.emit_instruction(Instruction::DefineArrayEl)?;
                         self.emit_instruction(Instruction::Inc)?;
                     } else {
-                        self.lower_oxc_expression(expr)?;
+                        self.lower_tsrs_expression(expr)?;
                         let key = self.add_constant(IrConstant::Primitive(Value::String(
                             JsString::try_from_utf8(&index.to_string())?,
                         )))?;
@@ -4881,17 +4892,17 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-    fn lower_oxc_object(&mut self, object: &ObjectExpression<'_>) -> Result<(), Error> {
-        self.emit_instruction_at(Instruction::Object, self.oxc_offset(object.span.start)?)?;
+    fn lower_tsrs_object(&mut self, object: &ObjectExpression) -> Result<(), Error> {
+        self.emit_instruction_at(Instruction::Object, self.tsrs_offset(object.span.start)?)?;
         let mut seen_proto = false;
         for property in &object.properties {
             match property {
                 ObjectPropertyKind::SpreadProperty(spread) => {
                     // Object spread: target source -> target
-                    self.lower_oxc_expression(&spread.argument)?;
+                    self.lower_tsrs_expression(&spread.argument)?;
                     self.emit_instruction_at(
                         Instruction::CopyDataProperties,
-                        self.oxc_offset(spread.span.start)?,
+                        self.tsrs_offset(spread.span.start)?,
                     )?;
                 }
                 ObjectPropertyKind::ObjectProperty(property) => {
@@ -4901,7 +4912,7 @@ impl<'source> Parser<'source> {
                         // QuickJS evaluates and canonicalizes the key before
                         // the value; the typed stack retains the canonical
                         // key until the define consumes it.
-                        self.lower_oxc_expression(property.key.as_expression().unwrap())?;
+                        self.lower_tsrs_expression(property.key.as_expression().unwrap())?;
                         self.emit_instruction(Instruction::ToPropKey)?;
                     }
                     match property.kind {
@@ -4933,7 +4944,7 @@ impl<'source> Parser<'source> {
                             if !valid_arity {
                                 return Err(Error::syntax(
                                     "invalid number of arguments for getter or setter",
-                                    self.oxc_span(property.span)?,
+                                    self.tsrs_span(property.span)?,
                                 ));
                             }
                             if function.r#async {
@@ -4941,10 +4952,10 @@ impl<'source> Parser<'source> {
                                     self.find_async_keyword(property.span)?.ok_or_else(|| {
                                         Error::internal("async object method lost its keyword")
                                     })?;
-                                self.pending_oxc_async_container = Some(keyword);
+                                self.pending_tsrs_async_container = Some(keyword);
                             }
                             let constant =
-                                self.lower_oxc_function(function, FunctionKind::Method)?;
+                                self.lower_tsrs_function(function, FunctionKind::Method)?;
                             self.emit(IrOp::MakeClosure(constant))?;
                             if property.computed {
                                 self.emit_instruction(Instruction::DefineMethodComputed {
@@ -4979,10 +4990,10 @@ impl<'source> Parser<'source> {
                                         .ok_or_else(|| {
                                             Error::internal("async object method lost its keyword")
                                         })?;
-                                    self.pending_oxc_async_container = Some(keyword);
+                                    self.pending_tsrs_async_container = Some(keyword);
                                 }
                                 let constant =
-                                    self.lower_oxc_function(function, FunctionKind::Method)?;
+                                    self.lower_tsrs_function(function, FunctionKind::Method)?;
                                 self.emit(IrOp::MakeClosure(constant))?;
                                 if property.computed {
                                     self.emit_instruction(Instruction::DefineMethodComputed {
@@ -5001,9 +5012,9 @@ impl<'source> Parser<'source> {
                                     })?;
                                 }
                             } else {
-                                self.lower_oxc_expression(&property.value)?;
+                                self.lower_tsrs_expression(&property.value)?;
                                 if property.computed {
-                                    if oxc_is_anonymous_function_definition(&property.value) {
+                                    if tsrs_is_anonymous_function_definition(&property.value) {
                                         self.emit_instruction(Instruction::SetNameComputed)?;
                                     }
                                     self.emit_instruction(Instruction::DefineArrayEl)?;
@@ -5014,7 +5025,7 @@ impl<'source> Parser<'source> {
                                         if seen_proto {
                                             return Err(Error::syntax(
                                                 "duplicate __proto__ property name",
-                                                self.oxc_span(property.span)?,
+                                                self.tsrs_span(property.span)?,
                                             ));
                                         }
                                         seen_proto = true;
@@ -5024,7 +5035,9 @@ impl<'source> Parser<'source> {
                                             Value::String(JsString::try_from_utf8(&text)?),
                                         ))?;
                                         if !property.shorthand
-                                            && oxc_is_anonymous_function_definition(&property.value)
+                                            && tsrs_is_anonymous_function_definition(
+                                                &property.value,
+                                            )
                                         {
                                             self.emit_instruction(Instruction::SetName(key))?;
                                         }
@@ -5041,7 +5054,7 @@ impl<'source> Parser<'source> {
     }
 
     /// The text of a non-computed object literal key.
-    fn object_literal_key_text(&mut self, property: &ObjectProperty<'_>) -> Result<String, Error> {
+    fn object_literal_key_text(&mut self, property: &ObjectProperty) -> Result<String, Error> {
         Ok(match &property.key {
             PropertyKey::StaticIdentifier(id) => id.name.as_str().to_owned(),
             PropertyKey::StringLiteral(s) => s.value.as_str().to_owned(),
@@ -5062,20 +5075,20 @@ impl<'source> Parser<'source> {
     /// closure plus DefineClass, element publication on (ctor, proto),
     /// then instance/static initializer installation and binding
     /// initialization in the pinned order.
-    fn lower_oxc_class(&mut self, class: &Class<'_>, expression: bool) -> Result<(), Error> {
+    fn lower_tsrs_class(&mut self, class: &Class, expression: bool) -> Result<(), Error> {
         let class_name = match &class.id {
             Some(identifier) => JsString::try_from_utf8(identifier.name.as_str())?,
             None => JsString::from_static(""),
         };
-        self.lower_oxc_class_named(class, expression, class_name)
+        self.lower_tsrs_class_named(class, expression, class_name)
     }
 
     /// Class lowering with an explicit runtime display name. `export default
     /// class` names anonymous classes `"default"` while authored names stay
     /// class-local bindings.
-    fn lower_oxc_class_named(
+    fn lower_tsrs_class_named(
         &mut self,
-        class: &Class<'_>,
+        class: &Class,
         expression: bool,
         class_name: JsString,
     ) -> Result<(), Error> {
@@ -5094,12 +5107,12 @@ impl<'source> Parser<'source> {
                 {
                     return Err(Error::syntax(
                         "unexpected 'await' keyword",
-                        self.oxc_span(identifier.span)?,
+                        self.tsrs_span(identifier.span)?,
                     ));
                 }
                 Some((
                     self.names.intern(identifier.name.as_str()),
-                    self.oxc_span(identifier.span)?,
+                    self.tsrs_span(identifier.span)?,
                 ))
             }
             None => None,
@@ -5107,7 +5120,7 @@ impl<'source> Parser<'source> {
         if !expression && name.is_none() {
             return Err(Error::syntax(
                 "class statement requires a name",
-                self.oxc_span(class.span)?,
+                self.tsrs_span(class.span)?,
             ));
         }
         let outer_binding = if expression { None } else { name };
@@ -5123,7 +5136,7 @@ impl<'source> Parser<'source> {
         }
 
         let has_heritage = if let Some(super_class) = &class.super_class {
-            self.lower_oxc_expression(super_class)?;
+            self.lower_tsrs_expression(super_class)?;
             true
         } else {
             self.emit_instruction(Instruction::Undefined)?;
@@ -5140,8 +5153,8 @@ impl<'source> Parser<'source> {
         })?;
 
         let mut constructor: Option<(u32, usize)> = None;
-        let mut elements = OxcClassElementState::default();
-        // OXC splits an async method whose key is separated from `async`
+        let mut elements = TsrsClassElementState::default();
+        // tsrs splits an async method whose key is separated from `async`
         // by a comment carrying a line terminator (or a raw U+2028/U+2029)
         // into a field named `async` plus the method. QuickJS's lookahead
         // skips comments, so it keeps one async method. Re-merge the pair
@@ -5150,13 +5163,13 @@ impl<'source> Parser<'source> {
         while element_index < class.body.body.len() {
             let element = &class.body.body[element_index];
             if let ClassElement::PropertyDefinition(field) = element
-                && self.oxc_async_field_precedes_method(class, element_index, field)
+                && self.tsrs_async_field_precedes_method(class, element_index, field)
             {
                 let ClassElement::MethodDefinition(method) = &class.body.body[element_index + 1]
                 else {
                     return Err(Error::internal("async field merge lost its method"));
                 };
-                self.lower_oxc_class_method_with_async_prefix(
+                self.lower_tsrs_class_method_with_async_prefix(
                     method,
                     field,
                     &mut constructor,
@@ -5168,7 +5181,7 @@ impl<'source> Parser<'source> {
             }
             match element {
                 ClassElement::MethodDefinition(method) => {
-                    self.lower_oxc_class_method(
+                    self.lower_tsrs_class_method(
                         method,
                         &mut constructor,
                         &mut elements,
@@ -5176,13 +5189,10 @@ impl<'source> Parser<'source> {
                     )?;
                 }
                 ClassElement::StaticBlock(block) => {
-                    self.lower_oxc_class_static_block(block, &mut elements)?;
+                    self.lower_tsrs_class_static_block(block, &mut elements)?;
                 }
                 ClassElement::PropertyDefinition(field) => {
-                    self.lower_oxc_class_field(field, &mut elements)?;
-                }
-                other => {
-                    return self.oxc_unsupported(other.span(), "private class accessors");
+                    self.lower_tsrs_class_field(field, &mut elements)?;
                 }
             }
             element_index += 1;
@@ -5191,9 +5201,9 @@ impl<'source> Parser<'source> {
         let (constructor_constant, constructor_child) = match constructor {
             Some(parsed) => parsed,
             None if has_heritage => {
-                self.synthesize_oxc_derived_class_constructor(self.oxc_span(class.span)?)?
+                self.synthesize_tsrs_derived_class_constructor(self.tsrs_span(class.span)?)?
             }
-            None => self.synthesize_oxc_base_class_constructor(self.oxc_span(class.span)?)?,
+            None => self.synthesize_tsrs_base_class_constructor(self.tsrs_span(class.span)?)?,
         };
         let constructor_name = name.map_or_else(|| self.names.intern(""), |(name, _)| name);
         {
@@ -5218,7 +5228,7 @@ impl<'source> Parser<'source> {
         };
         *index = constructor_constant;
 
-        self.finish_oxc_class_instance_initializer(&mut elements)?;
+        self.finish_tsrs_class_instance_initializer(&mut elements)?;
 
         // QuickJS keeps (ctor, proto) throughout element publication, then
         // drops the prototype and initializes the private class-name binding,
@@ -5228,7 +5238,7 @@ impl<'source> Parser<'source> {
             self.emit_instruction(Instruction::Dup)?;
             self.emit_identifier(inner_name, inner_span, IdentifierAccess::Initialize)?;
         }
-        self.finish_oxc_class_static_initializer(&mut elements)?;
+        self.finish_tsrs_class_static_initializer(&mut elements)?;
         self.pop_scope(private_scope)?;
         self.pop_scope(class_scope)?;
 
@@ -5244,15 +5254,15 @@ impl<'source> Parser<'source> {
     }
 
     /// Whether a PropertyDefinition is the `async` half of an async
-    /// method OXC split apart: unescaped `async` key, no initializer,
+    /// method tsrs split apart: unescaped `async` key, no initializer,
     /// not computed, immediately followed by a MethodDefinition, and
     /// no authored line terminator between the two (comments skipped,
     /// so a U+2028 inside a block comment does not split the pair).
-    fn oxc_async_field_precedes_method(
+    fn tsrs_async_field_precedes_method(
         &self,
-        class: &Class<'_>,
+        class: &Class,
         index: usize,
-        field: &PropertyDefinition<'_>,
+        field: &PropertyDefinition,
     ) -> bool {
         if field.computed
             || field.r#static
@@ -5301,13 +5311,13 @@ impl<'source> Parser<'source> {
 
     /// Lower the merged async method: the field carries the async
     /// keyword's span; the method carries the grammar. Publication
-    /// mirrors lower_oxc_class_method with the async execution kind.
-    fn lower_oxc_class_method_with_async_prefix(
+    /// mirrors lower_tsrs_class_method with the async execution kind.
+    fn lower_tsrs_class_method_with_async_prefix(
         &mut self,
-        method: &MethodDefinition<'_>,
-        field: &PropertyDefinition<'_>,
+        method: &MethodDefinition,
+        field: &PropertyDefinition,
         _constructor: &mut Option<(u32, usize)>,
-        elements: &mut OxcClassElementState,
+        elements: &mut TsrsClassElementState,
         _has_heritage: bool,
     ) -> Result<(), Error> {
         use crate::engine::code::bytecode::DefineMethodKind;
@@ -5321,28 +5331,28 @@ impl<'source> Parser<'source> {
             if private.name == "constructor" {
                 return Err(Error::syntax(
                     "invalid method name",
-                    self.oxc_span(private.span)?,
+                    self.tsrs_span(private.span)?,
                 ));
             }
             if method.kind != MethodDefinitionKind::Method {
-                return self.oxc_unsupported(method.span(), "private class accessors");
+                return self.tsrs_unsupported(method.span(), "private class accessors");
             }
             let name = self.names.intern(private.name.as_str());
-            let span = self.oxc_span(private.span)?;
+            let span = self.tsrs_span(private.span)?;
             let child = self.functions.len();
             let keyword = self
                 .find_async_keyword(field.span)?
                 .ok_or_else(|| Error::internal("async field lost its keyword"))?;
-            self.pending_oxc_async_container = Some(keyword);
-            let constant = self.lower_oxc_class_function(
+            self.pending_tsrs_async_container = Some(keyword);
+            let constant = self.lower_tsrs_class_function(
                 &method.value,
-                OxcClassFunctionRole::PrivateClassMethod,
+                TsrsClassFunctionRole::PrivateClassMethod,
                 method.span(),
             )?;
             self.functions[child].needs_home_object = true;
             self.emit(IrOp::MakeClosure(constant))?;
-            let local = self.register_oxc_private_binding(name, span, is_static)?;
-            let initializer = self.ensure_oxc_class_initializer(elements, is_static, span)?;
+            let local = self.register_tsrs_private_binding(name, span, is_static)?;
+            let initializer = self.ensure_tsrs_class_initializer(elements, is_static, span)?;
             self.functions[initializer].class_private_brand = true;
             self.emit_instruction(Instruction::InitializePrivateMethod(local))?;
         } else {
@@ -5351,7 +5361,7 @@ impl<'source> Parser<'source> {
                     .key
                     .as_expression()
                     .ok_or_else(|| Error::internal("computed class key is not an expression"))?;
-                self.lower_oxc_expression(key)?;
+                self.lower_tsrs_expression(key)?;
                 self.emit_instruction(Instruction::ToPropKey)?;
             }
             let fixed = if computed {
@@ -5376,13 +5386,13 @@ impl<'source> Parser<'source> {
             if !is_static && is_constructor_name {
                 return Err(Error::syntax(
                     "invalid method name",
-                    self.oxc_span(method.span())?,
+                    self.tsrs_span(method.span())?,
                 ));
             }
             if is_static && fixed.as_deref() == Some("prototype") {
                 return Err(Error::syntax(
                     "invalid method name",
-                    self.oxc_span(method.span())?,
+                    self.tsrs_span(method.span())?,
                 ));
             }
             let method_kind = match method.kind {
@@ -5393,10 +5403,10 @@ impl<'source> Parser<'source> {
             let keyword = self
                 .find_async_keyword(field.span)?
                 .ok_or_else(|| Error::internal("async field lost its keyword"))?;
-            self.pending_oxc_async_container = Some(keyword);
-            let constant = self.lower_oxc_class_function(
+            self.pending_tsrs_async_container = Some(keyword);
+            let constant = self.lower_tsrs_class_function(
                 &method.value,
-                OxcClassFunctionRole::ClassMethod,
+                TsrsClassFunctionRole::ClassMethod,
                 method.span(),
             )?;
             self.emit(IrOp::MakeClosure(constant))?;
@@ -5426,11 +5436,11 @@ impl<'source> Parser<'source> {
     /// Lower one MethodDefinition element. Static elements wrap publication
     /// in Swap so DefineMethod/InitializePrivateMethod always see (proto,
     /// closure) for instance members and (ctor, closure) for static ones.
-    fn lower_oxc_class_method(
+    fn lower_tsrs_class_method(
         &mut self,
-        method: &MethodDefinition<'_>,
+        method: &MethodDefinition,
         constructor: &mut Option<(u32, usize)>,
-        elements: &mut OxcClassElementState,
+        elements: &mut TsrsClassElementState,
         has_heritage: bool,
     ) -> Result<(), Error> {
         use crate::engine::code::bytecode::DefineMethodKind;
@@ -5445,15 +5455,15 @@ impl<'source> Parser<'source> {
             if private.name == "constructor" {
                 return Err(Error::syntax(
                     "invalid method name",
-                    self.oxc_span(private.span)?,
+                    self.tsrs_span(private.span)?,
                 ));
             }
             let name = self.names.intern(private.name.as_str());
-            let span = self.oxc_span(private.span)?;
+            let span = self.tsrs_span(private.span)?;
             let child = self.functions.len();
-            let constant = self.lower_oxc_class_function(
+            let constant = self.lower_tsrs_class_function(
                 &method.value,
-                OxcClassFunctionRole::PrivateClassMethod,
+                TsrsClassFunctionRole::PrivateClassMethod,
                 method.span(),
             )?;
             // A private method needs HomeObject even when its body never
@@ -5466,8 +5476,8 @@ impl<'source> Parser<'source> {
                 MethodDefinitionKind::Set => (BindingKind::PrivateSetter { is_static }, true),
                 _ => (BindingKind::PrivateMethod { is_static }, false),
             };
-            let local = self.register_oxc_private_binding_with_kind(name, span, binding_kind)?;
-            let initializer = self.ensure_oxc_class_initializer(elements, is_static, span)?;
+            let local = self.register_tsrs_private_binding_with_kind(name, span, binding_kind)?;
+            let initializer = self.ensure_tsrs_class_initializer(elements, is_static, span)?;
             self.functions[initializer].class_private_brand = true;
             // The class stack holds the HomeObject immediately below the
             // closure; initialization consumes the closure and stores the
@@ -5485,7 +5495,7 @@ impl<'source> Parser<'source> {
                     .key
                     .as_expression()
                     .ok_or_else(|| Error::internal("computed class key is not an expression"))?;
-                self.lower_oxc_expression(key)?;
+                self.lower_tsrs_expression(key)?;
                 self.emit_instruction(Instruction::ToPropKey)?;
             }
             let fixed = if computed {
@@ -5516,26 +5526,26 @@ impl<'source> Parser<'source> {
                 {
                     return Err(Error::syntax(
                         "invalid method name",
-                        self.oxc_span(method.span())?,
+                        self.tsrs_span(method.span())?,
                     ));
                 }
                 if constructor.is_some() {
                     return Err(Error::syntax(
                         "property constructor appears more than once",
-                        self.oxc_span(method.span())?,
+                        self.tsrs_span(method.span())?,
                     ));
                 }
                 let child = self.functions.len();
                 let constant = if has_heritage {
-                    self.lower_oxc_class_function(
+                    self.lower_tsrs_class_function(
                         &method.value,
-                        OxcClassFunctionRole::DerivedConstructor,
+                        TsrsClassFunctionRole::DerivedConstructor,
                         method.span(),
                     )?
                 } else {
-                    self.lower_oxc_class_function(
+                    self.lower_tsrs_class_function(
                         &method.value,
-                        OxcClassFunctionRole::BaseConstructor,
+                        TsrsClassFunctionRole::BaseConstructor,
                         method.span(),
                     )?
                 };
@@ -5544,7 +5554,7 @@ impl<'source> Parser<'source> {
                 if is_static && fixed.as_deref() == Some("prototype") {
                     return Err(Error::syntax(
                         "invalid method name",
-                        self.oxc_span(method.span())?,
+                        self.tsrs_span(method.span())?,
                     ));
                 }
                 let method_kind = match method.kind {
@@ -5552,9 +5562,9 @@ impl<'source> Parser<'source> {
                     MethodDefinitionKind::Set => DefineMethodKind::Setter,
                     _ => DefineMethodKind::Method,
                 };
-                let constant = self.lower_oxc_class_function(
+                let constant = self.lower_tsrs_class_function(
                     &method.value,
-                    OxcClassFunctionRole::ClassMethod,
+                    TsrsClassFunctionRole::ClassMethod,
                     method.span(),
                 )?;
                 self.emit(IrOp::MakeClosure(constant))?;
@@ -5583,14 +5593,14 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-    /// Queue a class-member role for the next lower_oxc_function call.
-    fn lower_oxc_class_function(
+    /// Queue a class-member role for the next lower_tsrs_function call.
+    fn lower_tsrs_class_function(
         &mut self,
-        function: &Function<'_>,
-        role: OxcClassFunctionRole,
-        member_span: tachyon_frontend::oxc::span::Span,
+        function: &Function,
+        role: TsrsClassFunctionRole,
+        member_span: tachyon_frontend::syntax::Span,
     ) -> Result<u32, Error> {
-        self.pending_oxc_class_role = Some(role);
+        self.pending_tsrs_class_role = Some(role);
         // An async value also queues its keyword span: the member span
         // starts at the static modifier and the inner Function span at
         // the open paren, so only the source scan can point the source
@@ -5599,14 +5609,14 @@ impl<'source> Parser<'source> {
             let keyword = self
                 .find_async_keyword(member_span)?
                 .ok_or_else(|| Error::internal("async class method lost its keyword"))?;
-            self.pending_oxc_async_container = Some(keyword);
+            self.pending_tsrs_async_container = Some(keyword);
         }
-        self.lower_oxc_function(function, FunctionKind::Method)
+        self.lower_tsrs_function(function, FunctionKind::Method)
     }
 
     /// QuickJS's default base constructor: guard against non-new calls, run
     /// the instance initializer on this, return undefined.
-    fn synthesize_oxc_base_class_constructor(
+    fn synthesize_tsrs_base_class_constructor(
         &mut self,
         class_span: Span,
     ) -> Result<(u32, usize), Error> {
@@ -5655,7 +5665,7 @@ impl<'source> Parser<'source> {
     /// QuickJS's default derived constructor forwards the frame's raw
     /// argc/argv through InitDerivedConstructor without materializing a rest
     /// Array, then runs the instance initializer on the initialized this.
-    fn synthesize_oxc_derived_class_constructor(
+    fn synthesize_tsrs_derived_class_constructor(
         &mut self,
         class_span: Span,
     ) -> Result<(u32, usize), Error> {
@@ -5713,9 +5723,9 @@ impl<'source> Parser<'source> {
     /// Aggregate-initializer closure creation, mirroring the old frontend's
     /// ensure_class_initializer: a Method child named per flavor, strict,
     /// arguments_forbidden, HomeObject always installed.
-    fn ensure_oxc_class_initializer(
+    fn ensure_tsrs_class_initializer(
         &mut self,
-        elements: &mut OxcClassElementState,
+        elements: &mut TsrsClassElementState,
         is_static: bool,
         span: Span,
     ) -> Result<usize, Error> {
@@ -5783,15 +5793,15 @@ impl<'source> Parser<'source> {
 
     /// One class static block: its statements lower into the shared static
     /// initializer child, executed at class definition time with `this` bound
-    /// to the constructor. finish_oxc_class_static_initializer closes the child
+    /// to the constructor. finish_tsrs_class_static_initializer closes the child
     /// and emits the MakeClosure/RunClassStaticInitializer pair.
-    fn lower_oxc_class_static_block(
+    fn lower_tsrs_class_static_block(
         &mut self,
-        block: &StaticBlock<'_>,
-        elements: &mut OxcClassElementState,
+        block: &StaticBlock,
+        elements: &mut TsrsClassElementState,
     ) -> Result<(), Error> {
-        let span = self.oxc_span(block.span)?;
-        let static_init = self.ensure_oxc_class_initializer(elements, true, span)?;
+        let span = self.tsrs_span(block.span)?;
+        let static_init = self.ensure_tsrs_class_initializer(elements, true, span)?;
         let parent = self.current_function;
         self.current_function = static_init;
         let block_child = self.functions.len();
@@ -5829,7 +5839,7 @@ impl<'source> Parser<'source> {
         self.current_function = block_child;
         self.current_ir_mut().context.in_function_body = true;
         self.current_ir_mut().context.in_class_static_block = true;
-        let result = self.lower_oxc_statements(&block.body, StatementCompletion::Discard);
+        let result = self.lower_tsrs_statements(&block.body, StatementCompletion::Discard);
         if let Err(err) = result {
             self.current_function = parent;
             return Err(err);
@@ -5851,36 +5861,36 @@ impl<'source> Parser<'source> {
     /// back through a hidden const binding, the initializer value,
     /// DefineField/DefineFieldComputed, Drop. Computed keys evaluate in the
     /// class scope before any initializer runs.
-    fn lower_oxc_class_field(
+    fn lower_tsrs_class_field(
         &mut self,
-        field: &PropertyDefinition<'_>,
-        elements: &mut OxcClassElementState,
+        field: &PropertyDefinition,
+        elements: &mut TsrsClassElementState,
     ) -> Result<(), Error> {
         let is_static = field.r#static;
-        let span = self.oxc_span(field.span)?;
+        let span = self.tsrs_span(field.span)?;
 
         if let PropertyKey::PrivateIdentifier(private) = &field.key {
             if private.name.as_str() == "constructor" {
                 return Err(Error::syntax(
                     "invalid method name",
-                    self.oxc_span(private.span)?,
+                    self.tsrs_span(private.span)?,
                 ));
             }
             let name = self.names.intern(private.name.as_str());
-            let private_span = self.oxc_span(private.span)?;
-            let local = self.register_oxc_private_binding_with_kind(
+            let private_span = self.tsrs_span(private.span)?;
+            let local = self.register_tsrs_private_binding_with_kind(
                 name,
                 private_span,
                 crate::engine::compiler::model::bindings::BindingKind::PrivateField { is_static },
             )?;
             self.emit_instruction(Instruction::InitializePrivateName(local))?;
-            let child = self.ensure_oxc_class_initializer(elements, is_static, span)?;
+            let child = self.ensure_tsrs_class_initializer(elements, is_static, span)?;
             let parent = self.current_function;
             self.current_function = child;
             self.current_ir_mut().context.in_function_body = true;
             self.emit_instruction(Instruction::PushThis)?;
             if let Some(value) = &field.value {
-                self.lower_oxc_expression(value)?;
+                self.lower_tsrs_expression(value)?;
             } else {
                 self.emit_instruction(Instruction::Undefined)?;
             }
@@ -5923,7 +5933,7 @@ impl<'source> Parser<'source> {
         // QuickJS commits an unescaped `async` key to the async-method
         // path whenever the same-line next token is not one of the five
         // property continuations (`:` `,` `}` `(` `=`), so `async;` and
-        // friends never become a field. OXC parses them as fields; the
+        // friends never become a field. tsrs parses them as fields; the
         // same-line scan restores the rejection.
         if let PropertyKey::StaticIdentifier(identifier) = &field.key
             && identifier.name.as_str() == "async"
@@ -5951,7 +5961,7 @@ impl<'source> Parser<'source> {
             }
         }
 
-        let child = self.ensure_oxc_class_initializer(elements, is_static, span)?;
+        let child = self.ensure_tsrs_class_initializer(elements, is_static, span)?;
 
         // Computed keys evaluate now, in the class scope, and store into a
         // hidden const binding the initializer child reads back.
@@ -5974,7 +5984,7 @@ impl<'source> Parser<'source> {
                 .key
                 .as_expression()
                 .ok_or_else(|| Error::internal("computed class field key is not an expression"))?;
-            self.lower_oxc_expression(key)?;
+            self.lower_tsrs_expression(key)?;
             self.emit_instruction(Instruction::ToPropKey)?;
             self.register_lexical_binding(hidden, span, span, true, false)?;
             self.emit_identifier(hidden, span, IdentifierAccess::Initialize)?;
@@ -5991,7 +6001,7 @@ impl<'source> Parser<'source> {
             self.emit_identifier(hidden, span, IdentifierAccess::Get)?;
         }
         if let Some(value) = &field.value {
-            self.lower_oxc_expression(value)?;
+            self.lower_tsrs_expression(value)?;
         } else {
             self.emit_instruction(Instruction::Undefined)?;
         }
@@ -6010,9 +6020,9 @@ impl<'source> Parser<'source> {
 
     /// Close and install the instance initializer closure:
     /// MakeClosure; InstallClassInstanceInitializer on (ctor, proto).
-    fn finish_oxc_class_instance_initializer(
+    fn finish_tsrs_class_instance_initializer(
         &mut self,
-        elements: &mut OxcClassElementState,
+        elements: &mut TsrsClassElementState,
     ) -> Result<(), Error> {
         let Some(child) = elements.instance_initializer.take() else {
             return Ok(());
@@ -6030,9 +6040,9 @@ impl<'source> Parser<'source> {
 
     /// Close and run the static initializer closure: MakeClosure;
     /// RunClassStaticInitializer on (ctor, closure).
-    fn finish_oxc_class_static_initializer(
+    fn finish_tsrs_class_static_initializer(
         &mut self,
-        elements: &mut OxcClassElementState,
+        elements: &mut TsrsClassElementState,
     ) -> Result<(), Error> {
         let Some(child) = elements.static_initializer.take() else {
             return Ok(());
@@ -6050,20 +6060,20 @@ impl<'source> Parser<'source> {
 
     /// Register one class-private method binding in the ClassPrivate scope,
     /// allocating its local cell. Rejects duplicates with QuickJS's message.
-    fn register_oxc_private_binding(
+    fn register_tsrs_private_binding(
         &mut self,
         name: NameId,
         span: Span,
         is_static: bool,
     ) -> Result<u16, Error> {
-        self.register_oxc_private_binding_with_kind(
+        self.register_tsrs_private_binding_with_kind(
             name,
             span,
             crate::engine::compiler::model::bindings::BindingKind::PrivateMethod { is_static },
         )
     }
 
-    fn register_oxc_private_binding_with_kind(
+    fn register_tsrs_private_binding_with_kind(
         &mut self,
         name: NameId,
         span: Span,
@@ -6110,7 +6120,7 @@ impl<'source> Parser<'source> {
         Ok(local)
     }
 
-    fn lower_oxc_new(&mut self, expression: &NewExpression<'_>) -> Result<(), Error> {
+    fn lower_tsrs_new(&mut self, expression: &NewExpression) -> Result<(), Error> {
         use crate::engine::code::bytecode::ApplyKind;
 
         let has_spread = expression
@@ -6118,7 +6128,7 @@ impl<'source> Parser<'source> {
             .iter()
             .any(|a| a.as_expression().is_none());
 
-        self.lower_oxc_expression(&expression.callee)?;
+        self.lower_tsrs_expression(&expression.callee)?;
         self.emit_instruction(Instruction::Dup)?;
 
         if has_spread {
@@ -6128,7 +6138,7 @@ impl<'source> Parser<'source> {
                 .take_while(|a| a.as_expression().is_some())
                 .count();
             for arg in expression.arguments.iter().take(prefix_count) {
-                self.lower_oxc_expression(arg.as_expression().unwrap())?;
+                self.lower_tsrs_expression(arg.as_expression().unwrap())?;
             }
             let prefix = u16::try_from(prefix_count)
                 .map_err(|_| Error::internal("too many prefix args before spread"))?;
@@ -6136,14 +6146,14 @@ impl<'source> Parser<'source> {
             self.emit_instruction(Instruction::PushI32(prefix as i32))?;
             for arg in expression.arguments.iter().skip(prefix_count) {
                 if let Some(expr) = arg.as_expression() {
-                    self.lower_oxc_expression(expr)?;
+                    self.lower_tsrs_expression(expr)?;
                     self.emit_instruction(Instruction::DefineArrayEl)?;
                     self.emit_instruction(Instruction::Inc)?;
                 } else {
                     let Argument::SpreadElement(spread) = arg else {
                         unreachable!()
                     };
-                    self.lower_oxc_expression(&spread.argument)?;
+                    self.lower_tsrs_expression(&spread.argument)?;
                     self.emit_instruction(Instruction::Append)?;
                 }
             }
@@ -6151,13 +6161,13 @@ impl<'source> Parser<'source> {
             self.emit_instruction(Instruction::Perm3)?;
             self.emit_instruction_at(
                 Instruction::Apply(ApplyKind::Construct),
-                self.oxc_offset(expression.span.start)?,
+                self.tsrs_offset(expression.span.start)?,
             )?;
         } else {
             let count = u16::try_from(expression.arguments.len())
                 .map_err(|_| Error::new(ErrorKind::JsInternal, "too many constructor arguments"))?;
             for argument in &expression.arguments {
-                self.lower_oxc_expression(argument.as_expression().unwrap())?;
+                self.lower_tsrs_expression(argument.as_expression().unwrap())?;
             }
             let paren_pos = self
                 .lexer
@@ -6166,12 +6176,12 @@ impl<'source> Parser<'source> {
                 .and_then(|s| s.find('('))
                 .map(|i| expression.callee.span().end + i as u32)
                 .unwrap_or(expression.span.start);
-            self.emit_instruction_at(Instruction::Construct(count), self.oxc_offset(paren_pos)?)?;
+            self.emit_instruction_at(Instruction::Construct(count), self.tsrs_offset(paren_pos)?)?;
         }
         Ok(())
     }
 
-    fn lower_oxc_function_declaration(&mut self, function: &Function<'_>) -> Result<(), Error> {
+    fn lower_tsrs_function_declaration(&mut self, function: &Function) -> Result<(), Error> {
         // Module-body function declarations publish link-time initializers
         // instead of body bytecode (legacy parse_module_function_declaration).
         // Blocks inside module code keep the ordinary scoped path below.
@@ -6179,16 +6189,16 @@ impl<'source> Parser<'source> {
             && self.current_ir().context.current_scope == self.current_ir().body_scope
         {
             return self
-                .lower_oxc_module_function_declaration(function, ModuleDeclarationExport::None);
+                .lower_tsrs_module_function_declaration(function, ModuleDeclarationExport::None);
         }
         let identifier = function.id.as_ref().ok_or_else(|| {
             Error::syntax(
                 "function declaration requires a name",
-                self.oxc_span(function.span).unwrap_or_default(),
+                self.tsrs_span(function.span).unwrap_or_default(),
             )
         })?;
         let name = self.names.intern(identifier.name.as_str());
-        let span = self.oxc_span(identifier.span)?;
+        let span = self.tsrs_span(identifier.span)?;
         // `yield` lexes as a contextual keyword in generator context and as
         // a reserved word in strict code; in both spellings a declaration
         // cannot take it as a name. QuickJS reports the missing function
@@ -6212,7 +6222,7 @@ impl<'source> Parser<'source> {
         if matches!(self.current_ir().kind, FunctionKind::Eval(_))
             && self.current_ir().context.current_scope == self.current_ir().body_scope
         {
-            return self.lower_oxc_eval_function_declaration(function, name, span);
+            return self.lower_tsrs_eval_function_declaration(function, name, span);
         }
         // Block-scoped function declarations in any non-body scope follow
         // the scoped-function model: a lexical binding in the block plus
@@ -6232,14 +6242,14 @@ impl<'source> Parser<'source> {
                     span,
                 ));
             }
-            return self.lower_oxc_eval_scoped_function_declaration(function, name, span);
+            return self.lower_tsrs_eval_scoped_function_declaration(function, name, span);
         }
         // Annex B.3.2 duplicate rule: a function declaration in a
         // non-var scope is lexical for redeclaration purposes. QuickJS
         // rejects a second same-name declaration in the same block or
         // switch scope unless both are synchronous ordinary functions in
         // sloppy mode. The declaration still publishes through the var
-        // binding below, which is the simplified oxc-lowering behavior
+        // binding below, which is the simplified tsrs-lowering behavior
         // the passing function-declaration suites rely on.
         let non_ordinary = function.r#async || function.generator;
         let current_scope = self.current_ir().context.current_scope;
@@ -6272,7 +6282,7 @@ impl<'source> Parser<'source> {
                     Some(span),
                 );
             }
-            let constant = self.lower_oxc_function(function, FunctionKind::Ordinary)?;
+            let constant = self.lower_tsrs_function(function, FunctionKind::Ordinary)?;
             self.current_ir_mut().push_global_declaration(
                 crate::engine::compiler::model::bindings::IrGlobalDeclaration {
                     name,
@@ -6285,14 +6295,14 @@ impl<'source> Parser<'source> {
             return Ok(());
         }
         self.register_var_binding(name, span, span)?;
-        let constant = self.lower_oxc_function(function, FunctionKind::Ordinary)?;
+        let constant = self.lower_tsrs_function(function, FunctionKind::Ordinary)?;
         if false {
         } else {
             let binding = self
                 .current_ir()
                 .binding_id_in_scope(self.current_ir().var_scope, name)
                 .ok_or_else(|| {
-                    Error::internal("OXC function declaration binding was not registered")
+                    Error::internal("tsrs function declaration binding was not registered")
                 })?;
             let function = self.current_ir_mut();
             if let Some(existing) = function
@@ -6313,18 +6323,18 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-    fn lower_oxc_program_labelled_function_declaration(
+    fn lower_tsrs_program_labelled_function_declaration(
         &mut self,
-        function: &Function<'_>,
+        function: &Function,
     ) -> Result<(), Error> {
         let identifier = function.id.as_ref().ok_or_else(|| {
             Error::syntax(
                 "function declaration requires a name",
-                self.oxc_span(function.span).unwrap_or_default(),
+                self.tsrs_span(function.span).unwrap_or_default(),
             )
         })?;
         let name = self.names.intern(identifier.name.as_str());
-        let span = self.oxc_span(identifier.span)?;
+        let span = self.tsrs_span(identifier.span)?;
         let body_scope = self.current_ir().body_scope;
         let var_scope = self.current_ir().var_scope;
         let conflicts_body_var = self
@@ -6342,7 +6352,7 @@ impl<'source> Parser<'source> {
             ));
         }
         self.register_var_binding(name, span, span)?;
-        let constant = self.lower_oxc_function(function, FunctionKind::Ordinary)?;
+        let constant = self.lower_tsrs_function(function, FunctionKind::Ordinary)?;
         self.emit(IrOp::MakeClosure(constant))?;
         self.emit_instruction(Instruction::Dup)?;
         self.emit_identifier(name, span, IdentifierAccess::Put)?;
@@ -6354,9 +6364,9 @@ impl<'source> Parser<'source> {
     /// (legacy parse_scoped_function_declaration). The binding is
     /// lexical in the block; the Annex B publish writes through the
     /// eval's global/dynamic environment.
-    fn lower_oxc_eval_scoped_function_declaration(
+    fn lower_tsrs_eval_scoped_function_declaration(
         &mut self,
-        function: &Function<'_>,
+        function: &Function,
         name: NameId,
         span: Span,
     ) -> Result<(), Error> {
@@ -6367,7 +6377,7 @@ impl<'source> Parser<'source> {
         // it walks caller scopes only (legacy prepare_scoped_function).
         let create_annex_binding = !lexical_only && self.scoped_function_is_annex_b_eligible(name);
         let binding = self.register_scoped_function_binding(name, span, lexical_only)?;
-        let constant = self.lower_oxc_function(function, FunctionKind::Ordinary)?;
+        let constant = self.lower_tsrs_function(function, FunctionKind::Ordinary)?;
         let annex_binding = if create_annex_binding {
             Some(self.ensure_annex_b_binding(name, span)?)
         } else {
@@ -6664,9 +6674,9 @@ impl<'source> Parser<'source> {
     /// lowered first; Global mode appends a global declaration, Local
     /// mode registers the binding and hoists the constant, Dynamic mode
     /// records a function-valued eval declaration.
-    fn lower_oxc_eval_function_declaration(
+    fn lower_tsrs_eval_function_declaration(
         &mut self,
-        function: &Function<'_>,
+        function: &Function,
         name: NameId,
         span: Span,
     ) -> Result<(), Error> {
@@ -6691,7 +6701,7 @@ impl<'source> Parser<'source> {
                 conflict_span,
             ));
         }
-        let constant = self.lower_oxc_function(function, FunctionKind::Ordinary)?;
+        let constant = self.lower_tsrs_function(function, FunctionKind::Ordinary)?;
         match self.current_eval_declaration_mode()? {
             EvalDeclarationMode::Global => {
                 let function = &mut self.functions[self.current_function];
@@ -6771,9 +6781,9 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-    fn lower_oxc_function(
+    fn lower_tsrs_function(
         &mut self,
-        function: &Function<'_>,
+        function: &Function,
         kind: FunctionKind,
     ) -> Result<u32, Error> {
         let parent = self.current_function;
@@ -6794,15 +6804,15 @@ impl<'source> Parser<'source> {
         // validation, and super capability checks run while the member
         // body is still being lowered.
         let class_role = self
-            .pending_oxc_class_role
+            .pending_tsrs_class_role
             .take()
-            .unwrap_or(OxcClassFunctionRole::NotInClass);
+            .unwrap_or(TsrsClassFunctionRole::NotInClass);
         let class_constructor = matches!(
             class_role,
-            OxcClassFunctionRole::BaseConstructor | OxcClassFunctionRole::DerivedConstructor
+            TsrsClassFunctionRole::BaseConstructor | TsrsClassFunctionRole::DerivedConstructor
         );
         let derived_class_constructor =
-            matches!(class_role, OxcClassFunctionRole::DerivedConstructor);
+            matches!(class_role, TsrsClassFunctionRole::DerivedConstructor);
         let super_capabilities = match kind {
             FunctionKind::Method if derived_class_constructor => {
                 SuperCapabilities::CALL_AND_PROPERTY
@@ -6816,12 +6826,12 @@ impl<'source> Parser<'source> {
         // source info to, so the member lowering queued the keyword
         // span here. The span field names the keyword alone; the
         // definition and range start at it.
-        let async_container = self.pending_oxc_async_container.take();
+        let async_container = self.pending_tsrs_async_container.take();
         let source_start = async_container.map_or(function.span.start, |span| span.start);
         let source_end = function.span.end;
         let source_span = match async_container {
-            Some(keyword) => self.oxc_span(keyword)?,
-            None => self.oxc_span(function.span)?,
+            Some(keyword) => self.tsrs_span(keyword)?,
+            None => self.tsrs_span(function.span)?,
         };
         self.functions.push(FunctionBuilder::new(
             Some(ParentLink {
@@ -6831,8 +6841,8 @@ impl<'source> Parser<'source> {
             kind,
             FunctionSourceInfo {
                 span: source_span,
-                definition: self.oxc_offset(source_start)?,
-                range: Some(self.oxc_offset(source_start)?..self.oxc_offset(source_end)?),
+                definition: self.tsrs_offset(source_start)?,
+                range: Some(self.tsrs_offset(source_start)?..self.tsrs_offset(source_end)?),
             },
             FunctionIrOptions {
                 function_name,
@@ -6857,7 +6867,7 @@ impl<'source> Parser<'source> {
             (true, true) => BytecodeFunctionKind::AsyncGenerator,
         };
         self.current_function = child;
-        let function_span = self.oxc_span(function.span)?;
+        let function_span = self.tsrs_span(function.span)?;
         let result = (|| {
             // Legacy pre-scan (parenthesized_parameter_scan): one top-level
             // default in the formal list activates QuickJS's parentless
@@ -6902,7 +6912,7 @@ impl<'source> Parser<'source> {
                         let name = self.names.intern(identifier.name.as_str());
                         self.register_plain_identifier_parameter(
                             name,
-                            self.oxc_span(identifier.span)?,
+                            self.tsrs_span(identifier.span)?,
                         )?;
                     }
                     BindingPatternKind::AssignmentPattern(assignment) => {
@@ -6913,8 +6923,8 @@ impl<'source> Parser<'source> {
                                 // parameter local, then the default check
                                 // emits both paths into one InitializeLocal.
                                 let name = self.names.intern(identifier.name.as_str());
-                                let span = self.oxc_span(identifier.span)?;
-                                self.lower_oxc_default_identifier_parameter(
+                                let span = self.tsrs_span(identifier.span)?;
+                                self.lower_tsrs_default_identifier_parameter(
                                     name,
                                     span,
                                     &assignment.right,
@@ -6926,7 +6936,7 @@ impl<'source> Parser<'source> {
                                 // parse_parameter_binding_pattern_value).
                                 self.activate_pattern_parameter_initialization()?;
                                 let argument = self.append_pattern_parameter(
-                                    self.oxc_span(parameter.pattern.span())?,
+                                    self.tsrs_span(parameter.pattern.span())?,
                                 )?;
                                 self.emit_instruction(Instruction::GetArg(argument))?;
                                 let value_depth = self.current_ir().context.stack_depth;
@@ -6937,7 +6947,7 @@ impl<'source> Parser<'source> {
                                     self.emit_instruction(Instruction::IfTrue(u32::MAX))?;
                                 let assignment_target = self.current_ir().ops.len();
                                 let pattern_lexical = self.current_ir().parameter_scope.is_some();
-                                self.lower_oxc_binding_pattern(
+                                self.lower_tsrs_binding_pattern(
                                     &assignment.left,
                                     pattern_lexical,
                                     false,
@@ -6949,7 +6959,7 @@ impl<'source> Parser<'source> {
                                 self.patch_jump(use_initializer, initializer_target)?;
                                 self.current_ir_mut().context.stack_depth = value_depth;
                                 self.emit_instruction(Instruction::Drop)?;
-                                self.lower_oxc_expression(&assignment.right)?;
+                                self.lower_tsrs_expression(&assignment.right)?;
                                 self.emit_instruction(Instruction::Goto(
                                     u32::try_from(assignment_target)
                                         .map_err(|_| Error::internal("out of memory"))?,
@@ -6969,25 +6979,25 @@ impl<'source> Parser<'source> {
                             // into a body local.
                             self.activate_pattern_parameter_initialization()?;
                             let argument = self.append_pattern_parameter(
-                                self.oxc_span(parameter.pattern.span())?,
+                                self.tsrs_span(parameter.pattern.span())?,
                             )?;
                             self.emit_instruction(Instruction::GetArg(argument))?;
-                            self.lower_oxc_binding_pattern(&parameter.pattern, true, false)?;
+                            self.lower_tsrs_binding_pattern(&parameter.pattern, true, false)?;
                             self.finish_pattern_parameter_length(argument, false)?;
                         } else {
                             // No top-level default anywhere in the list:
-                            // keep the simplified oxc path (destructuring in
+                            // keep the simplified tsrs path (destructuring in
                             // the authored body scope).
                             let anon_index = self.current_ir().parameters.len();
                             let anon = self.names.intern(&format!("*param{}*", anon_index));
                             self.register_plain_identifier_parameter(
                                 anon,
-                                self.oxc_span(parameter.pattern.span())?,
+                                self.tsrs_span(parameter.pattern.span())?,
                             )?;
                             let argument = u16::try_from(anon_index)
                                 .map_err(|_| Error::internal("param index overflow"))?;
                             self.emit_instruction(Instruction::GetArg(argument))?;
-                            self.lower_oxc_binding_pattern(&parameter.pattern, false, false)?;
+                            self.lower_tsrs_binding_pattern(&parameter.pattern, false, false)?;
                         }
                     }
                 }
@@ -6996,10 +7006,10 @@ impl<'source> Parser<'source> {
                 match &rest.argument.kind {
                     BindingPatternKind::BindingIdentifier(identifier) => {
                         let name = self.names.intern(identifier.name.as_str());
-                        self.register_rest_identifier_parameter(name, self.oxc_span(rest.span)?)?;
+                        self.register_rest_identifier_parameter(name, self.tsrs_span(rest.span)?)?;
                     }
                     _ => {
-                        return self.oxc_unsupported(rest.span, "destructuring rest parameters");
+                        return self.tsrs_unsupported(rest.span, "destructuring rest parameters");
                     }
                 }
             }
@@ -7042,8 +7052,8 @@ impl<'source> Parser<'source> {
             let body = function
                 .body
                 .as_ref()
-                .ok_or_else(|| Error::internal("OXC function has no body"))?;
-            self.lower_oxc_statements(&body.statements, StatementCompletion::Discard)?;
+                .ok_or_else(|| Error::internal("tsrs function has no body"))?;
+            self.lower_tsrs_statements(&body.statements, StatementCompletion::Discard)?;
             self.emit_instruction(Instruction::Undefined)?;
             if derived_class_constructor {
                 let this_local = self
@@ -7062,7 +7072,7 @@ impl<'source> Parser<'source> {
         self.add_constant(IrConstant::Child(child))
     }
 
-    fn lower_oxc_arrow(&mut self, arrow: &ArrowFunctionExpression<'_>) -> Result<(), Error> {
+    fn lower_tsrs_arrow(&mut self, arrow: &ArrowFunctionExpression) -> Result<(), Error> {
         let parent = self.current_function;
         let parent_scope = self.current_ir().context.current_scope;
         let child = self.functions.len();
@@ -7072,7 +7082,7 @@ impl<'source> Parser<'source> {
                 .directives
                 .iter()
                 .any(|d| d.directive.as_str() == "use strict");
-        // An async arrow's OXC span starts at the async keyword, so the
+        // An async arrow's tsrs span starts at the async keyword, so the
         // QuickJS source info points at it directly. The span field
         // names the keyword alone; definition and range start at it and
         // the range ends with the arrow body.
@@ -7080,9 +7090,9 @@ impl<'source> Parser<'source> {
             let keyword = self
                 .find_async_keyword(arrow.span)?
                 .ok_or_else(|| Error::internal("async arrow lost its keyword"))?;
-            self.oxc_span(keyword)?
+            self.tsrs_span(keyword)?
         } else {
-            self.oxc_span(arrow.span)?
+            self.tsrs_span(arrow.span)?
         };
         let source_start = arrow.span.start;
         let source_end = arrow.span.end;
@@ -7094,8 +7104,8 @@ impl<'source> Parser<'source> {
             FunctionKind::Arrow,
             FunctionSourceInfo {
                 span: source_span,
-                definition: self.oxc_offset(source_start)?,
-                range: Some(self.oxc_offset(source_start)?..self.oxc_offset(source_end)?),
+                definition: self.tsrs_offset(source_start)?,
+                range: Some(self.tsrs_offset(source_start)?..self.tsrs_offset(source_end)?),
             },
             FunctionIrOptions {
                 function_name: None,
@@ -7132,7 +7142,7 @@ impl<'source> Parser<'source> {
                 arrow.params.items.iter().any(|item| {
                     matches!(item.pattern.kind, BindingPatternKind::AssignmentPattern(_))
                 });
-            let arrow_span = self.oxc_span(arrow.span)?;
+            let arrow_span = self.tsrs_span(arrow.span)?;
             if has_top_level_default {
                 let bound_name_count = count_parameter_bound_names(&arrow.params);
                 self.activate_parameter_environment_from_scan(Some(bound_name_count), arrow_span)?;
@@ -7162,7 +7172,7 @@ impl<'source> Parser<'source> {
                     } else {
                         "expecting ';'"
                     };
-                    return Err(Error::syntax(message, self.oxc_span(identifier.span)?));
+                    return Err(Error::syntax(message, self.tsrs_span(identifier.span)?));
                 }
             }
             if arrow.params.items.len() + usize::from(arrow.params.rest.is_some())
@@ -7176,7 +7186,7 @@ impl<'source> Parser<'source> {
                         let name = self.names.intern(identifier.name.as_str());
                         self.register_plain_identifier_parameter(
                             name,
-                            self.oxc_span(identifier.span)?,
+                            self.tsrs_span(identifier.span)?,
                         )?;
                     }
                     BindingPatternKind::AssignmentPattern(assignment) => {
@@ -7187,8 +7197,8 @@ impl<'source> Parser<'source> {
                                 // parameter local, then the default check
                                 // emits both paths into one InitializeLocal.
                                 let name = self.names.intern(identifier.name.as_str());
-                                let span = self.oxc_span(identifier.span)?;
-                                self.lower_oxc_default_identifier_parameter(
+                                let span = self.tsrs_span(identifier.span)?;
+                                self.lower_tsrs_default_identifier_parameter(
                                     name,
                                     span,
                                     &assignment.right,
@@ -7198,7 +7208,7 @@ impl<'source> Parser<'source> {
                                 // Pattern formal with a top-level default.
                                 self.activate_pattern_parameter_initialization()?;
                                 let argument = self.append_pattern_parameter(
-                                    self.oxc_span(parameter.pattern.span())?,
+                                    self.tsrs_span(parameter.pattern.span())?,
                                 )?;
                                 self.emit_instruction(Instruction::GetArg(argument))?;
                                 let value_depth = self.current_ir().context.stack_depth;
@@ -7209,7 +7219,7 @@ impl<'source> Parser<'source> {
                                     self.emit_instruction(Instruction::IfTrue(u32::MAX))?;
                                 let assignment_target = self.current_ir().ops.len();
                                 let pattern_lexical = self.current_ir().parameter_scope.is_some();
-                                self.lower_oxc_binding_pattern(
+                                self.lower_tsrs_binding_pattern(
                                     &assignment.left,
                                     pattern_lexical,
                                     false,
@@ -7221,7 +7231,7 @@ impl<'source> Parser<'source> {
                                 self.patch_jump(use_initializer, initializer_target)?;
                                 self.current_ir_mut().context.stack_depth = value_depth;
                                 self.emit_instruction(Instruction::Drop)?;
-                                self.lower_oxc_expression(&assignment.right)?;
+                                self.lower_tsrs_expression(&assignment.right)?;
                                 self.emit_instruction(Instruction::Goto(
                                     u32::try_from(assignment_target)
                                         .map_err(|_| Error::internal("out of memory"))?,
@@ -7241,25 +7251,25 @@ impl<'source> Parser<'source> {
                             // into a body local.
                             self.activate_pattern_parameter_initialization()?;
                             let argument = self.append_pattern_parameter(
-                                self.oxc_span(parameter.pattern.span())?,
+                                self.tsrs_span(parameter.pattern.span())?,
                             )?;
                             self.emit_instruction(Instruction::GetArg(argument))?;
-                            self.lower_oxc_binding_pattern(&parameter.pattern, true, false)?;
+                            self.lower_tsrs_binding_pattern(&parameter.pattern, true, false)?;
                             self.finish_pattern_parameter_length(argument, false)?;
                         } else {
                             // No top-level default anywhere in the list:
-                            // keep the simplified oxc path (destructuring in
+                            // keep the simplified tsrs path (destructuring in
                             // the authored body scope).
                             let anon_index = self.current_ir().parameters.len();
                             let anon = self.names.intern(&format!("*param{}*", anon_index));
                             self.register_plain_identifier_parameter(
                                 anon,
-                                self.oxc_span(parameter.pattern.span())?,
+                                self.tsrs_span(parameter.pattern.span())?,
                             )?;
                             let argument = u16::try_from(anon_index)
                                 .map_err(|_| Error::internal("param index overflow"))?;
                             self.emit_instruction(Instruction::GetArg(argument))?;
-                            self.lower_oxc_binding_pattern(&parameter.pattern, false, false)?;
+                            self.lower_tsrs_binding_pattern(&parameter.pattern, false, false)?;
                         }
                     }
                 }
@@ -7268,10 +7278,10 @@ impl<'source> Parser<'source> {
                 match &rest.argument.kind {
                     BindingPatternKind::BindingIdentifier(identifier) => {
                         let name = self.names.intern(identifier.name.as_str());
-                        self.register_rest_identifier_parameter(name, self.oxc_span(rest.span)?)?;
+                        self.register_rest_identifier_parameter(name, self.tsrs_span(rest.span)?)?;
                     }
                     _ => {
-                        return self.oxc_unsupported(rest.span, "destructuring rest parameters");
+                        return self.tsrs_unsupported(rest.span, "destructuring rest parameters");
                     }
                 }
             }
@@ -7307,7 +7317,7 @@ impl<'source> Parser<'source> {
             self.current_ir_mut().context.in_function_body = true;
             if arrow.expression {
                 // Concise body: the arrow returns the expression's value.
-                // OXC wraps the authored expression in a single
+                // tsrs wraps the authored expression in a single
                 // ExpressionStatement inside body.statements.
                 let statement = arrow
                     .body
@@ -7319,10 +7329,10 @@ impl<'source> Parser<'source> {
                         "expression arrow body is not an expression statement",
                     ));
                 };
-                self.lower_oxc_expression(&expression.expression)?;
+                self.lower_tsrs_expression(&expression.expression)?;
                 self.emit_instruction(Instruction::Return)?;
             } else {
-                self.lower_oxc_statements(&arrow.body.statements, StatementCompletion::Discard)?;
+                self.lower_tsrs_statements(&arrow.body.statements, StatementCompletion::Discard)?;
                 self.emit_instruction(Instruction::Undefined)?;
                 self.emit_instruction(Instruction::Return)?;
             }
@@ -7347,13 +7357,13 @@ impl<'source> Parser<'source> {
             .map(|_| ())
     }
 
-    // === OXC-only Parser helpers ===
+    // === tsrs-only Parser helpers ===
 
     pub(in crate::engine::compiler) fn identifier_text(
         &self,
         _identifier: &crate::engine::compiler::lexer::Identifier<'source>,
     ) -> &'source str {
-        "" // OXC doesn't use lexer tokens
+        "" // tsrs doesn't use lexer tokens
     }
 
     /// The declaration mode of the current eval root (legacy
@@ -8043,7 +8053,7 @@ impl<'source> Parser<'source> {
     /// Mark the pattern-parameter initialization phase. With a parameter
     /// environment this only flips the flag; the var-scope branch of the
     /// legacy parser (FunctionRoot destructuring without any top-level
-    /// default) is kept on the simplified oxc path and never reaches this.
+    /// default) is kept on the simplified tsrs path and never reaches this.
     pub(in crate::engine::compiler) fn activate_pattern_parameter_initialization(
         &mut self,
     ) -> Result<(), Error> {
@@ -8060,7 +8070,7 @@ impl<'source> Parser<'source> {
             function.pattern_parameter_initialization = true;
             return Ok(());
         }
-        // Unreachable on the oxc path: no-default pattern lists keep the
+        // Unreachable on the tsrs path: no-default pattern lists keep the
         // simplified body-scope destructuring.
         Err(Error::internal(
             "pattern parameter initialization without a parameter environment",
@@ -8187,7 +8197,7 @@ impl<'source> Parser<'source> {
         Ok(local)
     }
 
-    /// Create QuickJS's parentless argument scope. On the oxc path this is
+    /// Create QuickJS's parentless argument scope. On the tsrs path this is
     /// reached from the whole-list pre-scan before the first formal is
     /// lowered. (Legacy activate_parameter_environment_from_scan port.)
     pub(in crate::engine::compiler) fn activate_parameter_environment_from_scan(
@@ -8339,7 +8349,7 @@ impl<'source> Parser<'source> {
     /// Finish the parameter environment: pattern-local copies into body
     /// locals, the ParameterInitializationEnd marker, then the body scope
     /// entry. (Legacy finish_identifier_parameter_environment port; the
-    /// no-scope pattern branch stays unreachable on the oxc path.)
+    /// no-scope pattern branch stays unreachable on the tsrs path.)
     pub(in crate::engine::compiler) fn finish_identifier_parameter_environment(
         &mut self,
     ) -> Result<(), Error> {
@@ -8377,11 +8387,11 @@ impl<'source> Parser<'source> {
     /// Legacy parse_default_identifier_parameter: an identifier formal with
     /// a default lives in the parameter environment; both paths share one
     /// InitializeLocal of the chosen value into the parameter local.
-    fn lower_oxc_default_identifier_parameter(
+    fn lower_tsrs_default_identifier_parameter(
         &mut self,
         name: NameId,
         span: Span,
-        default: &Expression<'_>,
+        default: &Expression,
     ) -> Result<(), Error> {
         use crate::engine::code::function::metadata::ParameterDefaultSource;
         let argument = self.append_identifier_parameter(name, span)?;
@@ -8397,7 +8407,7 @@ impl<'source> Parser<'source> {
         self.emit_instruction(Instruction::StrictEq)?;
         let has_value = self.emit_instruction(Instruction::IfFalse(u32::MAX))?;
         self.emit_instruction(Instruction::Drop)?;
-        self.lower_oxc_expression(default)?;
+        self.lower_tsrs_expression(default)?;
         self.emit_instruction(Instruction::Dup)?;
         self.emit_instruction(Instruction::PutArg(argument))?;
         let has_value_target = self.current_ir().ops.len();
@@ -8824,25 +8834,25 @@ impl<'source> Parser<'source> {
 
     pub(in crate::engine::compiler) fn parse_script_body(&mut self) -> Result<(), Error> {
         Err(Error::internal(
-            "parse_script_body called with OXC frontend",
+            "parse_script_body called with tsrs frontend",
         ))
     }
 
     pub(in crate::engine::compiler) fn parse_module_body(&mut self) -> Result<(), Error> {
-        // Should never be called - OXC uses parse_oxc entry
+        // Should never be called - tsrs uses parse_tsrs entry
         Err(Error::internal(
-            "parse_module_body called with OXC frontend",
+            "parse_module_body called with tsrs frontend",
         ))
     }
 
     pub(in crate::engine::compiler) fn current(
         &self,
     ) -> Result<&crate::engine::compiler::lexer::Token<'source>, Error> {
-        Err(Error::internal("current() called with OXC frontend"))
+        Err(Error::internal("current() called with tsrs frontend"))
     }
 
     pub(in crate::engine::compiler) fn advance(&mut self) -> Result<(), Error> {
-        Err(Error::internal("advance() called with OXC frontend"))
+        Err(Error::internal("advance() called with tsrs frontend"))
     }
 
     pub(in crate::engine::compiler) fn at_eof(&mut self) -> bool {
@@ -8854,7 +8864,7 @@ impl<'source> Parser<'source> {
         _p: crate::engine::compiler::lexer::Punctuator,
     ) -> Result<(), Error> {
         Err(Error::internal(
-            "consume_punctuator called with OXC frontend",
+            "consume_punctuator called with tsrs frontend",
         ))
     }
 
@@ -8863,7 +8873,7 @@ impl<'source> Parser<'source> {
         _p: crate::engine::compiler::lexer::Punctuator,
     ) -> Result<(), Error> {
         Err(Error::internal(
-            "expect_punctuator called with OXC frontend",
+            "expect_punctuator called with tsrs frontend",
         ))
     }
 
@@ -8884,13 +8894,13 @@ impl<'source> Parser<'source> {
         &mut self,
     ) -> Result<std::borrow::Cow<'source, str>, Error> {
         Err(Error::internal(
-            "decode_string_literal called with OXC frontend",
+            "decode_string_literal called with tsrs frontend",
         ))
     }
 
     pub(in crate::engine::compiler) fn intern_identifier(&mut self) -> Result<NameId, Error> {
         Err(Error::internal(
-            "intern_identifier called with OXC frontend",
+            "intern_identifier called with tsrs frontend",
         ))
     }
 
@@ -8907,7 +8917,7 @@ impl<'source> Parser<'source> {
 
     pub(in crate::engine::compiler) fn parse_assignment_allow_in(&mut self) -> Result<(), Error> {
         Err(Error::internal(
-            "parse_assignment_allow_in called with OXC frontend",
+            "parse_assignment_allow_in called with tsrs frontend",
         ))
     }
 
@@ -8917,7 +8927,7 @@ impl<'source> Parser<'source> {
         _name: Option<NameId>,
     ) -> Result<(), Error> {
         Err(Error::internal(
-            "parse_function_definition_header called with OXC frontend",
+            "parse_function_definition_header called with tsrs frontend",
         ))
     }
 
@@ -8925,13 +8935,13 @@ impl<'source> Parser<'source> {
         &mut self,
     ) -> Result<(), Error> {
         Err(Error::internal(
-            "parse_function_definition_tail called with OXC frontend",
+            "parse_function_definition_tail called with tsrs frontend",
         ))
     }
 
     pub(in crate::engine::compiler) fn parse_statement_or_decl(&mut self) -> Result<(), Error> {
         Err(Error::internal(
-            "parse_statement_or_decl called with OXC frontend",
+            "parse_statement_or_decl called with tsrs frontend",
         ))
     }
 
@@ -8939,7 +8949,7 @@ impl<'source> Parser<'source> {
         &self,
         _n: usize,
     ) -> Result<&crate::engine::compiler::lexer::Token<'source>, Error> {
-        Err(Error::internal("probe_token called with OXC frontend"))
+        Err(Error::internal("probe_token called with tsrs frontend"))
     }
 
     pub(in crate::engine::compiler) fn pseudo_name(&mut self, prefix: &str) -> NameId {
@@ -8958,7 +8968,7 @@ impl<'source> Parser<'source> {
 /// `export default <expr>` names its anonymous function definitions
 /// before the assignment stores them in the `*default*` cell (QuickJS
 /// `OP_set_name` path, legacy parse_module_default_export).
-fn oxc_number_is_legacy_octal(raw: Option<&str>) -> bool {
+fn tsrs_number_is_legacy_octal(raw: Option<&str>) -> bool {
     let Some(raw) = raw else {
         return false;
     };
@@ -8966,7 +8976,7 @@ fn oxc_number_is_legacy_octal(raw: Option<&str>) -> bool {
     bytes.len() >= 2 && bytes[0] == b'0' && bytes[1].is_ascii_digit()
 }
 
-fn oxc_string_has_legacy_octal_escape(raw: Option<&str>) -> bool {
+fn tsrs_string_has_legacy_octal_escape(raw: Option<&str>) -> bool {
     let Some(raw) = raw else {
         return false;
     };
@@ -8989,7 +8999,7 @@ fn oxc_string_has_legacy_octal_escape(raw: Option<&str>) -> bool {
     false
 }
 
-fn oxc_is_strict_reserved_word(name: &str) -> bool {
+fn tsrs_is_strict_reserved_word(name: &str) -> bool {
     matches!(
         name,
         "implements"
@@ -9004,7 +9014,7 @@ fn oxc_is_strict_reserved_word(name: &str) -> bool {
     )
 }
 
-fn oxc_is_anonymous_function_definition(expression: &Expression<'_>) -> bool {
+fn tsrs_is_anonymous_function_definition(expression: &Expression) -> bool {
     // QuickJS's default-export name pass-through survives parentheses: the
     // parenthesized expression still receives the synthetic name.
     let mut expression = expression;
@@ -9019,7 +9029,7 @@ fn oxc_is_anonymous_function_definition(expression: &Expression<'_>) -> bool {
     }
 }
 
-fn oxc_binary_instruction(operator: BinaryOperator) -> Option<Instruction> {
+fn tsrs_binary_instruction(operator: BinaryOperator) -> Option<Instruction> {
     Some(match operator {
         BinaryOperator::Addition => Instruction::Add,
         BinaryOperator::Subtraction => Instruction::Sub,
@@ -9050,7 +9060,7 @@ fn oxc_binary_instruction(operator: BinaryOperator) -> Option<Instruction> {
 /// recursively through object/array patterns, defaults, and the rest
 /// element. The count backs the pre-scan's parameter-local reservation
 /// (legacy parenthesized_parameter_scan bound_name_count).
-fn count_parameter_bound_names(params: &FormalParameters<'_>) -> usize {
+fn count_parameter_bound_names(params: &FormalParameters) -> usize {
     let mut count = 0usize;
     for item in &params.items {
         count_binding_pattern_names(&item.pattern, &mut count);
@@ -9061,7 +9071,7 @@ fn count_parameter_bound_names(params: &FormalParameters<'_>) -> usize {
     count
 }
 
-fn count_binding_pattern_names(pattern: &BindingPattern<'_>, count: &mut usize) {
+fn count_binding_pattern_names(pattern: &BindingPattern, count: &mut usize) {
     match &pattern.kind {
         BindingPatternKind::BindingIdentifier(_) => *count += 1,
         BindingPatternKind::ObjectPattern(obj) => {

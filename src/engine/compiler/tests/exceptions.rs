@@ -16,7 +16,7 @@ fn try_catch_lowering_keeps_parameter_and_body_scopes_distinct() {
         try { throw 1; }
         catch (e) { let x = e; function f(){ return e + x; } }
     "#;
-    let tree = Parser::parse_oxc(
+    let tree = Parser::parse_tsrs(
         source,
         JsString::from_static("<try-scope-test>"),
         RootCompileContext::Script,
@@ -117,7 +117,7 @@ fn catch_binding_conflicts_and_var_initializer_follow_reference() {
     compile_unlinked_script("try {} catch (e) { { let e = 1; e; } }").unwrap();
 
     let source = "try { throw 1; } catch (e) { var e = e + 1; e; }";
-    let tree = Parser::parse_oxc(
+    let tree = Parser::parse_tsrs(
         source,
         JsString::from_static("<catch-var-test>"),
         RootCompileContext::Script,
@@ -173,7 +173,7 @@ fn catch_binding_patterns_compile_with_ordinary_lexical_provenance() {
         "catch ({value, nested: [fallback = 40], ...rest}) { ",
         "value + fallback + rest.extra; }",
     );
-    let tree = Parser::parse_oxc(
+    let tree = Parser::parse_tsrs(
         source,
         JsString::from_static("<catch-pattern-scope-test>"),
         RootCompileContext::Script,
@@ -204,7 +204,7 @@ fn catch_binding_patterns_compile_with_ordinary_lexical_provenance() {
         );
     }
 
-    let simple = Parser::parse_oxc(
+    let simple = Parser::parse_tsrs(
         "try { throw 1; } catch (value) { value; }",
         JsString::from_static("<simple-catch-scope-test>"),
         RootCompileContext::Script,

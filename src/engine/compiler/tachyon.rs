@@ -1,4 +1,4 @@
-//! OXC diagnostic conversion. Stack IR lowering lives in parser::oxc.
+//! tsrs diagnostic conversion. Stack IR lowering lives in parser::tsrs.
 
 use crate::engine::api::error::Error;
 use crate::source::{SourceLocation, SourceSpan};

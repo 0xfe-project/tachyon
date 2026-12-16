@@ -70,11 +70,11 @@ printf '%s\n' \
     "src/engine/compiler/lexer.rs:    } else if let Some(rest) = source.strip_prefix(b\"export\")" \
     "src/engine/compiler/lexer.rs:    } else if let Some(rest) = source.strip_prefix(b\".\") {" \
     "src/engine/compiler/lexer.rs:    } else if let Some(rest) = source.strip_prefix(b\"(\") {" \
-    'src/engine/compiler/parser/oxc.rs:            if source[offset..].starts_with("/*") {' \
-    'src/engine/compiler/parser/oxc.rs:                let Some(end) = source[offset + 2..].find("*/") else {' \
-    'src/engine/compiler/parser/oxc.rs:            if source[offset..].starts_with("//") {' \
-    'src/engine/compiler/parser/oxc.rs:            if source[offset..].starts_with("static")' \
-    'src/engine/compiler/parser/oxc.rs:        if source[offset..].starts_with("async")' \
+    'src/engine/compiler/parser/tsrs.rs:            if source[offset..].starts_with("/*") {' \
+    'src/engine/compiler/parser/tsrs.rs:                let Some(end) = source[offset + 2..].find("*/") else {' \
+    'src/engine/compiler/parser/tsrs.rs:            if source[offset..].starts_with("//") {' \
+    'src/engine/compiler/parser/tsrs.rs:            if source[offset..].starts_with("static")' \
+    'src/engine/compiler/parser/tsrs.rs:        if source[offset..].starts_with("async")' \
     > "$source_probe_allowlist"
 
 filename_probe_allowlist=$tmp/filename-probe-allowlist.txt

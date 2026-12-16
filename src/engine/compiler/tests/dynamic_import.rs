@@ -48,7 +48,7 @@ fn dynamic_import_retains_reference_specifier_and_options_stack_shape() {
         ("import(20, 22)", Some(22)),
         ("import(20, 22,)", Some(22)),
     ] {
-        let mut tree = Parser::parse_oxc(
+        let mut tree = Parser::parse_tsrs(
             source,
             JsString::from_static("<dynamic-import-frontier>"),
             RootCompileContext::Script,

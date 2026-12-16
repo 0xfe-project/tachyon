@@ -196,12 +196,12 @@ impl<'source> Parser<'source> {
             anonymous_function_definition: None,
             pending_unsupported: None,
             pending_label: None,
-            pending_oxc_class_role: None,
-            pending_oxc_async_container: None,
+            pending_tsrs_class_role: None,
+            pending_tsrs_async_container: None,
             annex_b_scoped_declarations: std::collections::HashMap::new(),
             source_index: std::cell::OnceCell::new(),
             source_cursor_hint: std::cell::Cell::new(None),
-            // lookahead: Default::default(), // OXC: not needed
+            // lookahead: Default::default(), // tsrs: not needed
             stack_guard: crate::engine::compiler::stack_guard::ParserStackGuard::new(),
             module: is_module.then(module::IrModule::default),
             module_declaration_export: ModuleDeclarationExport::None,
@@ -272,7 +272,7 @@ impl<'source> Parser<'source> {
         })
     }
 
-    pub(in crate::engine::compiler) fn parse_oxc(
+    pub(in crate::engine::compiler) fn parse_tsrs(
         source: &'source str,
         filename: JsString,
         context: RootCompileContext,
@@ -283,20 +283,21 @@ impl<'source> Parser<'source> {
             RootCompileContext::Eval(_) => tachyon_frontend::ParseGoal::Eval,
         };
         let kind = tachyon_frontend::SourceKind::from_filename(&filename.to_utf8_lossy());
-        tachyon_frontend::with_ast(
-            &filename.to_utf8_lossy(),
-            source,
-            kind,
-            goal,
-            |program, metadata| {
-                let mut lower = |parser: &mut Self| parser.lower_oxc_program(program);
-                let mut tree =
-                    Self::parse_root_with(source, None, filename, context, Some(&mut lower))?;
-                tree.tachyon_metadata = Some(metadata);
-                Ok(tree)
-            },
-        )
-        .map_err(crate::engine::compiler::tachyon::diagnostic_error)?
+        let (output, program) =
+            tachyon_frontend::execution_source(&filename.to_utf8_lossy(), source, kind, goal)
+                .map_err(crate::engine::compiler::tachyon::diagnostic_error)?;
+        let tree = Parser::parse_root_with(
+            &output.code,
+            None,
+            filename,
+            context,
+            Some(&mut |parser| parser.lower_tsrs_program(&program)),
+        )?;
+        Ok(FunctionTree {
+            source: std::borrow::Cow::Owned(tree.source.into_owned()),
+            tachyon_metadata: Some(output.metadata),
+            ..tree
+        })
     }
 }
 

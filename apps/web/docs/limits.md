@@ -70,7 +70,7 @@ A re-entry happens when native code calls back into JavaScript, for example `Arr
 
 ### Declaring the thread's stack
 
-Parsing deeply nested input can exhaust the host stack. The OXC frontend does not guarantee a catchable exception at a particular nesting depth. Use process isolation for untrusted input.
+Parsing deeply nested input can exhaust the host stack. The tsrs frontend does not guarantee a catchable exception at a particular nesting depth. Use process isolation for untrusted input.
 
 To give scripts more room, run the runtime on a thread with a large stack and call `declare_thread_stack(size)` first thing on that thread. The `tachyon` command does this for its evaluation thread.
 

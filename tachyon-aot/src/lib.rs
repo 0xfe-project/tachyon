@@ -1,4 +1,4 @@
-//! Tachyon AOT: minimal structured Rust AOT IR, OXC + `TachyonMetadata` lowering,
+//! Tachyon AOT: minimal structured Rust AOT IR, tsrs + `TachyonMetadata` lowering,
 //! target-independent safepoint `RootStack` liveness analysis, target-agnostic
 //! `AotBackend` trait, C11 backend (`CBackend`), and Linux native build driver.
 

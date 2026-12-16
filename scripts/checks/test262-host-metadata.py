@@ -18,7 +18,7 @@ expected_packages = {
     # tables it uses.
     "tachyon-core",
     "tachyon-regexp",
-    # The AOT pipeline: the OXC-based front end, the AOT IR/C backend,
+    # The AOT pipeline: the tsrs-based front end, the AOT IR/C backend,
     # the C ABI static library and the older C ABI crate.
     "tachyon-frontend",
     "tachyon-aot",

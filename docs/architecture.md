@@ -2,7 +2,7 @@
 
 ## Interpreter
 
-The tachyon crate exposes the embedding API. Its compiler uses OXC syntax and semantic data for binding and scope information. The parser adapter emits stack instructions into an unlinked function tree. Register lowering maps operand positions to registers and spill slots before execution in tachyon-core.
+The tachyon crate exposes the embedding API. Its compiler uses tsrs syntax and semantic data for binding and scope information. The parser adapter emits stack instructions into an unlinked function tree. Register lowering maps operand positions to registers and spill slots before execution in tachyon-core.
 
 The core stores eight-byte values and manages typed arenas with a nonmoving mark-and-sweep collector. Object shapes describe slot layout. Property access must account for prototypes and accessors. The tachyon-regexp crate handles regular expressions over UTF-16 code units.
 

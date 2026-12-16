@@ -678,7 +678,7 @@ pub(super) fn lower_unlinked_tree(
     Ok(root)
 }
 
-/// Map each instruction's source offset to the smallest containing OXC node.
+/// Map each instruction's source offset to the smallest containing tsrs node.
 /// Uses a sweep-line with a lazy min-heap to run in O((I + N) log N) while
 /// matching the exact tie-breaking (earliest node index) of a linear scan.
 fn map_instruction_nodes(

@@ -312,7 +312,7 @@ impl<'source> Parser<'source> {
         let function = self.current_ir_mut();
         function.context.last_member_reference = None;
         function.context.last_identifier_reference = None;
-        // function.context.last_optional_chain = None; // OXC: not needed
+        // function.context.last_optional_chain = None; // tsrs: not needed
         function.context.stack_depth = function
             .context
             .stack_depth
@@ -377,7 +377,7 @@ mod tests {
     use crate::engine::value::JsString;
 
     fn parsed_builder() -> FunctionBuilder {
-        let mut tree = Parser::parse_oxc(
+        let mut tree = Parser::parse_tsrs(
             "0;",
             JsString::from_static("<finish-contract>"),
             RootCompileContext::Script,

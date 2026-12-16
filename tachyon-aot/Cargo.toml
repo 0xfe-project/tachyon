@@ -6,13 +6,12 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "Minimal structured Rust AOT IR, OXC lowering, safepoint rooting, and target-agnostic AotBackend trait for Tachyon"
+description = "Minimal structured Rust AOT IR, tsrs lowering, safepoint rooting, and target-agnostic AotBackend trait for Tachyon"
 
 [lints]
 workspace = true
 
 [dependencies]
-oxc = { workspace = true }
 tachyon-frontend = { workspace = true }
 
 [dev-dependencies]

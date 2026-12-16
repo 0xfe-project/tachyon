@@ -12,7 +12,7 @@ description = "Test262 conformance runner for tachyon"
 workspace = true
 
 [features]
-# OXC frontend is now the only frontend
+# tsrs frontend is now the only frontend
 
 [dependencies]
 tachyon-host = { workspace = true }

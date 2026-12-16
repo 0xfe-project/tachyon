@@ -6,7 +6,7 @@ use crate::engine::compiler::parser::diagnostics::lex_error;
 
 #[test]
 fn string_constant_lookup_preserves_first_literal_and_append_ordinals() {
-    let mut tree = Parser::parse_oxc(
+    let mut tree = Parser::parse_tsrs(
         "",
         JsString::from_static("<constant-index>"),
         RootCompileContext::Script,
@@ -42,7 +42,7 @@ fn string_constant_lookup_preserves_first_literal_and_append_ordinals() {
 
 #[test]
 fn scope_name_lookup_selects_the_last_duplicate_parameter() {
-    let tree = Parser::parse_oxc(
+    let tree = Parser::parse_tsrs(
         "(function f(value, value) { return value; })",
         JsString::from_static("<scope-index>"),
         RootCompileContext::Script,
@@ -89,7 +89,7 @@ fn parser_records_reference_scope_boundaries_and_child_definition_sites() {
             case (function caseChild(){ return 0; })(): (function bodyChild(){});
         }
     "#;
-    let tree = Parser::parse_oxc(
+    let tree = Parser::parse_tsrs(
         source,
         JsString::from_static("<scope-test>"),
         RootCompileContext::Script,
@@ -139,7 +139,7 @@ fn parser_records_reference_scope_boundaries_and_child_definition_sites() {
 #[test]
 fn var_bindings_keep_root_storage_and_first_declaration_scope() {
     let source = "(function(a,a){{var x=1;}{var x;}(function child(){return a;});return a+x;})";
-    let mut tree = Parser::parse_oxc(
+    let mut tree = Parser::parse_tsrs(
         source,
         JsString::from_static("<scope-test>"),
         RootCompileContext::Script,
@@ -191,7 +191,7 @@ fn var_bindings_keep_root_storage_and_first_declaration_scope() {
 #[test]
 fn definition_scope_selects_same_named_sibling_bindings() {
     let source = "{(function left(){return shadow;});}{(function right(){return shadow;});}";
-    let mut tree = Parser::parse_oxc(
+    let mut tree = Parser::parse_tsrs(
         source,
         JsString::from_static("<scope-test>"),
         RootCompileContext::Script,
@@ -238,7 +238,7 @@ fn definition_scope_selects_same_named_sibling_bindings() {
 #[test]
 fn ancestor_lookup_uses_each_function_definition_scope() {
     let source = "{(function middle(){return (function leaf(){return shadow;});});}";
-    let mut tree = Parser::parse_oxc(
+    let mut tree = Parser::parse_tsrs(
         source,
         JsString::from_static("<scope-test>"),
         RootCompileContext::Script,
@@ -278,7 +278,7 @@ fn ancestor_lookup_uses_each_function_definition_scope() {
 #[test]
 fn identifier_rewrites_preserve_the_original_use_scope() {
     let source = "(function(value){{typeof value;delete value;value=1;value+=2;value||=3;++value;value++;}for(;;value+=1){break;}})";
-    let tree = Parser::parse_oxc(
+    let tree = Parser::parse_tsrs(
         source,
         JsString::from_static("<scope-test>"),
         RootCompileContext::Script,
@@ -313,7 +313,7 @@ fn identifier_rewrites_preserve_the_original_use_scope() {
 #[test]
 fn resolver_uses_source_order_dfs_postorder_for_sibling_relays() {
     let source = "(function outer(a,b){return (function middle(){(function childA(){return a;});(function childB(){return b;});});})";
-    let mut tree = Parser::parse_oxc(
+    let mut tree = Parser::parse_tsrs(
         source,
         JsString::from_static("<scope-test>"),
         RootCompileContext::Script,
@@ -435,7 +435,7 @@ fn scope_lookup_keeps_declaration_order_across_small_scope_index_promotion() {
         parameters.extend((0..unique).map(|n| format!("arg{n}")));
         parameters.push("value".to_owned());
         let source = format!("(function({}) {{ return value; }})", parameters.join(","));
-        let tree = Parser::parse_oxc(
+        let tree = Parser::parse_tsrs(
             &source,
             JsString::from_static("<scope-index>"),
             RootCompileContext::Script,

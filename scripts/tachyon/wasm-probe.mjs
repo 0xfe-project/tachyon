@@ -9,6 +9,6 @@ const result = await WebAssembly.instantiate(module, {});
 const instance = result.instance ?? result;
 const nodes = instance.exports.tachyon_frontend_wasm_probe();
 if (nodes <= 0) {
-    throw new Error("OXC probe returned no nodes");
+    throw new Error("tsrs probe returned no nodes");
 }
-console.log(`WNJR OXC Parser + Semantic + TS lowering nodes=${nodes}`);
+console.log(`WNJR tsrs Parser + Semantic + TS lowering nodes=${nodes}`);

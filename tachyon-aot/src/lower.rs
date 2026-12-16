@@ -1,4 +1,4 @@
-//! Lowering from OXC AST + `TachyonMetadata` into `AotModule`.
+//! Lowering from tsrs AST + `TachyonMetadata` into `AotModule`.
 //!
 //! Functions using features not yet supported by AOT (async, generators, `with`,
 //! direct `eval`, complex destructuring, etc.) are cleanly marked
@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use oxc::ast::ast::{
+use tachyon_frontend::syntax::{
     Argument, ArrayExpressionElement, AssignmentOperator, AssignmentTarget, BinaryOperator,
     BindingPattern, BindingPatternKind, Expression, ForStatementInit, Function, LogicalOperator,
     ObjectPropertyKind, Program, PropertyKey, PropertyKind, SimpleAssignmentTarget, Statement,
@@ -39,9 +39,9 @@ pub fn lower_source(
     })
 }
 
-/// Lower an already-parsed OXC `Program` and its `TachyonMetadata` into an `AotModule`.
+/// Lower an already-parsed tsrs `Program` and its `TachyonMetadata` into an `AotModule`.
 #[must_use]
-pub fn lower_program(program: &Program<'_>, metadata: &TachyonMetadata) -> AotModule {
+pub fn lower_program(program: &Program, metadata: &TachyonMetadata) -> AotModule {
     let mut lowerer = ModuleLowerer::new(metadata);
     let entry_id = lowerer.lower_top_level(program);
     lowerer.module.entry_function = Some(entry_id);
@@ -279,7 +279,7 @@ impl<'a> BindingIndex<'a> {
     fn lookup(
         &self,
         name: &str,
-        span: oxc::span::Span,
+        span: tachyon_frontend::syntax::Span,
         sym_id: Option<u32>,
     ) -> Option<&'a BindingMetadata> {
         if let Some(id) = sym_id
@@ -336,9 +336,9 @@ impl<'a> ModuleLowerer<'a> {
         id
     }
 
-    fn lower_top_level(&mut self, program: &Program<'_>) -> FuncId {
+    fn lower_top_level(&mut self, program: &Program) -> FuncId {
         let entry_id = self.alloc_func_slot(Some("<entry>".to_owned()), ValType::JsVal);
-        let mut hoisted: Vec<(FuncId, &Function<'_>)> = Vec::new();
+        let mut hoisted: Vec<(FuncId, &Function)> = Vec::new();
         let mut hoisted_names: Vec<(String, FuncId)> = Vec::new();
         for stmt in &program.body {
             if let Statement::FunctionDeclaration(func) = stmt
@@ -409,7 +409,7 @@ impl<'a> ModuleLowerer<'a> {
         entry_id
     }
 
-    fn infer_func_return_type(&self, span: oxc::span::Span) -> ValType {
+    fn infer_func_return_type(&self, span: tachyon_frontend::syntax::Span) -> ValType {
         for node in &self.metadata.nodes {
             if node.span.start == span.start
                 && node.span.end == span.end
@@ -427,7 +427,7 @@ impl<'a> ModuleLowerer<'a> {
     fn lower_function_into(
         &mut self,
         func_id: FuncId,
-        func: &Function<'_>,
+        func: &Function,
         outer_scopes: &[OuterScope],
     ) -> Vec<(String, ValType)> {
         if func.r#async {
@@ -496,7 +496,7 @@ impl<'a> ModuleLowerer<'a> {
     fn lower_arrow_into(
         &mut self,
         func_id: FuncId,
-        arrow: &oxc::ast::ast::ArrowFunctionExpression<'_>,
+        arrow: &tachyon_frontend::syntax::ArrowFunctionExpression,
         outer_scopes: &[OuterScope],
     ) -> Vec<(String, ValType)> {
         if arrow.r#async {
@@ -625,7 +625,7 @@ impl FnLowerer {
     fn declare_param(
         &mut self,
         module_ctx: &ModuleLowerer<'_>,
-        pattern: &BindingPattern<'_>,
+        pattern: &BindingPattern,
     ) -> Result<LocalId, FallbackReason> {
         match &pattern.kind {
             BindingPatternKind::BindingIdentifier(ident) => {
@@ -706,7 +706,7 @@ impl FnLowerer {
     fn lower_stmt(
         &mut self,
         m: &mut ModuleLowerer<'_>,
-        stmt: &Statement<'_>,
+        stmt: &Statement,
     ) -> Result<Vec<Stmt>, FallbackReason> {
         match stmt {
             Statement::EmptyStatement(_) => Ok(Vec::new()),
@@ -934,7 +934,7 @@ impl FnLowerer {
     fn lower_var_decl(
         &mut self,
         m: &mut ModuleLowerer<'_>,
-        decl: &VariableDeclaration<'_>,
+        decl: &VariableDeclaration,
     ) -> Result<Vec<Stmt>, FallbackReason> {
         let mut out = Vec::new();
         for declarator in &decl.declarations {
@@ -1018,7 +1018,7 @@ impl FnLowerer {
     fn lower_truthy(
         &mut self,
         m: &mut ModuleLowerer<'_>,
-        expr: &Expression<'_>,
+        expr: &Expression,
     ) -> Result<Expr, FallbackReason> {
         let lowered = self.lower_expr(m, expr)?;
         Ok(match lowered.ty {
@@ -1031,7 +1031,7 @@ impl FnLowerer {
     fn lower_expr(
         &mut self,
         m: &mut ModuleLowerer<'_>,
-        expr: &Expression<'_>,
+        expr: &Expression,
     ) -> Result<Expr, FallbackReason> {
         match expr {
             Expression::ParenthesizedExpression(p) => self.lower_expr(m, &p.expression),
@@ -1244,7 +1244,7 @@ impl FnLowerer {
     fn lower_binary(
         &mut self,
         m: &mut ModuleLowerer<'_>,
-        bin: &oxc::ast::ast::BinaryExpression<'_>,
+        bin: &tachyon_frontend::syntax::BinaryExpression,
     ) -> Result<Expr, FallbackReason> {
         let lhs = self.lower_expr(m, &bin.left)?;
         let rhs = self.lower_expr(m, &bin.right)?;
@@ -1399,7 +1399,7 @@ impl FnLowerer {
     fn lower_unary(
         &mut self,
         m: &mut ModuleLowerer<'_>,
-        u: &oxc::ast::ast::UnaryExpression<'_>,
+        u: &tachyon_frontend::syntax::UnaryExpression,
     ) -> Result<Expr, FallbackReason> {
         let arg = self.lower_expr(m, &u.argument)?;
         match u.operator {
@@ -1430,7 +1430,7 @@ impl FnLowerer {
     fn lower_update(
         &mut self,
         _m: &mut ModuleLowerer<'_>,
-        u: &oxc::ast::ast::UpdateExpression<'_>,
+        u: &tachyon_frontend::syntax::UpdateExpression,
     ) -> Result<Expr, FallbackReason> {
         let SimpleAssignmentTarget::AssignmentTargetIdentifier(ident) = &u.argument else {
             return Err(FallbackReason::UnsupportedExpression(
@@ -1461,7 +1461,7 @@ impl FnLowerer {
     fn lower_assign_expr(
         &mut self,
         m: &mut ModuleLowerer<'_>,
-        a: &oxc::ast::ast::AssignmentExpression<'_>,
+        a: &tachyon_frontend::syntax::AssignmentExpression,
     ) -> Result<Expr, FallbackReason> {
         let rhs = self.lower_expr(m, &a.right)?;
         match &a.left {
@@ -1493,7 +1493,7 @@ impl FnLowerer {
     fn lower_call(
         &mut self,
         m: &mut ModuleLowerer<'_>,
-        call: &oxc::ast::ast::CallExpression<'_>,
+        call: &tachyon_frontend::syntax::CallExpression,
     ) -> Result<Expr, FallbackReason> {
         if let Expression::Identifier(ident) = &call.callee
             && ident.name == "eval"
@@ -1580,7 +1580,7 @@ impl FnLowerer {
     fn lower_new(
         &mut self,
         m: &mut ModuleLowerer<'_>,
-        new_expr: &oxc::ast::ast::NewExpression<'_>,
+        new_expr: &tachyon_frontend::syntax::NewExpression,
     ) -> Result<Expr, FallbackReason> {
         let mut args = Vec::with_capacity(new_expr.arguments.len());
         for arg in &new_expr.arguments {
@@ -1611,7 +1611,7 @@ impl FnLowerer {
     fn lower_assign_stmt(
         &mut self,
         m: &mut ModuleLowerer<'_>,
-        a: &oxc::ast::ast::AssignmentExpression<'_>,
+        a: &tachyon_frontend::syntax::AssignmentExpression,
     ) -> Result<Stmt, FallbackReason> {
         let rhs = self.lower_expr(m, &a.right)?;
         match &a.left {
@@ -1693,7 +1693,7 @@ impl FnLowerer {
     fn lower_update_stmt(
         &mut self,
         m: &mut ModuleLowerer<'_>,
-        u: &oxc::ast::ast::UpdateExpression<'_>,
+        u: &tachyon_frontend::syntax::UpdateExpression,
     ) -> Result<Stmt, FallbackReason> {
         let SimpleAssignmentTarget::AssignmentTargetIdentifier(ident) = &u.argument else {
             return Err(FallbackReason::UnsupportedExpression(

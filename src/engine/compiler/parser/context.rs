@@ -31,7 +31,7 @@ impl FunctionParseContext {
         Self {
             last_member_reference: None,
             last_identifier_reference: None,
-            // last_optional_chain: None, // OXC: not needed
+            // last_optional_chain: None, // tsrs: not needed
             break_controls: Vec::new(),
             stack_depth: 0,
             current_scope: body_scope,
@@ -304,14 +304,14 @@ pub(in crate::engine::compiler) struct Parser<'source> {
     /// Label from a currently-enclosing LabeledStatement waiting for the
     /// immediately nested loop or switch to claim it.
     pub(in crate::engine::compiler) pending_label: Option<String>,
-    /// Class-member role the next lower_oxc_function call should assume.
+    /// Class-member role the next lower_tsrs_function call should assume.
     /// Constructor flags must exist before the member body is lowered.
-    pub(in crate::engine::compiler) pending_oxc_class_role:
-        Option<crate::engine::compiler::parser::oxc::OxcClassFunctionRole>,
+    pub(in crate::engine::compiler) pending_tsrs_class_role:
+        Option<crate::engine::compiler::parser::tsrs::TsrsClassFunctionRole>,
     /// Enclosing member span (MethodDefinition or ObjectProperty) carrying an
-    /// `async` modifier for the next lower_oxc_function call.
-    pub(in crate::engine::compiler) pending_oxc_async_container:
-        Option<tachyon_frontend::oxc::span::Span>,
+    /// `async` modifier for the next lower_tsrs_function call.
+    pub(in crate::engine::compiler) pending_tsrs_async_container:
+        Option<tachyon_frontend::syntax::Span>,
     /// Block-scoped function declarations seen so far, keyed by
     /// (function, scope, name) with their non-ordinary flag. Drives the
     /// Annex B.3.2 duplicate rule for non-var-scope declarations.
@@ -323,7 +323,7 @@ pub(in crate::engine::compiler) struct Parser<'source> {
         ),
         bool,
     >,
-    /// Lazily constructed source coordinate index for O(1) OXC span lookups.
+    /// Lazily constructed source coordinate index for O(1) tsrs span lookups.
     pub(in crate::engine::compiler) source_index:
         std::cell::OnceCell<crate::source::coordinates::SourceIndex<'source>>,
     /// Last resolved byte offset & coordinate for fast forward lookups within a checkpoint.

@@ -5,8 +5,8 @@ use tsrs_compiler::{Context, EmitOnly, EmitOptions, ProgramOptions, WriteFileDat
 use tsrs_core::{CompilerOptions, JsxEmit, ModuleKind, P, ScriptTarget, Tristate, tspath};
 
 // Standalone scripts with only erasable types do not need a compiler host or checker.
-fn erase_script(path: &str, source: &str, options: &CompilerOptions) -> Option<String> {
-    use tsrs_ast::{Kind, Node, SourceFileParseOptions};
+fn erase_script(file: P<tsrs_ast::SourceFile>, options: &CompilerOptions) -> Option<String> {
+    use tsrs_ast::{Kind, Node};
     use tsrs_transformers::{
         chain::TransformOptions, resolver::ReferenceResolverRef, tstransforms,
     };
@@ -21,14 +21,6 @@ fn erase_script(path: &str, source: &str, options: &CompilerOptions) -> Option<S
                 | Kind::ExportAssignment
         ) || node.for_each_child(&mut needs_resolver)
     }
-    let file = tsrs_parser::parse_source_file(
-        SourceFileParseOptions {
-            file_name: path.to_owned(),
-            ..Default::default()
-        },
-        source,
-        tsrs_core::ScriptKind::TS,
-    );
     if !file.diagnostics().is_empty()
         || file.external_module_indicator().is_some()
         || needs_resolver(file.as_node())
@@ -68,6 +60,7 @@ pub(super) fn javascript(
     filename: &str,
     source: &str,
     kind: SourceKind,
+    file: P<tsrs_ast::SourceFile>,
 ) -> Result<String, Diagnostic> {
     let path = match kind {
         SourceKind::JavaScript => return Ok(source.to_owned()),
@@ -103,7 +96,7 @@ pub(super) fn javascript(
         ..Default::default()
     };
     if kind == SourceKind::TypeScript
-        && let Some(text) = erase_script(path, source, &options)
+        && let Some(text) = erase_script(file, &options)
     {
         return Ok(text);
     }

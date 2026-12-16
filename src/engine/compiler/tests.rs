@@ -151,7 +151,7 @@ mod debug;
 mod raw_source;
 
 #[test]
-fn tachyon_sidecar_maps_stack_instructions_to_oxc_nodes() {
+fn tachyon_sidecar_maps_stack_instructions_to_tsrs_nodes() {
     let function = compile_unlinked_script("const x = 40; x + 2").unwrap();
     let metadata = function.tachyon_metadata().unwrap();
     assert!(!metadata.transformed);

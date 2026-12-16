@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "Tachyon JavaScript runtime and OXC compiler"
+description = "Tachyon JavaScript runtime and tsrs compiler"
 homepage.workspace = true
 readme = "README.md"
 # The engine and its documentation; the tests, corpora and tooling stay in
@@ -78,7 +78,6 @@ tachyon-core = { path = "core", version = "0.5.0", package = "tachyon-core" }
 tachyon-regexp = { path = "regexp", version = "0.5.0", package = "tachyon-regexp" }
 tachyon-frontend = { path = "tachyon-frontend", version = "0.5.0", default-features = false }
 tachyon-aot = { path = "tachyon-aot", version = "0.5.0" }
-oxc = { version = "=0.103.0", default-features = false, features = ["transformer", "semantic"] }
 num-bigint = "=0.5.1"
 num-traits = "=0.2.19"
 # Internal maps keep the engine's existing FxHasher, without a default hasher.

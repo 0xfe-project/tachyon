@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn probe_oxc_errors() {
+fn probe_tsrs_errors() {
     for source in [
         "function* yield(){ yield 1; }",
         "function* outer(){ (function* yield(){}); yield 1; }",
@@ -42,7 +42,7 @@ fn generator_execution_kind_is_orthogonal_to_function_grammar_role() {
             static *#privateStatic() { yield 6; }
         }
     "#;
-    let tree = Parser::parse_oxc(
+    let tree = Parser::parse_tsrs(
         source,
         JsString::from_static("<generator-kind-test>"),
         RootCompileContext::Script,

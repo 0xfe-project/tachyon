@@ -90,7 +90,7 @@ use pseudo_binding::{ACTIVE_FUNCTION_LOCAL_NAME, THIS_LOCAL_NAME};
 /// grammar which has not yet reached the feature-parity implementation path.
 #[cfg(test)]
 pub fn compile_script(source: &str) -> Result<DetachedBytecode<Value>, Error> {
-    let mut tree = Parser::parse_oxc(
+    let mut tree = Parser::parse_tsrs(
         source,
         JsString::from_static(DEFAULT_EVAL_FILENAME),
         parser::context::RootCompileContext::Script,
@@ -123,7 +123,7 @@ pub fn compile_unlinked_script_with_filename(
     filename: &str,
     debug_info: DebugInfoMode,
 ) -> Result<UnlinkedFunction, Error> {
-    let mut tree = Parser::parse_oxc(
+    let mut tree = Parser::parse_tsrs(
         source,
         JsString::try_from_utf8(filename)?,
         parser::context::RootCompileContext::Script,
@@ -166,14 +166,14 @@ pub fn compile_unlinked_script_source_with_filename(
     debug_info: DebugInfoMode,
 ) -> Result<UnlinkedFunction, Error> {
     let mut tree = if source.raw_bytes() == source.carrier().as_bytes() {
-        Parser::parse_oxc(
+        Parser::parse_tsrs(
             source.carrier(),
             JsString::try_from_utf8(filename)?,
             parser::context::RootCompileContext::Script,
         )?
     } else {
         return Err(Error::unsupported(
-            "OXC frontend requires UTF-8 source text",
+            "tsrs frontend requires UTF-8 source text",
             Span::default(),
         ));
     };
@@ -201,7 +201,7 @@ pub fn compile_unlinked_module_with_name(
     name: JsString,
     debug_info: DebugInfoMode,
 ) -> Result<UnlinkedModule, Error> {
-    let tree = Parser::parse_oxc(source, name, parser::context::RootCompileContext::Module)?;
+    let tree = Parser::parse_tsrs(source, name, parser::context::RootCompileContext::Module)?;
     finish_unlinked_module_tree(tree, debug_info)
 }
 
@@ -215,14 +215,14 @@ pub fn compile_unlinked_module_bytes_with_name(
     validate_source_length(source.len())?;
     let source = SourceText::try_from_raw_bytes(source)?;
     let tree = if source.raw_bytes() == source.carrier().as_bytes() {
-        Parser::parse_oxc(
+        Parser::parse_tsrs(
             source.carrier(),
             name,
             parser::context::RootCompileContext::Module,
         )?
     } else {
         return Err(Error::unsupported(
-            "OXC frontend requires UTF-8 source text",
+            "tsrs frontend requires UTF-8 source text",
             Span::default(),
         ));
     };
@@ -263,7 +263,7 @@ pub fn compile_unlinked_eval_with_filename(
     debug_info: DebugInfoMode,
     context: EvalCompileContext,
 ) -> Result<UnlinkedFunction, Error> {
-    let mut tree = Parser::parse_oxc(
+    let mut tree = Parser::parse_tsrs(
         source,
         JsString::try_from_utf8(filename)?,
         parser::context::RootCompileContext::Eval(context),
@@ -285,14 +285,14 @@ pub fn compile_unlinked_eval_source_with_filename(
     context: EvalCompileContext,
 ) -> Result<UnlinkedFunction, Error> {
     let mut tree = if source.raw_bytes() == source.carrier().as_bytes() {
-        Parser::parse_oxc(
+        Parser::parse_tsrs(
             source.carrier(),
             JsString::try_from_utf8(filename)?,
             parser::context::RootCompileContext::Eval(context),
         )?
     } else {
         return Err(Error::unsupported(
-            "OXC frontend requires UTF-8 source text",
+            "tsrs frontend requires UTF-8 source text",
             Span::default(),
         ));
     };

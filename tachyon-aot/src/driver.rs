@@ -81,7 +81,7 @@ impl fmt::Display for NativeBuildError {
 
 impl std::error::Error for NativeBuildError {}
 
-/// Compiles JS/TS source through OXC + Tachyon AOT IR + CBackend + clang/cc into a native executable.
+/// Compiles JS/TS source through tsrs + Tachyon AOT IR + CBackend + clang/cc into a native executable.
 pub fn compile_source_to_native(
     filename: &str,
     source: &str,
