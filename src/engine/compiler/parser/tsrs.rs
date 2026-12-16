@@ -56,7 +56,7 @@ struct TsrsClassElementState {
 impl<'source> Parser<'source> {
     pub(in crate::engine::compiler) fn lower_tsrs_program(
         &mut self,
-        program: &Program,
+        program: &tachyon_frontend::ProgramView<'_>,
     ) -> Result<(), Error> {
         let strict = self.functions[0].strict
             || program
@@ -95,8 +95,8 @@ impl<'source> Parser<'source> {
                 }
             }
         }
-        for statement in &program.body {
-            self.lower_tsrs_statement(statement, completion)?;
+        for statement in program.statements() {
+            self.lower_tsrs_statement(&statement, completion)?;
         }
         if self.current_ir().eval_ret_local.is_some() {
             self.emit_instruction(Instruction::GetLocal(

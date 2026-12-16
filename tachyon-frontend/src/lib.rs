@@ -25,6 +25,7 @@ mod checks;
 mod emit;
 mod metadata;
 mod project;
+pub use project::ProgramView;
 pub mod syntax;
 pub use metadata::{
     BindingMetadata, ConstValue, FunctionTypeMetadata, NodeId, NodeMetadata, ParamTypeMetadata,
@@ -213,13 +214,14 @@ fn parse(source: &str, kind: SourceKind) -> P<SourceFile> {
         script_kind,
     )
 }
-fn prepare(
+use std::borrow::Cow;
+fn prepare<'a, T>(
     filename: &str,
-    source: &str,
+    source: &'a str,
     kind: SourceKind,
     goal: ParseGoal,
-    syntax_needed: bool,
-) -> Result<(LoweredSource, Option<syntax::Program>), Diagnostic> {
+    visitor: Option<impl FnOnce(ProgramView<'_>, &TachyonMetadata) -> T>,
+) -> Result<(Cow<'a, str>, TachyonMetadata, Option<T>), Diagnostic> {
     let region = tsrs_core::arena::Region::new(65536);
     let _scope = region.enter();
     let sanitized = sanitize_comments(
@@ -255,45 +257,57 @@ fn prepare(
         analysis::run(file, source, filename, goal, !transformed, true, false)?;
     metadata.transformed = transformed;
     let code = if transformed {
-        phase!(5, emit::javascript(filename, source, kind, file))?
+        Cow::Owned(phase!(5, emit::javascript(filename, source, kind, file))?)
     } else {
-        source.to_owned()
+        Cow::Borrowed(source)
     };
-    let program = if !syntax_needed {
-        None
-    } else if !transformed {
-        Some(phase!(4, project::program(file, source, &symbols)))
+    let Some(visitor) = visitor else {
+        return Ok((code, metadata, None));
+    };
+    let result = if !transformed {
+        visitor(ProgramView::new(file, source, &symbols), &metadata)
     } else {
         let js = phase!(0, parse(&code, SourceKind::JavaScript));
         let (output, mut mapping) = analysis::run(js, &code, filename, goal, true, true, true)?;
         // Generated helpers have no source binding. Match repeated declarations in lexical order.
-        let mut names = std::collections::HashMap::<_, std::collections::VecDeque<_>>::new();
-        for b in &metadata.bindings {
-            names.entry(&b.name).or_default().push_back(b.symbol_id);
-        }
-        let remap: std::collections::HashMap<_, _> = output
+        if metadata
             .bindings
             .iter()
-            .filter_map(|b| Some((b.symbol_id, names.get_mut(&b.name)?.pop_front()?)))
-            .collect();
-        mapping.retain(|_, id| {
-            if let Some(mapped) = remap.get(id) {
-                *id = *mapped;
-                true
-            } else {
-                false
+            .map(|b| &b.name)
+            .ne(output.bindings.iter().map(|b| &b.name))
+        {
+            let mut names = rustc_hash::FxHashMap::<_, std::collections::VecDeque<_>>::default();
+            for b in &metadata.bindings {
+                names.entry(&b.name).or_default().push_back(b.symbol_id);
             }
-        });
-        Some(phase!(4, project::program(js, &code, &mapping)))
+            let remap: rustc_hash::FxHashMap<_, _> = output
+                .bindings
+                .iter()
+                .filter_map(|b| Some((b.symbol_id, names.get_mut(&b.name)?.pop_front()?)))
+                .collect();
+            mapping.retain(|_, id| {
+                if let Some(mapped) = remap.get(id) {
+                    *id = *mapped;
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+        visitor(ProgramView::new(js, &code, &mapping), &metadata)
     };
-    Ok((
-        LoweredSource {
-            code,
-            metadata,
-            transformed,
-        },
-        program,
-    ))
+    Ok((code, metadata, Some(result)))
+}
+/// Consume projected statements while the underlying syntax arena is alive.
+pub fn with_program<'a, T>(
+    filename: &str,
+    source: &'a str,
+    kind: SourceKind,
+    goal: ParseGoal,
+    visitor: impl FnOnce(ProgramView<'_>, &TachyonMetadata) -> T,
+) -> Result<(Cow<'a, str>, TachyonMetadata, T), Diagnostic> {
+    let (code, metadata, result) = prepare(filename, source, kind, goal, Some(visitor))?;
+    Ok((code, metadata, result.unwrap()))
 }
 /// Return execution syntax and its exact backing text for source-sensitive lowering.
 pub fn execution_source(
@@ -302,8 +316,16 @@ pub fn execution_source(
     kind: SourceKind,
     goal: ParseGoal,
 ) -> Result<(LoweredSource, syntax::Program), Diagnostic> {
-    let (output, program) = prepare(filename, source, kind, goal, true)?;
-    Ok((output, program.unwrap()))
+    let (code, metadata, program) =
+        with_program(filename, source, kind, goal, |v, _| v.into_program())?;
+    Ok((
+        LoweredSource {
+            code: code.into_owned(),
+            transformed: metadata.transformed,
+            metadata,
+        },
+        program,
+    ))
 }
 pub fn with_ast<T>(
     filename: &str,
@@ -312,8 +334,8 @@ pub fn with_ast<T>(
     goal: ParseGoal,
     visitor: impl FnOnce(&syntax::Program, TachyonMetadata) -> T,
 ) -> Result<T, Diagnostic> {
-    let (output, program) = prepare(filename, source, kind, goal, true)?;
-    Ok(visitor(&program.unwrap(), output.metadata))
+    let (output, program) = execution_source(filename, source, kind, goal)?;
+    Ok(visitor(&program, output.metadata))
 }
 pub fn lower(
     filename: &str,
@@ -321,7 +343,18 @@ pub fn lower(
     kind: SourceKind,
     goal: ParseGoal,
 ) -> Result<LoweredSource, Diagnostic> {
-    Ok(prepare(filename, source, kind, goal, false)?.0)
+    let (code, metadata, _) = prepare(
+        filename,
+        source,
+        kind,
+        goal,
+        None::<fn(ProgramView, &TachyonMetadata)>,
+    )?;
+    Ok(LoweredSource {
+        code: code.into_owned(),
+        transformed: metadata.transformed,
+        metadata,
+    })
 }
 /// wasm32 smoke entry: it exercises Parser, Semantic, metadata and TS lowering.
 #[allow(unsafe_code)]

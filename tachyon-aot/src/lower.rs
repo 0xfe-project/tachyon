@@ -34,16 +34,55 @@ pub fn lower_source(
     kind: SourceKind,
     goal: ParseGoal,
 ) -> Result<AotModule, Diagnostic> {
-    tachyon_frontend::with_ast(filename, source, kind, goal, |program, metadata| {
-        lower_program(program, &metadata)
-    })
+    Ok(lower_with_source(filename, source, kind, goal)?.1)
+}
+use std::borrow::Cow;
+pub(crate) fn lower_with_source<'s>(
+    filename: &str,
+    source: &'s str,
+    kind: SourceKind,
+    goal: ParseGoal,
+) -> Result<(Cow<'s, str>, AotModule), Diagnostic> {
+    let (code, _, module) =
+        tachyon_frontend::with_program(filename, source, kind, goal, |view, metadata| {
+            let mut l = ModuleLowerer::new(metadata);
+            let entry = l.lower_top_level(
+                view.function_headers(),
+                |i| Cow::Owned(view.function_at(i)),
+                view.non_functions().map(Cow::Owned),
+            );
+            finish(l, entry)
+        })?;
+    Ok((code, module))
 }
 
 /// Lower an already-parsed tsrs `Program` and its `TachyonMetadata` into an `AotModule`.
 #[must_use]
 pub fn lower_program(program: &Program, metadata: &TachyonMetadata) -> AotModule {
     let mut lowerer = ModuleLowerer::new(metadata);
-    let entry_id = lowerer.lower_top_level(program);
+    let headers = program
+        .body
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| match s {
+            Statement::FunctionDeclaration(f) => Some((i, f.id.as_ref()?.name.as_str(), f.span)),
+            _ => None,
+        });
+    let entry_id = lowerer.lower_top_level(
+        headers,
+        |i| match &program.body[i] {
+            Statement::FunctionDeclaration(f) => Cow::Borrowed(f.as_ref()),
+            _ => unreachable!(),
+        },
+        program
+            .body
+            .iter()
+            .filter(|s| !matches!(s, Statement::FunctionDeclaration(_)))
+            .map(Cow::Borrowed),
+    );
+    finish(lowerer, entry_id)
+}
+fn finish(mut lowerer: ModuleLowerer<'_>, entry_id: FuncId) -> AotModule {
     lowerer.module.entry_function = Some(entry_id);
     propagate_fallback_closure_targets(&mut lowerer.module);
     rooting::analyze_module(&mut lowerer.module);
@@ -252,20 +291,20 @@ fn collect_closure_targets_expr(expr: &Expr, out: &mut Vec<FuncId>) {
 
 struct BindingIndex<'a> {
     by_symbol: HashMap<u32, &'a BindingMetadata>,
-    by_name_span: HashMap<(String, u32, u32), &'a BindingMetadata>,
-    by_name_unique: HashMap<String, Option<&'a BindingMetadata>>,
+    by_name_span: HashMap<(&'a str, u32, u32), &'a BindingMetadata>,
+    by_name_unique: HashMap<&'a str, Option<&'a BindingMetadata>>,
 }
 
 impl<'a> BindingIndex<'a> {
     fn build(metadata: &'a TachyonMetadata) -> Self {
         let mut by_symbol = HashMap::with_capacity(metadata.bindings.len());
         let mut by_name_span = HashMap::with_capacity(metadata.bindings.len());
-        let mut by_name_unique: HashMap<String, Option<&'a BindingMetadata>> = HashMap::new();
+        let mut by_name_unique: HashMap<&'a str, Option<&'a BindingMetadata>> = HashMap::new();
         for b in &metadata.bindings {
             by_symbol.insert(b.symbol_id, b);
-            by_name_span.insert((b.name.clone(), b.span.start, b.span.end), b);
+            by_name_span.insert((b.name.as_str(), b.span.start, b.span.end), b);
             by_name_unique
-                .entry(b.name.clone())
+                .entry(b.name.as_str())
                 .and_modify(|slot| *slot = None)
                 .or_insert(Some(b));
         }
@@ -287,10 +326,7 @@ impl<'a> BindingIndex<'a> {
         {
             return Some(*b);
         }
-        if let Some(b) = self
-            .by_name_span
-            .get(&(name.to_owned(), span.start, span.end))
-        {
+        if let Some(b) = self.by_name_span.get(&(name, span.start, span.end)) {
             return Some(*b);
         }
         self.by_name_unique.get(name).and_then(|opt| *opt)
@@ -303,7 +339,7 @@ struct OuterScope {
 }
 
 struct ModuleLowerer<'a> {
-    metadata: &'a TachyonMetadata,
+    returns: HashMap<(u32, u32), ValType>,
     bindings: BindingIndex<'a>,
     module: AotModule,
     named_funcs: HashMap<String, (FuncId, ValType)>,
@@ -312,7 +348,20 @@ struct ModuleLowerer<'a> {
 impl<'a> ModuleLowerer<'a> {
     fn new(metadata: &'a TachyonMetadata) -> Self {
         Self {
-            metadata,
+            returns: metadata
+                .functions
+                .iter()
+                .filter_map(|f| {
+                    let span = metadata.nodes.get(f.node_id.0 as usize)?.span;
+                    Some((
+                        (span.start, span.end),
+                        f.return_type.as_ref().map_or_else(
+                            || primitive_to_val_type(f.inferred_return_type),
+                            ts_hint_to_val_type,
+                        ),
+                    ))
+                })
+                .collect(),
             bindings: BindingIndex::build(metadata),
             module: AotModule::new(),
             named_funcs: HashMap::new(),
@@ -336,27 +385,23 @@ impl<'a> ModuleLowerer<'a> {
         id
     }
 
-    fn lower_top_level(&mut self, program: &Program) -> FuncId {
+    fn lower_top_level<'p>(
+        &mut self,
+        headers: impl Iterator<Item = (usize, &'p str, tachyon_frontend::syntax::Span)>,
+        function: impl Fn(usize) -> Cow<'p, Function>,
+        statements: impl Iterator<Item = Cow<'p, Statement>>,
+    ) -> FuncId {
         let entry_id = self.alloc_func_slot(Some("<entry>".to_owned()), ValType::JsVal);
-        let mut hoisted: Vec<(FuncId, &Function)> = Vec::new();
-        let mut hoisted_names: Vec<(String, FuncId)> = Vec::new();
-        for stmt in &program.body {
-            if let Statement::FunctionDeclaration(func) = stmt
-                && let Some(id_ident) = &func.id
-            {
-                let ret_ty = self.infer_func_return_type(func.span);
-                let fid = self.alloc_func_slot(Some(id_ident.name.to_string()), ret_ty);
-                self.named_funcs
-                    .insert(id_ident.name.to_string(), (fid, ret_ty));
-                hoisted_names.push((id_ident.name.to_string(), fid));
-                hoisted.push((fid, func));
-            }
+        let mut hoisted = Vec::new();
+        for (i, name, span) in headers {
+            let ty = self.infer_func_return_type(span);
+            let fid = self.alloc_func_slot(Some(name.to_owned()), ty);
+            self.named_funcs.insert(name.to_owned(), (fid, ty));
+            hoisted.push((fid, i, name));
         }
-
-        for (fid, func) in hoisted {
-            self.lower_function_into(fid, func, &[]);
+        for &(fid, i, _) in &hoisted {
+            self.lower_function_into(fid, &function(i), &[]);
         }
-
         let mut shared_globals = std::collections::HashSet::new();
         for f in self.module.functions.iter().skip(1) {
             if let FunctionLowering::Compiled { body, .. } = &f.lowering {
@@ -373,19 +418,16 @@ impl<'a> ModuleLowerer<'a> {
         // in a script, and the lowered function bodies read it through
         // `GlobalGet`. Assign the closure to the global so `add.bind(..)` or
         // passing `add` as a value sees the function.
-        for (name, fid) in &hoisted_names {
-            let sid = self.module.intern_string(name.as_str());
+        for (fid, _, name) in hoisted {
+            let sid = self.module.intern_string(name);
             body.push(Stmt::assign_global(
                 sid,
-                Expr::make_closure(*fid, Vec::new()),
+                Expr::make_closure(fid, Vec::new()),
             ));
         }
 
-        for stmt in &program.body {
-            if matches!(stmt, Statement::FunctionDeclaration(_)) {
-                continue;
-            }
-            match fn_ctx.lower_stmt(self, stmt) {
+        for stmt in statements {
+            match fn_ctx.lower_stmt(self, &stmt) {
                 Ok(mut stmts) => body.append(&mut stmts),
                 Err(reason) => {
                     fallback = Some(reason);
@@ -410,18 +452,10 @@ impl<'a> ModuleLowerer<'a> {
     }
 
     fn infer_func_return_type(&self, span: tachyon_frontend::syntax::Span) -> ValType {
-        for node in &self.metadata.nodes {
-            if node.span.start == span.start
-                && node.span.end == span.end
-                && let Some(fmeta) = self.metadata.function_by_node(node.id)
-            {
-                if let Some(hint) = &fmeta.return_type {
-                    return ts_hint_to_val_type(hint);
-                }
-                return primitive_to_val_type(fmeta.inferred_return_type);
-            }
-        }
-        ValType::JsVal
+        self.returns
+            .get(&(span.start, span.end))
+            .copied()
+            .unwrap_or(ValType::JsVal)
     }
 
     fn lower_function_into(

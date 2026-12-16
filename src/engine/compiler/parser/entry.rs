@@ -282,20 +282,26 @@ impl<'source> Parser<'source> {
             RootCompileContext::Module => tachyon_frontend::ParseGoal::Module,
             RootCompileContext::Eval(_) => tachyon_frontend::ParseGoal::Eval,
         };
-        let kind = tachyon_frontend::SourceKind::from_filename(&filename.to_utf8_lossy());
-        let (output, program) =
-            tachyon_frontend::execution_source(&filename.to_utf8_lossy(), source, kind, goal)
-                .map_err(crate::engine::compiler::tachyon::diagnostic_error)?;
-        let tree = Parser::parse_root_with(
-            &output.code,
-            None,
-            filename,
-            context,
-            Some(&mut |parser| parser.lower_tsrs_program(&program)),
-        )?;
+        let name = filename.to_utf8_lossy();
+        let kind = tachyon_frontend::SourceKind::from_filename(&name);
+        let (_, metadata, result) =
+            tachyon_frontend::with_program(&name, source, kind, goal, |program, _| {
+                let tree = Parser::parse_root_with(
+                    program.source(),
+                    None,
+                    filename.clone(),
+                    context,
+                    Some(&mut |parser| parser.lower_tsrs_program(&program)),
+                )?;
+                Ok::<_, Error>(FunctionTree {
+                    source: std::borrow::Cow::Owned(tree.source.into_owned()),
+                    ..tree
+                })
+            })
+            .map_err(crate::engine::compiler::tachyon::diagnostic_error)?;
+        let tree = result?;
         Ok(FunctionTree {
-            source: std::borrow::Cow::Owned(tree.source.into_owned()),
-            tachyon_metadata: Some(output.metadata),
+            tachyon_metadata: Some(metadata),
             ..tree
         })
     }

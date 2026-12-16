@@ -43,22 +43,62 @@ impl Project<'_> {
         }
     }
 }
-pub(super) fn program(
-    file: P<tsrs_ast::SourceFile>,
-    source: &str,
-    symbols: &HashMap<u32, u32>,
-) -> Program {
-    let p = Project { source, symbols };
-    let nodes = file.statements().nodes();
-    let directives = p.directives(nodes);
-    let body = nodes
-        .iter()
-        .skip(directives.len())
-        .map(|&n| p.stmt(n))
-        .collect();
-    Program {
-        span: Span::new(0, source.len() as u32),
-        directives,
-        body,
+/// A scoped view: arena nodes stay private and cannot escape the visitor.
+pub struct ProgramView<'a> {
+    p: Project<'a>,
+    nodes: &'a [N],
+    pub directives: Vec<Directive>,
+}
+impl<'a> ProgramView<'a> {
+    pub(super) fn new(
+        file: P<tsrs_ast::SourceFile>,
+        source: &'a str,
+        symbols: &'a HashMap<u32, u32>,
+    ) -> Self {
+        let p = Project { source, symbols };
+        let nodes = file.statements().nodes();
+        let directives = phase!(4, p.directives(nodes));
+        Self {
+            p,
+            nodes: &nodes[directives.len()..],
+            directives,
+        }
     }
+    pub fn source(&self) -> &str {
+        self.p.source
+    }
+    pub fn statements(&self) -> impl ExactSizeIterator<Item = Statement> + '_ {
+        self.nodes.iter().map(|&n| phase!(4, self.p.stmt(n)))
+    }
+    /// Read hoist information without projecting any function bodies.
+    pub fn function_headers(&self) -> impl Iterator<Item = (usize, &str, Span)> + '_ {
+        self.nodes.iter().enumerate().filter_map(|(i, &n)| {
+            if !hoisted(n) {
+                return None;
+            }
+            Some((i, n.name()?.text(), self.p.span(n)))
+        })
+    }
+    pub fn function_at(&self, index: usize) -> Function {
+        let n = self.nodes[index];
+        assert!(hoisted(n));
+        phase!(4, self.p.function(n))
+    }
+    pub fn non_functions(&self) -> impl Iterator<Item = Statement> + '_ {
+        self.nodes
+            .iter()
+            .filter(|&&n| !hoisted(n))
+            .map(|&n| phase!(4, self.p.stmt(n)))
+    }
+    pub(super) fn into_program(self) -> Program {
+        Program {
+            span: Span::new(0, self.source().len() as u32),
+            body: self.statements().collect(),
+            directives: self.directives,
+        }
+    }
+}
+fn hoisted(n: N) -> bool {
+    n.kind() == Kind::FunctionDeclaration
+        && !n.modifier_flags().contains(tsrs_ast::ModifierFlags::Export)
 }

@@ -11,7 +11,7 @@ use tachyon_frontend::{ParseGoal, SourceKind};
 
 use crate::backend::compile_with_backend;
 use crate::c_backend::{CBackend, CBackendConfig, CBackendOutput};
-use crate::lower::lower_source;
+use crate::lower::lower_with_source;
 
 /// Build configuration for compiling JS/TS source into a Linux native executable.
 #[derive(Clone, Debug)]
@@ -90,25 +90,14 @@ pub fn compile_source_to_native(
     output_exe: &Path,
     config: &NativeBuildConfig,
 ) -> Result<NativeBuildArtifact, NativeBuildError> {
-    // Prepare lowered plain JS source for hybrid interpreter fallback when needed.
-    let fallback_js = if matches!(source_kind, SourceKind::TypeScript | SourceKind::Tsx) {
-        tachyon_frontend::lower(filename, source, source_kind, goal)
-            .map(|r| r.code)
-            .map_err(|e| NativeBuildError {
-                message: format!("frontend TS->JS lowering failed: {e}"),
-            })?
-    } else {
-        source.to_owned()
-    };
-
-    let module =
-        lower_source(filename, source, source_kind, goal).map_err(|e| NativeBuildError {
+    let (fallback_js, module) =
+        lower_with_source(filename, source, source_kind, goal).map_err(|e| NativeBuildError {
             message: format!("AOT IR lowering failed: {e}"),
         })?;
 
     let c_cfg = CBackendConfig {
         emit_main: true,
-        fallback_js_source: Some(fallback_js),
+        fallback_js_source: Some(fallback_js.into_owned()),
         gc_stress_interval: config.gc_stress_interval,
     };
     let c_output =
