@@ -274,15 +274,34 @@ fn prepare<'a, T>(
     let (mut metadata, symbols) =
         analysis::run(file, source, filename, goal, !transformed, true, false)?;
     metadata.transformed = transformed;
-    let code = if transformed {
-        Cow::Owned(phase!(5, emit::javascript(filename, source, kind, file))?)
+    let (code, cuts) = if transformed {
+        let reuse = visitor.is_some()
+            && kind == SourceKind::TypeScript
+            && goal == ParseGoal::Script
+            && sanitized.is_none();
+        let (js, cuts) = phase!(5, emit::javascript(filename, source, kind, file, reuse))?;
+        (Cow::Owned(js), cuts)
     } else {
-        Cow::Borrowed(source)
+        (Cow::Borrowed(source), None)
     };
     let Some(visitor) = visitor else {
         return Ok((code, metadata, None));
     };
-    let result = if !transformed {
+    // On any early error use the emitted parser to preserve diagnostic precedence and offsets.
+    let result = if let Some(cuts) = cuts.as_deref()
+        && phase!(2, checks::emitted(file, filename, source, goal)).is_ok()
+    {
+        let empty = rustc_hash::FxHashMap::default();
+        let view = ProgramView::from_tree(
+            file,
+            &code,
+            if stack { &empty } else { &symbols },
+            source,
+            cuts,
+        );
+        drop(_scope);
+        visitor(view, &metadata)
+    } else if !transformed {
         let view = ProgramView::new(file, source, &symbols);
         drop(_scope);
         visitor(view, &metadata)
@@ -904,5 +923,46 @@ fn ascii_trivia_matches_scanner() {
             let text = format!("{prefix}{suffix}");
             assert_eq!(token_start(&text, 0), tsrs_scanner::skip_trivia(&text, 0));
         }
+    }
+}
+
+#[test]
+fn erasure_preserves_generated_ranges_and_falls_back_for_rewrites() {
+    use syntax::GetSpan;
+    for (source, direct) in [
+        (
+            "function sum(n:number):number{let t:number=0;for(let i=0;i<n;i++)t+=i;return t;} sum(4);",
+            true,
+        ),
+        (include_str!("../../benches/tachyon/nbody.ts"), true),
+        ("interface X {p:number}\nconst v:X={p:2};v.p;", true),
+        ("interface X {p:number}\nconst v:X={p:2};X;", false),
+        ("const x:number=(1 as number);", false),
+        ("declare const a:number; const b:number=1;", false),
+        ("function f<T>(x:T):T{return x;}", false),
+        ("function f(x?:number){return x;}", false),
+        ("const x: number = 3; const y = x!;", false),
+    ] {
+        let spans = |v: ProgramView<'_>| v.statements().map(|s| s.span()).collect::<Vec<_>>();
+        let (code, _, ranges) = with_program(
+            "test.ts",
+            source,
+            SourceKind::TypeScript,
+            ParseGoal::Script,
+            |v, _| {
+                assert_eq!(v.reuses_typescript(), direct, "{source}");
+                spans(v)
+            },
+        )
+        .unwrap();
+        let (_, _, expected) = with_program(
+            "test.js",
+            &code,
+            SourceKind::JavaScript,
+            ParseGoal::Script,
+            |v, _| spans(v),
+        )
+        .unwrap();
+        assert_eq!(ranges, expected);
     }
 }

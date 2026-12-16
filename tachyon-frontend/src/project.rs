@@ -9,31 +9,46 @@ mod modules;
 mod stmt;
 struct Project<'a> {
     source: &'a str,
+    original: &'a str,
+    cuts: &'a [(u32, u32)],
     symbols: &'a HashMap<u32, u32>,
 }
 impl Project<'_> {
-    fn span(&self, n: N) -> Span {
+    fn translated(&self, p: u32) -> u32 {
+        let i = self.cuts.partition_point(|&(end, _)| end <= p);
+        if i == 0 { p } else { p - self.cuts[i - 1].1 }
+    }
+    fn original_span(&self, n: N) -> Span {
         let end = n.end().source_offset().unwrap_or_default();
         let start =
-            crate::token_start(self.source, n.pos().source_offset().unwrap_or(end)).min(end);
+            crate::token_start(self.original, n.pos().source_offset().unwrap_or(end)).min(end);
         Span { start, end }
+    }
+    fn translate(&self, s: Span) -> Span {
+        if self.cuts.is_empty() {
+            return s;
+        }
+        Span::new(self.translated(s.start), self.translated(s.end))
+    }
+    fn span(&self, n: N) -> Span {
+        self.translate(self.original_span(n))
     }
     fn raw(&self, n: N) -> &str {
         let s = self.span(n);
         &self.source[s.start as usize..s.end as usize]
     }
     fn ident(&self, n: N) -> BindingIdentifier {
-        let span = self.span(n);
+        let span = self.original_span(n);
         BindingIdentifier {
-            span,
+            span: self.translate(span),
             name: n.text().to_owned(),
             symbol_id: self.symbols.get(&span.start).copied().map(SymbolId).into(),
         }
     }
     fn reference(&self, n: N) -> IdentifierReference {
-        let span = self.span(n);
+        let span = self.original_span(n);
         IdentifierReference {
-            span,
+            span: self.translate(span),
             name: if n.text() == "l$t" && self.raw(n) == "let" {
                 "let".into()
             } else {
@@ -55,14 +70,41 @@ impl<'a> ProgramView<'a> {
         source: &'a str,
         symbols: &'a HashMap<u32, u32>,
     ) -> Self {
-        let p = Project { source, symbols };
+        Self::from_tree(file, source, symbols, source, &[])
+    }
+    pub(super) fn from_tree(
+        file: P<tsrs_ast::SourceFile>,
+        source: &'a str,
+        symbols: &'a HashMap<u32, u32>,
+        original: &'a str,
+        cuts: &'a [(u32, u32)],
+    ) -> Self {
+        let p = Project {
+            source,
+            symbols,
+            original,
+            cuts,
+        };
         let nodes = file.statements().nodes();
+        let nodes = if !cuts.is_empty()
+            && nodes
+                .first()
+                .is_some_and(|n| n.kind() == Kind::InterfaceDeclaration)
+        {
+            &nodes[1..]
+        } else {
+            nodes
+        };
         let directives = phase!(4, p.directives(nodes));
         Self {
             p,
             nodes: &nodes[directives.len()..],
             directives,
         }
+    }
+    #[cfg(test)]
+    pub(crate) fn reuses_typescript(&self) -> bool {
+        !self.p.cuts.is_empty()
     }
     pub fn source(&self) -> &str {
         self.p.source

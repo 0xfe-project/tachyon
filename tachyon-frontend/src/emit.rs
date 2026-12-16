@@ -11,6 +11,7 @@ fn end(n: N) -> usize {
 }
 struct Edits<'a> {
     source: &'a str,
+    direct: bool,
     changes: Vec<(usize, usize, String)>,
 }
 pub(super) fn javascript(
@@ -18,15 +19,51 @@ pub(super) fn javascript(
     source: &str,
     _kind: SourceKind,
     file: P<SourceFile>,
-) -> Result<String, Diagnostic> {
+    reuse: bool,
+) -> Result<(String, Option<Vec<(u32, u32)>>), Diagnostic> {
     let mut edits = Edits {
         source,
         changes: Vec::new(),
+        direct: reuse && !source.contains(['\\', '\u{2028}', '\u{2029}']) && !source.contains("/*"),
     };
     for &s in file.statements().nodes() {
         edits.visit(s)
     }
-    Ok(edits.render(0, source.len()))
+    if edits.direct {
+        edits.changes.sort_by_key(|e| e.0);
+    }
+    let mut cuts = None;
+    // Removing a type-only name must not change the resolution of a value reference.
+    if edits.direct
+        && let Some(&first) = file.statements().nodes().first()
+        && first.kind() == K::InterfaceDeclaration
+        && let Some(name) = first.name()
+    {
+        let mut rest = end(first);
+        for &(a, b, _) in edits.changes.iter().skip(1) {
+            if a < rest || source[rest..a].contains(name.text()) {
+                edits.direct = false;
+                break;
+            }
+            rest = b;
+        }
+        edits.direct &= !source[rest..].contains(name.text());
+    }
+    if edits.direct && !edits.changes.is_empty() {
+        let mut removed = 0;
+        let mut last = 0;
+        let mut offsets = vec![];
+        for &(start, end, ref replacement) in &edits.changes {
+            if start < last || !replacement.is_empty() || start >= end {
+                return Ok((edits.render(0, source.len()), None));
+            }
+            removed += end - start;
+            last = end;
+            offsets.push((end as u32, removed as u32));
+        }
+        cuts = Some(offsets);
+    }
+    Ok((edits.render(0, source.len()), cuts))
 }
 impl<'a> Edits<'a> {
     fn start(&self, n: N) -> usize {
@@ -53,6 +90,7 @@ impl<'a> Edits<'a> {
         let mut edits = Self {
             source: self.source,
             changes: vec![],
+            direct: false,
         };
         edits.visit(n);
         edits.render(self.start(n), end(n))
@@ -71,7 +109,109 @@ impl<'a> Edits<'a> {
             self.remove(a, end(last) + b + 1);
         }
     }
+    // Only reuse syntax when deletion leaves exactly the same expression grammar.
+    // No type assertions, generics, contextual keywords, modifiers or ASI-sensitive edits.
+    fn reusable(&self, n: N) -> bool {
+        match n.kind() {
+            K::InterfaceDeclaration => {
+                n.parent().is_some_and(|p| {
+                    p.kind() == K::SourceFile
+                        && p.as_source_file().statements().nodes().first() == Some(&n)
+                }) && self.source[end(n)..].starts_with(['\r', '\n'])
+            }
+            K::VariableDeclaration | K::Parameter | K::FunctionDeclaration => {
+                if !n
+                    .name()
+                    .is_some_and(|id| id.kind() == K::Identifier && id.text() != "this")
+                    || n.kind() == K::FunctionDeclaration
+                        && (n.body().is_none() || !n.type_parameters().is_empty())
+                {
+                    return false;
+                }
+                if let Some(t) = n.type_node() {
+                    let mut base = t;
+                    while base.kind() == K::ArrayType {
+                        base = base.as_array_type_node().element_type();
+                    }
+                    if !(matches!(
+                        base.kind(),
+                        K::NumberKeyword | K::BooleanKeyword | K::StringKeyword
+                    ) || base.kind() == K::TypeReference
+                        && base.as_type_reference_node().type_name().kind() == K::Identifier
+                        && base.type_arguments().is_empty())
+                    {
+                        return false;
+                    }
+                    let Some(colon) = self.source[..pos(t)].rfind(':') else {
+                        return false;
+                    };
+                    let before = self.source[..colon].trim_end();
+                    if n.kind() == K::FunctionDeclaration {
+                        if !before.ends_with(')') {
+                            return false;
+                        }
+                    } else if before.len() != end(n.name().unwrap()) {
+                        return false;
+                    }
+                    if self.source[colon..end(t)].contains(['\n', '\r', '/'])
+                        || !self.source[end(t)..]
+                            .trim_start()
+                            .starts_with(['=', ',', ')', ';', '{'])
+                    {
+                        return false;
+                    }
+                }
+                true
+            }
+            K::Identifier => !matches!(
+                n.text(),
+                "await"
+                    | "yield"
+                    | "async"
+                    | "interface"
+                    | "declare"
+                    | "using"
+                    | "let"
+                    | "as"
+                    | "satisfies"
+            ),
+            K::NumericLiteral => {
+                !self.text(n).starts_with('0')
+                    || self.text(n).len() == 1
+                    || self.text(n).starts_with("0.")
+            }
+            K::CallExpression => n.type_arguments().is_empty(),
+            K::VariableStatement
+            | K::VariableDeclarationList
+            | K::ForStatement
+            | K::Block
+            | K::ExpressionStatement
+            | K::ReturnStatement
+            | K::IfStatement
+            | K::WhileStatement
+            | K::BinaryExpression
+            | K::PrefixUnaryExpression
+            | K::PostfixUnaryExpression
+            | K::ParenthesizedExpression
+            | K::ConditionalExpression
+            | K::PropertyAccessExpression
+            | K::ElementAccessExpression
+            | K::TrueKeyword
+            | K::FalseKeyword
+            | K::StringLiteral
+            | K::NullKeyword
+            | K::ArrayLiteralExpression
+            | K::ObjectLiteralExpression
+            | K::PropertyAssignment => true,
+            _ => n.parent().is_some_and(|p| {
+                p.kind() == K::BinaryExpression && p.as_binary_expression().operator_token == n
+            }),
+        }
+    }
     fn visit(&mut self, n: N) {
+        if self.direct && !self.reusable(n) {
+            self.direct = false;
+        }
         let k = n.kind();
         if matches!(
             k,
@@ -93,6 +233,7 @@ impl<'a> Edits<'a> {
             || k == K::ExportDeclaration && n.is_type_only()
             || k == K::HeritageClause && n.as_heritage_clause().token == K::ImplementsKeyword
         {
+            self.direct &= k == K::InterfaceDeclaration;
             self.remove(self.start(n), end(n));
             return;
         }
@@ -200,6 +341,9 @@ impl<'a> Edits<'a> {
             self.remove(colon, end(t));
         }
         n.for_each_child(&mut |child| {
+            if child.kind() == K::TypeParameter {
+                self.direct = false;
+            }
             if annotation == Some(child) || child.kind() == K::TypeParameter {
                 return false;
             }
@@ -219,6 +363,7 @@ impl<'a> Edits<'a> {
                     | K::VariableDeclaration
             ) && matches!(child.kind(), K::QuestionToken | K::ExclamationToken)
             {
+                self.direct = false;
                 self.remove(self.start(child), end(child));
             } else {
                 self.visit(child)
@@ -249,6 +394,7 @@ impl<'a> Edits<'a> {
                     let mut sub = Self {
                         source: self.source,
                         changes: vec![],
+                        direct: false,
                     };
                     sub.visit(e);
                     fn qualify(
