@@ -442,7 +442,7 @@ impl GetSpan for ObjectPropertyKind {
 pub enum ArrayExpressionElement {
     Elision(Box<Elision>),
     SpreadElement(Box<SpreadElement>),
-    Expression(Box<Expression>),
+    Expression(Expression),
 }
 impl GetSpan for ArrayExpressionElement {
     fn span(&self) -> Span {
@@ -465,7 +465,7 @@ impl ArrayExpressionElement {
 #[derive(Debug, Clone)]
 pub enum Argument {
     SpreadElement(Box<SpreadElement>),
-    Expression(Box<Expression>),
+    Expression(Expression),
 }
 impl GetSpan for Argument {
     fn span(&self) -> Span {

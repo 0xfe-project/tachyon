@@ -329,7 +329,7 @@ impl Project<'_> {
     }
 
     fn formal_parameters(&self, n: N) -> FormalParameters {
-        let mut items = Vec::new();
+        let mut items = Vec::with_capacity(n.parameters().len());
         let mut rest = None;
         for &p in n.parameters() {
             let span = self.span(p);

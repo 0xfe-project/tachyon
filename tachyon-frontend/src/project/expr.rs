@@ -22,11 +22,15 @@ impl Project<'_> {
     }
     fn expr_node(&self, n: N) -> Expression {
         use Kind as K;
+        match n.kind() {
+            K::Identifier => return E::Identifier(Box::new(self.reference(n))),
+            K::NumericLiteral => return E::NumericLiteral(Box::new(self.number_literal(n))),
+            K::StringLiteral => return E::StringLiteral(Box::new(self.text_literal(n))),
+            K::BinaryExpression => return self.binary(n),
+            _ => {}
+        }
         let span = self.span(n);
         match n.kind() {
-            K::Identifier => E::Identifier(Box::new(self.reference(n))),
-            K::NumericLiteral => E::NumericLiteral(Box::new(self.number_literal(n))),
-            K::StringLiteral => E::StringLiteral(Box::new(self.text_literal(n))),
             K::BigIntLiteral => E::BigIntLiteral(Box::new(BigIntLiteral {
                 span,
                 value: n.text().trim_end_matches('n').replace('_', ""),
@@ -76,7 +80,7 @@ impl Project<'_> {
             | K::NonNullExpression
             | K::TypeAssertionExpression
             | K::SatisfiesExpression => self.expr(n.expression().unwrap()),
-            K::BinaryExpression => self.binary(n),
+
             K::ConditionalExpression => {
                 let c = n.as_conditional_expression();
                 E::ConditionalExpression(Box::new(ConditionalExpression {
@@ -212,7 +216,7 @@ impl Project<'_> {
                         if arg.kind() == K::SpreadElement {
                             Argument::SpreadElement(Box::new(self.spread_expr(arg)))
                         } else {
-                            Argument::Expression(Box::new(self.expr(arg)))
+                            Argument::Expression(self.expr(arg))
                         }
                     })
                     .collect();
@@ -245,7 +249,7 @@ impl Project<'_> {
                                 span: self.span(el),
                             }))
                         }
-                        _ => ArrayExpressionElement::Expression(Box::new(self.expr(el))),
+                        _ => ArrayExpressionElement::Expression(self.expr(el)),
                     })
                     .collect();
                 E::ArrayExpression(Box::new(ArrayExpression { span, elements }))
@@ -379,8 +383,10 @@ impl Project<'_> {
         }))
     }
     fn number_literal(&self, n: N) -> NumericLiteral {
+        let span = self.span(n);
+        let text = &self.source[span.start as usize..span.end as usize];
         let value = n.text().parse().unwrap_or_else(|_| {
-            let raw = self.raw(n).replace('_', "");
+            let raw = text.replace('_', "");
             let (digits, base) = match raw.get(..2) {
                 Some("0x" | "0X") => (&raw[2..], 16),
                 Some("0b" | "0B") => (&raw[2..], 2),
@@ -392,16 +398,17 @@ impl Project<'_> {
             })
         });
         NumericLiteral {
-            span: self.span(n),
+            span,
             value,
-            raw: Some(self.raw(n).into()),
+            raw: Some(text.into()),
         }
     }
     fn text_literal(&self, n: N) -> StringLiteral {
+        let span = self.span(n);
         StringLiteral {
-            span: self.span(n),
+            span,
             value: n.text().into(),
-            raw: Some(self.raw(n).into()),
+            raw: Some(self.source[span.start as usize..span.end as usize].into()),
             lone_surrogates: false,
         }
     }
