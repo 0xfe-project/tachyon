@@ -3,15 +3,6 @@
 version = 4
 
 [[package]]
-name = "aho-corasick"
-version = "1.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba"
-dependencies = [
- "memchr",
-]
-
-[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -36,31 +27,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
 
 [[package]]
-name = "crossbeam-deque"
-version = "0.8.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "622f3fc73690be383c7214310406f28a90e6edeadc3cea882f9d71e495b9711a"
-dependencies = [
- "crossbeam-epoch",
- "crossbeam-utils",
-]
-
-[[package]]
-name = "crossbeam-epoch"
-version = "0.9.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
-dependencies = [
- "crossbeam-utils",
-]
-
-[[package]]
-name = "crossbeam-utils"
-version = "0.8.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
-
-[[package]]
 name = "displaydoc"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -76,12 +42,6 @@ name = "dragonbox_ecma"
 version = "0.1.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd8e701084c37e7ef62d3f9e453b618130cbc0ef3573847785952a3ac3f746bf"
-
-[[package]]
-name = "either"
-version = "1.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "equivalent"
@@ -435,55 +395,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rayon"
-version = "1.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d"
-dependencies = [
- "either",
- "rayon-core",
-]
-
-[[package]]
-name = "rayon-core"
-version = "1.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
-dependencies = [
- "crossbeam-deque",
- "crossbeam-utils",
-]
-
-[[package]]
-name = "regex"
-version = "1.13.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
-dependencies = [
- "aho-corasick",
- "memchr",
- "regex-automata",
- "regex-syntax",
-]
-
-[[package]]
-name = "regex-automata"
-version = "0.4.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41d60ef07df457506a0a1a2073112eb4aae5733dbd2813c3da77d1b0fd441158"
-dependencies = [
- "aho-corasick",
- "memchr",
- "regex-syntax",
-]
-
-[[package]]
-name = "regex-syntax"
-version = "0.8.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
-
-[[package]]
 name = "rustc-hash"
 version = "2.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -592,12 +503,6 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
-
-[[package]]
-name = "smallbitvec"
-version = "2.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b0e903ee191d8f7a8fbf0d712c3a1699d19e04ceba5ad1eb673053c7d938a09"
 
 [[package]]
 name = "smallvec"
@@ -754,14 +659,9 @@ version = "0.5.0"
 dependencies = [
  "tsrs_ast",
  "tsrs_binder",
- "tsrs_compiler",
  "tsrs_core",
  "tsrs_parser",
- "tsrs_printer",
  "tsrs_scanner",
- "tsrs_transformers",
- "tsrs_tsoptions",
- "tsrs_vfs",
 ]
 
 [[package]]
@@ -858,16 +758,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tsrs_astnav"
-version = "7.1.0-rc.5"
-source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
-dependencies = [
- "tsrs_ast",
- "tsrs_core",
- "tsrs_scanner",
-]
-
-[[package]]
 name = "tsrs_binder"
 version = "7.1.0-rc.5"
 source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
@@ -878,73 +768,6 @@ dependencies = [
  "tsrs_core",
  "tsrs_diagnostics",
  "tsrs_scanner",
-]
-
-[[package]]
-name = "tsrs_checker"
-version = "7.1.0-rc.5"
-source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
-dependencies = [
- "bitflags",
- "hashbrown",
- "rustc-hash",
- "smallbitvec",
- "smallvec",
- "tsrs_ast",
- "tsrs_astnav",
- "tsrs_binder",
- "tsrs_core",
- "tsrs_diagnostics",
- "tsrs_module",
- "tsrs_modulespecifiers",
- "tsrs_parser",
- "tsrs_printer",
- "tsrs_pseudochecker",
- "tsrs_scanner",
- "tsrs_tsoptions",
- "xxhash-rust",
-]
-
-[[package]]
-name = "tsrs_compiler"
-version = "7.1.0-rc.5"
-source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
-dependencies = [
- "rayon",
- "rustc-hash",
- "tsrs_ast",
- "tsrs_binder",
- "tsrs_checker",
- "tsrs_contentmapper",
- "tsrs_core",
- "tsrs_declarations",
- "tsrs_diagnostics",
- "tsrs_module",
- "tsrs_modulespecifiers",
- "tsrs_parser",
- "tsrs_printer",
- "tsrs_scanner",
- "tsrs_sourcemap",
- "tsrs_spanmap",
- "tsrs_transformers",
- "tsrs_tsoptions",
- "tsrs_vfs",
-]
-
-[[package]]
-name = "tsrs_contentmapper"
-version = "7.1.0-rc.5"
-source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
-dependencies = [
- "rustc-hash",
- "tsrs_ast",
- "tsrs_core",
- "tsrs_diagnostics",
- "tsrs_ipc",
- "tsrs_parser",
- "tsrs_spanmap",
- "tsrs_tsoptions",
- "xxhash-rust",
 ]
 
 [[package]]
@@ -967,64 +790,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "tsrs_declarations"
-version = "7.1.0-rc.5"
-source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
-dependencies = [
- "rustc-hash",
- "tsrs_ast",
- "tsrs_checker",
- "tsrs_core",
- "tsrs_diagnostics",
- "tsrs_modulespecifiers",
- "tsrs_printer",
- "tsrs_scanner",
- "tsrs_transformers",
- "tsrs_tsoptions",
-]
-
-[[package]]
 name = "tsrs_diagnostics"
 version = "7.1.0-rc.5"
 source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
 dependencies = [
  "rustc-hash",
-]
-
-[[package]]
-name = "tsrs_ipc"
-version = "7.1.0-rc.5"
-source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
-dependencies = [
- "rustc-hash",
- "tsrs_core",
-]
-
-[[package]]
-name = "tsrs_module"
-version = "7.1.0-rc.5"
-source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
-dependencies = [
- "bitflags",
- "hashbrown",
- "rustc-hash",
- "tsrs_ast",
- "tsrs_core",
- "tsrs_diagnostics",
- "tsrs_vfs",
-]
-
-[[package]]
-name = "tsrs_modulespecifiers"
-version = "7.1.0-rc.5"
-source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
-dependencies = [
- "regex",
- "rustc-hash",
- "tsrs_ast",
- "tsrs_core",
- "tsrs_module",
- "tsrs_tsoptions",
 ]
 
 [[package]]
@@ -1041,28 +811,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tsrs_printer"
-version = "7.1.0-rc.5"
-source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
-dependencies = [
- "bitflags",
- "rustc-hash",
- "tsrs_ast",
- "tsrs_core",
- "tsrs_scanner",
- "tsrs_sourcemap",
-]
-
-[[package]]
-name = "tsrs_pseudochecker"
-version = "7.1.0-rc.5"
-source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
-dependencies = [
- "tsrs_ast",
- "tsrs_core",
-]
-
-[[package]]
 name = "tsrs_scanner"
 version = "7.1.0-rc.5"
 source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
@@ -1076,68 +824,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "tsrs_sourcemap"
-version = "7.1.0-rc.5"
-source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
-dependencies = [
- "rustc-hash",
- "tsrs_ast",
- "tsrs_core",
- "tsrs_scanner",
-]
-
-[[package]]
 name = "tsrs_spanmap"
 version = "7.1.0-rc.5"
 source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
 dependencies = [
  "bitflags",
  "tsrs_core",
-]
-
-[[package]]
-name = "tsrs_transformers"
-version = "7.1.0-rc.5"
-source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
-dependencies = [
- "bitflags",
- "rustc-hash",
- "tsrs_ast",
- "tsrs_binder",
- "tsrs_checker",
- "tsrs_core",
- "tsrs_printer",
- "tsrs_scanner",
- "tsrs_tsoptions",
-]
-
-[[package]]
-name = "tsrs_tsoptions"
-version = "7.1.0-rc.5"
-source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
-dependencies = [
- "rustc-hash",
- "tsrs_ast",
- "tsrs_core",
- "tsrs_diagnostics",
- "tsrs_module",
- "tsrs_parser",
- "tsrs_scanner",
- "tsrs_vfs",
- "xxhash-rust",
-]
-
-[[package]]
-name = "tsrs_vfs"
-version = "7.1.0-rc.5"
-source = "git+https://github.com/oxc-project/tsrs?rev=d21941b72c79618cb334bf415e1ea96dcbde72e4#d21941b72c79618cb334bf415e1ea96dcbde72e4"
-dependencies = [
- "bitflags",
- "rayon",
- "rustc-hash",
- "rustix",
- "tsrs_core",
- "windows-sys",
 ]
 
 [[package]]
@@ -1288,12 +980,6 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
-
-[[package]]
-name = "xxhash-rust"
-version = "0.8.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40de123dbb523ebcc00d61ec01840ad192578afc378d859f3429caa38308fad5"
 
 [[package]]
 name = "yoke"

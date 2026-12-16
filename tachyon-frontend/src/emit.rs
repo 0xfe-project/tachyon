@@ -1,158 +1,473 @@
-//! One-file TS/JSX emit. No file system lookup or project-wide type checking.
-use super::{Diagnostic, SourceKind, SourceSpan, position};
-use std::sync::{Arc, Mutex};
-use tsrs_compiler::{Context, EmitOnly, EmitOptions, ProgramOptions, WriteFileData};
-use tsrs_core::{CompilerOptions, JsxEmit, ModuleKind, P, ScriptTarget, Tristate, tspath};
-
-// Standalone scripts with only erasable types do not need a compiler host or checker.
-fn erase_script(file: P<tsrs_ast::SourceFile>, options: &CompilerOptions) -> Option<String> {
-    use tsrs_ast::{Kind, Node};
-    use tsrs_transformers::{
-        chain::TransformOptions, resolver::ReferenceResolverRef, tstransforms,
-    };
-    fn needs_resolver(node: P<Node>) -> bool {
-        matches!(
-            node.kind(),
-            Kind::EnumDeclaration
-                | Kind::ModuleDeclaration
-                | Kind::Constructor
-                | Kind::ImportEqualsDeclaration
-                | Kind::Decorator
-                | Kind::ExportAssignment
-        ) || node.for_each_child(&mut needs_resolver)
-    }
-    if !file.diagnostics().is_empty()
-        || file.external_module_indicator().is_some()
-        || needs_resolver(file.as_node())
-    {
-        return None;
-    }
-    let compiler_options = P::new(options.clone());
-    let context = tsrs_printer::new_emit_context();
-    let transform = TransformOptions {
-        context,
-        compiler_options,
-        resolver: ReferenceResolverRef::Plain(tsrs_binder::new_reference_resolver(
-            compiler_options,
-            Default::default(),
-        )),
-        emit_resolver: None,
-        get_emit_module_format_of_file: std::rc::Rc::new(|_| ModuleKind::ES_NEXT),
-        content_mapper_extension_rewrites: vec![],
-        content_mapper_extension_for_file_name: None,
-        use_case_sensitive_file_names: true,
-    };
-    let js = tstransforms::new_type_eraser_transformer(&transform)?.transform_source_file(file);
-    let mut printer = tsrs_printer::new_printer(
-        tsrs_printer::PrinterOptions {
-            remove_comments: true,
-            target: ScriptTarget::ES_NEXT,
-            ..Default::default()
-        },
-        Default::default(),
-        Some(context),
-    );
-    Some(printer.emit_source_file(js))
+//! Single-file TypeScript and classic JSX emission using byte ranges from the parsed tree.
+use super::{Diagnostic, SourceKind};
+use tsrs_ast::{Kind as K, ModifierFlags as M, Node, SourceFile};
+use tsrs_core::P;
+type N = P<Node>;
+fn pos(n: N) -> usize {
+    n.pos().source_offset().unwrap_or_default() as usize
 }
-
-#[allow(unsafe_code)]
+fn end(n: N) -> usize {
+    n.end().source_offset().unwrap_or_default() as usize
+}
+struct Edits<'a> {
+    source: &'a str,
+    changes: Vec<(usize, usize, String)>,
+}
 pub(super) fn javascript(
-    filename: &str,
+    _filename: &str,
     source: &str,
-    kind: SourceKind,
-    file: P<tsrs_ast::SourceFile>,
+    _kind: SourceKind,
+    file: P<SourceFile>,
 ) -> Result<String, Diagnostic> {
-    let path = match kind {
-        SourceKind::JavaScript => return Ok(source.to_owned()),
-        SourceKind::TypeScript => "/input.ts",
-        SourceKind::Jsx => "/input.jsx",
-        SourceKind::Tsx => "/input.tsx",
+    let mut edits = Edits {
+        source,
+        changes: Vec::new(),
     };
-    let error = |message: String, span: Option<SourceSpan>| {
-        let (line, column) = position(source, span.map_or(0, |s| s.start as usize));
-        Diagnostic {
-            filename: filename.to_owned(),
-            message,
-            span,
-            line,
-            column,
-        }
-    };
-    let region = tsrs_core::arena::Region::new(1 << 20);
-    let _scope = region.enter();
-    let options = CompilerOptions {
-        target: ScriptTarget::ES_NEXT,
-        module: ModuleKind::ES_NEXT,
-        jsx: JsxEmit::REACT,
-        jsx_factory: "h".into(),
-        jsx_fragment_factory: "Fragment".into(),
-        verbatim_module_syntax: Tristate::True,
-        remove_comments: Tristate::True,
-        allow_js: Tristate::True,
-        no_lib: Tristate::True,
-        no_resolve: Tristate::True,
-        no_check: Tristate::True,
-        suppress_output_path_check: Tristate::True,
-        ..Default::default()
-    };
-    if kind == SourceKind::TypeScript
-        && let Some(text) = erase_script(file, &options)
-    {
-        return Ok(text);
+    for &s in file.statements().nodes() {
+        edits.visit(s)
     }
-    let fs = Arc::new(tsrs_vfs::vfstest::from_map([(path, source)], true));
-    let host = tsrs_compiler::new_compiler_host("/", fs, "/", None, None, None);
-    let config = tsrs_tsoptions::new_parsed_command_line(
-        P::new(options),
-        vec![path.into()],
-        vec![],
-        tspath::ComparePathsOptions::default(),
-    );
-    let mut opts = ProgramOptions::new(P::new(config), host);
-    opts.skip_module_resolution = true;
-    opts.single_threaded = Tristate::True;
-    let ctx = Context::default();
-    let program = tsrs_compiler::new_program(&ctx, opts).map_err(|e| error(e.to_string(), None))?;
-    let result = (|| {
-        let diagnostics = program.get_syntactic_diagnostics(&ctx, program.get_source_file(path));
-        if let Some(d) = diagnostics.first() {
-            return Err(error(
-                d.localize(),
-                d.pos()
-                    .zip(d.end())
-                    .map(|(start, end)| SourceSpan { start, end }),
-            ));
+    Ok(edits.render(0, source.len()))
+}
+impl<'a> Edits<'a> {
+    fn start(&self, n: N) -> usize {
+        tsrs_scanner::skip_trivia(self.source, pos(n) as u32) as usize
+    }
+    fn text(&self, n: N) -> &'a str {
+        &self.source[self.start(n)..end(n)]
+    }
+    fn render(mut self, mut at: usize, stop: usize) -> String {
+        self.changes.sort_by_key(|e| (e.0, std::cmp::Reverse(e.1)));
+        let mut out = String::with_capacity(stop - at);
+        for (start, finish, replacement) in self.changes {
+            if start < at || finish > stop {
+                continue;
+            }
+            out.push_str(&self.source[at..start]);
+            out.push_str(&replacement);
+            at = finish;
         }
-        let output = Mutex::new(None);
-        let write = |_: &str, text: &str, _: &mut WriteFileData| {
-            *output.lock().unwrap() = Some(text.to_owned());
-            Ok(())
+        out.push_str(&self.source[at..stop]);
+        out
+    }
+    fn nested(&self, n: N) -> String {
+        let mut edits = Self {
+            source: self.source,
+            changes: vec![],
         };
-        let emitted = program
-            .emit(
-                &ctx,
-                &EmitOptions {
-                    target_source_files: None,
-                    emit_only: EmitOnly::EmitAll,
-                    force_emit: false,
-                    write_file: Some(&write),
-                },
-            )
-            .ok_or_else(|| error("tsrs emit cancelled".into(), None))?;
-        if let Some(d) = emitted.diagnostics.first() {
-            return Err(error(
-                d.localize(),
-                d.pos()
-                    .zip(d.end())
-                    .map(|(start, end)| SourceSpan { start, end }),
-            ));
+        edits.visit(n);
+        edits.render(self.start(n), end(n))
+    }
+    fn remove(&mut self, a: usize, b: usize) {
+        self.changes.push((a, b, String::new()));
+    }
+    fn replace(&mut self, n: N, text: String) {
+        self.changes.push((self.start(n), end(n), text));
+    }
+    fn angles(&mut self, nodes: &[N]) {
+        if let (Some(&first), Some(&last)) = (nodes.first(), nodes.last())
+            && let Some(a) = self.source[..pos(first)].rfind('<')
+            && let Some(b) = self.source[end(last)..].find('>')
+        {
+            self.remove(a, end(last) + b + 1);
         }
-        output
-            .into_inner()
-            .unwrap()
-            .ok_or_else(|| error("tsrs emitted no JavaScript".into(), None))
-    })();
-    // SAFETY: one fresh program, never updated or shared. Only owned strings and offsets escape.
-    unsafe { tsrs_compiler::free_unshared_program(program) };
-    result
+    }
+    fn visit(&mut self, n: N) {
+        let k = n.kind();
+        if matches!(
+            k,
+            K::InterfaceDeclaration
+                | K::TypeAliasDeclaration
+                | K::IndexSignature
+                | K::NotEmittedStatement
+        ) || n.modifier_flags().contains(M::Ambient)
+            || k == K::PropertyDeclaration && n.modifier_flags().contains(M::Abstract)
+            || matches!(
+                k,
+                K::FunctionDeclaration
+                    | K::MethodDeclaration
+                    | K::Constructor
+                    | K::GetAccessor
+                    | K::SetAccessor
+            ) && n.body().is_none()
+            || k == K::ImportDeclaration && n.import_clause().is_some_and(|c| c.is_type_only())
+            || k == K::ExportDeclaration && n.is_type_only()
+            || k == K::HeritageClause && n.as_heritage_clause().token == K::ImplementsKeyword
+        {
+            self.remove(self.start(n), end(n));
+            return;
+        }
+        match k {
+            K::JsxElement | K::JsxSelfClosingElement | K::JsxFragment => {
+                self.replace(n, self.jsx(n));
+                return;
+            }
+            K::ModuleDeclaration | K::EnumDeclaration => {
+                self.replace(n, self.namespace(n, false));
+                return;
+            }
+            K::NamedImports | K::NamedExports => {
+                let names = n
+                    .elements()
+                    .iter()
+                    .filter(|s| !s.is_type_only())
+                    .map(|&s| self.text(s))
+                    .collect::<Vec<_>>();
+                self.replace(n, format!("{{ {} }}", names.join(", ")));
+                return;
+            }
+            K::AsExpression
+            | K::SatisfiesExpression
+            | K::NonNullExpression
+            | K::TypeAssertionExpression => {
+                if let Some(e) = n.expression() {
+                    self.remove(self.start(n), self.start(e));
+                    self.remove(end(e), end(n));
+                    self.visit(e)
+                }
+                return;
+            }
+            K::ClassDeclaration
+            | K::ClassExpression
+            | K::FunctionDeclaration
+            | K::FunctionExpression
+            | K::ArrowFunction
+            | K::MethodDeclaration => self.angles(n.type_parameters()),
+            K::NewExpression
+            | K::CallExpression
+            | K::TaggedTemplateExpression
+            | K::ExpressionWithTypeArguments => self.angles(n.type_arguments()),
+            K::Parameter if n.name().is_some_and(|s| self.text(s) == "this") => {
+                let after = tsrs_scanner::skip_trivia(self.source, end(n) as u32) as usize;
+                self.remove(
+                    self.start(n),
+                    if self.source[after..].starts_with(',') {
+                        after + 1
+                    } else {
+                        end(n)
+                    },
+                );
+                return;
+            }
+            K::Constructor => {
+                let mut props = String::new();
+                for &p in n.parameters() {
+                    if p.modifier_flags().intersects(M::ParameterPropertyModifier)
+                        && let Some(id) = p.name()
+                    {
+                        let name = self.text(id);
+                        props.push_str(&format!("this.{name}={name};"));
+                    }
+                }
+                if !props.is_empty()
+                    && let Some(body) = n.body()
+                {
+                    let mut at = self.start(body) + 1;
+                    for &s in body.statements() {
+                        if s.kind() == K::ExpressionStatement
+                            && let Some(e) = s.expression()
+                            && e.kind() == K::CallExpression
+                            && e.expression().is_some_and(|c| c.kind() == K::SuperKeyword)
+                        {
+                            at = end(s);
+                            props.insert(0, ';');
+                            break;
+                        }
+                    }
+                    self.changes.push((at, at, props));
+                }
+            }
+            _ => {}
+        }
+        let annotation = if matches!(
+            k,
+            K::Parameter
+                | K::PropertyDeclaration
+                | K::VariableDeclaration
+                | K::FunctionDeclaration
+                | K::FunctionExpression
+                | K::MethodDeclaration
+                | K::GetAccessor
+                | K::SetAccessor
+                | K::ArrowFunction
+        ) {
+            n.type_node()
+        } else {
+            None
+        };
+        if let Some(t) = annotation
+            && let Some(colon) = self.source[..pos(t)].rfind(':')
+        {
+            self.remove(colon, end(t));
+        }
+        n.for_each_child(&mut |child| {
+            if annotation == Some(child) || child.kind() == K::TypeParameter {
+                return false;
+            }
+            if matches!(
+                child.kind(),
+                K::PrivateKeyword
+                    | K::ProtectedKeyword
+                    | K::ReadonlyKeyword
+                    | K::PublicKeyword
+                    | K::OverrideKeyword
+                    | K::AbstractKeyword
+            ) || matches!(
+                k,
+                K::Parameter
+                    | K::MethodDeclaration
+                    | K::PropertyDeclaration
+                    | K::VariableDeclaration
+            ) && matches!(child.kind(), K::QuestionToken | K::ExclamationToken)
+            {
+                self.remove(self.start(child), end(child));
+            } else {
+                self.visit(child)
+            }
+            false
+        });
+    }
+    fn namespace(&self, n: N, inner: bool) -> String {
+        let Some(id) = n.name() else {
+            return String::new();
+        };
+        let name = self.text(id);
+        let export = if !inner && n.modifier_flags().contains(M::Export) {
+            "export "
+        } else {
+            ""
+        };
+        let mut out = format!("{export}var {name}; (function({name}){{");
+        if n.kind() == K::EnumDeclaration {
+            let mut prev = None;
+            let mut members = std::collections::HashSet::new();
+            for &m in n.members() {
+                let Some(key) = m.name() else { continue };
+                let value = key.text();
+                let mut string = false;
+                let init = if let Some(e) = m.initializer() {
+                    string = e.kind() == K::StringLiteral;
+                    let mut sub = Self {
+                        source: self.source,
+                        changes: vec![],
+                    };
+                    sub.visit(e);
+                    fn qualify(
+                        node: N,
+                        known: &std::collections::HashSet<String>,
+                        name: &str,
+                        sub: &mut Edits<'_>,
+                    ) {
+                        if node.kind() == K::Identifier && known.contains(node.text()) {
+                            sub.replace(node, format!("{name}.{}", node.text()));
+                            return;
+                        }
+                        if node.kind() == K::PropertyAccessExpression {
+                            if let Some(e) = node.expression() {
+                                qualify(e, known, name, sub)
+                            }
+                            return;
+                        }
+                        node.for_each_child(&mut |c| {
+                            qualify(c, known, name, sub);
+                            false
+                        });
+                    }
+                    qualify(e, &members, name, &mut sub);
+                    sub.render(self.start(e), end(e))
+                } else {
+                    prev.map_or_else(|| "0".into(), |p: String| format!("{name}[{p:?}]+1"))
+                };
+                let assignment = format!("{name}[{value:?}]={init}");
+                if string {
+                    out.push_str(&format!("{assignment};"))
+                } else {
+                    out.push_str(&format!("{name}[{assignment}]={value:?};"))
+                }
+                prev = Some(value.to_string());
+                members.insert(value.to_string());
+            }
+        } else if let Some(body) = n.body() {
+            let list = if body.kind() == K::ModuleBlock {
+                body.statements()
+            } else {
+                std::slice::from_ref(&body)
+            };
+            for &s in list {
+                let exported =
+                    s.modifier_flags().contains(M::Export) || body.kind() != K::ModuleBlock;
+                let js = if matches!(s.kind(), K::EnumDeclaration | K::ModuleDeclaration) {
+                    self.namespace(s, true)
+                } else {
+                    self.nested(s)
+                };
+                if js.is_empty() {
+                    continue;
+                }
+                out.push_str(js.strip_prefix("export").unwrap_or(&js));
+                out.push_str(";\n");
+                if exported {
+                    let mut publish = |id: N| {
+                        let key = self.text(id);
+                        out.push_str(&format!("{name}.{key}={key};"));
+                    };
+                    if s.kind() == K::VariableStatement {
+                        for &d in s
+                            .as_variable_statement()
+                            .declaration_list
+                            .as_variable_declaration_list()
+                            .declarations
+                            .nodes()
+                        {
+                            if let Some(id) = d.name() {
+                                publish(id)
+                            }
+                        }
+                    } else if let Some(id) = s.name() {
+                        publish(id)
+                    }
+                }
+            }
+        }
+        out.push_str(&format!("}})({name}||({name}={{}}));"));
+        out
+    }
+    fn jsx(&self, n: N) -> String {
+        let (tag, attributes, children) = match n.kind() {
+            K::JsxElement => {
+                let e = n.as_jsx_element();
+                let open = e.opening_element.as_jsx_opening_element();
+                (
+                    Some(open.tag_name),
+                    Some(open.attributes),
+                    e.children.nodes(),
+                )
+            }
+            K::JsxSelfClosingElement => {
+                let open = n.as_jsx_self_closing_element();
+                (Some(open.tag_name), Some(open.attributes), &[][..])
+            }
+            _ => (None, None, n.as_jsx_fragment().children.nodes()),
+        };
+        let tag = tag.map_or_else(
+            || "Fragment".to_owned(),
+            |id| {
+                let key = self.text(id);
+                if !key.contains('.')
+                    && (key.starts_with(|c: char| c.is_ascii_lowercase())
+                        || key.contains(['-', ':']))
+                {
+                    format!("{key:?}")
+                } else {
+                    key.to_owned()
+                }
+            },
+        );
+        let mut props = Vec::new();
+        if let Some(attrs) = attributes {
+            attrs.for_each_child(&mut |a| {
+                if a.kind() == K::JsxSpreadAttribute {
+                    props.push(format!(
+                        "...({})",
+                        self.nested(a.as_jsx_spread_attribute().expression)
+                    ))
+                } else {
+                    let attr = a.as_jsx_attribute();
+                    let key = self.text(attr.name);
+                    let value = attr.initializer.map_or_else(
+                        || "true".into(),
+                        |v| match v.kind() {
+                            K::JsxExpression => v.as_jsx_expression().expression.map_or_else(
+                                || "undefined".into(),
+                                |e| format!("({})", self.nested(e)),
+                            ),
+                            K::StringLiteral => quote(v.text()),
+                            _ => self.nested(v),
+                        },
+                    );
+                    props.push(format!("{key:?}:{value}"))
+                }
+                false
+            });
+        }
+        let props = if props.is_empty() {
+            "null".to_owned()
+        } else {
+            format!("{{{}}}", props.join(","))
+        };
+        let mut out = format!("h({tag}, {props}");
+        for &c in children {
+            let child = match c.kind() {
+                K::JsxText => {
+                    let text = &self.source[pos(c)..end(c)];
+                    let mut lines = text.lines().enumerate().peekable();
+                    let mut parts = vec![];
+                    while let Some((i, line)) = lines.next() {
+                        let line = if i > 0 { line.trim_start() } else { line };
+                        let line = if lines.peek().is_some() || text.ends_with('\n') {
+                            line.trim_end()
+                        } else {
+                            line
+                        };
+                        if !line.is_empty() {
+                            parts.push(line)
+                        }
+                    }
+                    if parts.is_empty() {
+                        continue;
+                    }
+                    quote(&parts.join(" "))
+                }
+                K::JsxExpression => {
+                    let Some(e) = c.as_jsx_expression().expression else {
+                        continue;
+                    };
+                    format!("({})", self.nested(e))
+                }
+                _ => self.jsx(c),
+            };
+            out.push_str(", ");
+            out.push_str(&child)
+        }
+        out.push(')');
+        out
+    }
+}
+fn quote(text: &str) -> String {
+    let mut decoded = String::with_capacity(text.len());
+    for (i, part) in text.split('&').enumerate() {
+        if i == 0 {
+            decoded.push_str(part);
+            continue;
+        }
+        if let Some((entity, rest)) = part.split_once(';') {
+            let symbol = match entity {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                "nbsp" => Some('\u{a0}'),
+                "copy" => Some('©'),
+                "reg" => Some('®'),
+                _ => entity
+                    .strip_prefix('#')
+                    .and_then(|num| {
+                        if let Some(hex) = num.strip_prefix(['x', 'X']) {
+                            u32::from_str_radix(hex, 16).ok()
+                        } else {
+                            num.parse().ok()
+                        }
+                    })
+                    .and_then(char::from_u32),
+            };
+            if let Some(c) = symbol {
+                decoded.push(c);
+                decoded.push_str(rest);
+                continue;
+            }
+        }
+        decoded.push('&');
+        decoded.push_str(part);
+    }
+    format!("{decoded:?}")
 }

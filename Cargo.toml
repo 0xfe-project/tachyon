@@ -121,6 +121,19 @@ opt-level = 3
 [profile.release.package.tachyon]
 opt-level = 3
 
+# Keep parsing and binding hot even with size-optimized transitive crates.
+[profile.release.package.tsrs_parser]
+opt-level = 3
+
+[profile.release.package.tsrs_scanner]
+opt-level = 3
+
+[profile.release.package.tsrs_binder]
+opt-level = 3
+
+[profile.release.package.tsrs_ast]
+opt-level = 3
+
 [profile.release.package.tachyon-frontend]
 opt-level = 3
 

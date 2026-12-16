@@ -18,10 +18,5 @@ crate-type = ["rlib", "cdylib"]
 tsrs_scanner = { git = "https://github.com/oxc-project/tsrs", rev = "d21941b72c79618cb334bf415e1ea96dcbde72e4" }
 tsrs_ast = { git = "https://github.com/oxc-project/tsrs", rev = "d21941b72c79618cb334bf415e1ea96dcbde72e4" }
 tsrs_parser = { git = "https://github.com/oxc-project/tsrs", rev = "d21941b72c79618cb334bf415e1ea96dcbde72e4" }
-tsrs_transformers = { git = "https://github.com/oxc-project/tsrs", rev = "d21941b72c79618cb334bf415e1ea96dcbde72e4" }
-tsrs_printer = { git = "https://github.com/oxc-project/tsrs", rev = "d21941b72c79618cb334bf415e1ea96dcbde72e4" }
 tsrs_binder = { git = "https://github.com/oxc-project/tsrs", rev = "d21941b72c79618cb334bf415e1ea96dcbde72e4" }
-tsrs_compiler = { git = "https://github.com/oxc-project/tsrs", rev = "d21941b72c79618cb334bf415e1ea96dcbde72e4" }
 tsrs_core = { git = "https://github.com/oxc-project/tsrs", rev = "d21941b72c79618cb334bf415e1ea96dcbde72e4" }
-tsrs_tsoptions = { git = "https://github.com/oxc-project/tsrs", rev = "d21941b72c79618cb334bf415e1ea96dcbde72e4" }
-tsrs_vfs = { git = "https://github.com/oxc-project/tsrs", rev = "d21941b72c79618cb334bf415e1ea96dcbde72e4" }
