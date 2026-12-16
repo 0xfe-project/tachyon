@@ -3108,12 +3108,14 @@ impl<'source> Parser<'source> {
                 Ok(())
             }
             Expression::ConditionalExpression(expression) => {
+                let entry_depth = self.current_ir().context.stack_depth;
                 self.lower_oxc_expression(&expression.test)?;
                 let otherwise = self.emit_instruction(Instruction::IfFalse(u32::MAX))?;
                 self.lower_oxc_expression(&expression.consequent)?;
                 let end = self.emit_instruction(Instruction::Goto(u32::MAX))?;
                 let alternate = self.current_ir().ops.len();
                 self.patch_jump(otherwise, alternate)?;
+                self.current_ir_mut().context.stack_depth = entry_depth;
                 self.lower_oxc_expression(&expression.alternate)?;
                 let target = self.current_ir().ops.len();
                 self.patch_jump(end, target)
