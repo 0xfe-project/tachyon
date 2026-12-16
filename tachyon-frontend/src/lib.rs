@@ -1,3 +1,4 @@
+//! Parse, check and bind tsrs syntax while the per-request arena is alive.
 // Exclusive totals in ns: parser, binder, checks, metadata, projection, emit, shared preorder.
 #[cfg(feature = "phase-timing")]
 thread_local! { static TIMES: std::cell::Cell<[u128;7]> = const {std::cell::Cell::new([0;7])}; }
@@ -19,7 +20,6 @@ macro_rules! phase {
         result
     }};
 }
-// Parse and bind source with tsrs. Only owned syntax and metadata cross the arena boundary.
 mod analysis;
 mod checks;
 mod emit;
@@ -198,6 +198,22 @@ fn position(source: &str, offset: usize) -> (usize, usize) {
     (line, column)
 }
 
+// Avoid decoding a rune at every node when already on an ASCII token.
+// Comments, conflict markers, hashbangs and Unicode use the scanner.
+#[inline]
+fn token_start(source: &str, mut pos: u32) -> u32 {
+    let bytes = source.as_bytes();
+    while let Some(&b) = bytes.get(pos as usize) {
+        match b {
+            b' ' | 9..=13 => pos += 1,
+            b'/' | b'<' | b'|' | b'=' | b'>' | b'#' | 128..=255 => {
+                return tsrs_scanner::skip_trivia(source, pos);
+            }
+            _ => break,
+        }
+    }
+    pos
+}
 fn parse(source: &str, kind: SourceKind) -> P<SourceFile> {
     let (name, script_kind) = match kind {
         SourceKind::JavaScript => ("/input.js", ScriptKind::JS),
@@ -220,9 +236,11 @@ fn prepare<'a, T>(
     source: &'a str,
     kind: SourceKind,
     goal: ParseGoal,
+    stack: bool,
     visitor: Option<impl FnOnce(ProgramView<'_>, &TachyonMetadata) -> T>,
 ) -> Result<(Cow<'a, str>, TachyonMetadata, Option<T>), Diagnostic> {
-    let region = tsrs_core::arena::Region::new(65536);
+    // This request owns every tsrs object. No cross-region lookups are needed.
+    let region = tsrs_core::arena::Region::new_scratch(65536);
     let _scope = region.enter();
     let sanitized = sanitize_comments(
         source,
@@ -265,9 +283,19 @@ fn prepare<'a, T>(
         return Ok((code, metadata, None));
     };
     let result = if !transformed {
-        visitor(ProgramView::new(file, source, &symbols), &metadata)
+        let view = ProgramView::new(file, source, &symbols);
+        drop(_scope);
+        visitor(view, &metadata)
     } else {
         let js = phase!(0, parse(&code, SourceKind::JavaScript));
+        if stack {
+            phase!(2, checks::emitted(js, filename, &code, goal))?;
+            let empty = rustc_hash::FxHashMap::default();
+            let view = ProgramView::new(js, &code, &empty);
+            drop(_scope);
+            let result = visitor(view, &metadata);
+            return Ok((code, metadata, Some(result)));
+        }
         let (output, mut mapping) = analysis::run(js, &code, filename, goal, true, true, true)?;
         // Generated helpers have no source binding. Match repeated declarations in lexical order.
         if metadata
@@ -294,7 +322,9 @@ fn prepare<'a, T>(
                 }
             });
         }
-        visitor(ProgramView::new(js, &code, &mapping), &metadata)
+        let view = ProgramView::new(js, &code, &mapping);
+        drop(_scope);
+        visitor(view, &metadata)
     };
     Ok((code, metadata, Some(result)))
 }
@@ -306,8 +336,20 @@ pub fn with_program<'a, T>(
     goal: ParseGoal,
     visitor: impl FnOnce(ProgramView<'_>, &TachyonMetadata) -> T,
 ) -> Result<(Cow<'a, str>, TachyonMetadata, T), Diagnostic> {
-    let (code, metadata, result) = prepare(filename, source, kind, goal, Some(visitor))?;
+    let (code, metadata, result) = prepare(filename, source, kind, goal, false, Some(visitor))?;
     Ok((code, metadata, result.unwrap()))
+}
+/// Stack IR resolves names independently. Emitted JS has no projected IDs;
+/// the source metadata still includes all symbols and type information.
+pub fn with_stack_program<T>(
+    filename: &str,
+    source: &str,
+    kind: SourceKind,
+    goal: ParseGoal,
+    visitor: impl FnOnce(ProgramView<'_>, &TachyonMetadata) -> T,
+) -> Result<(TachyonMetadata, T), Diagnostic> {
+    let (_, metadata, result) = prepare(filename, source, kind, goal, true, Some(visitor))?;
+    Ok((metadata, result.unwrap()))
 }
 /// Return execution syntax and its exact backing text for source-sensitive lowering.
 pub fn execution_source(
@@ -348,6 +390,7 @@ pub fn lower(
         source,
         kind,
         goal,
+        false,
         None::<fn(ProgramView, &TachyonMetadata)>,
     )?;
     Ok(LoweredSource {
@@ -823,5 +866,43 @@ mod tests {
         )
         .unwrap();
         assert!(verified);
+    }
+}
+
+#[test]
+fn stack_and_owned_execution_agree_on_emitted_errors() {
+    for source in [
+        "const x:number=1;\n++(1);",
+        "function f(a:number){return 1;}\nimport.meta = 0;",
+        "const x:number=1;\nasync function g(a=await 1){}",
+    ] {
+        let kind = SourceKind::TypeScript;
+        let goal = ParseGoal::Script;
+        let owned = execution_source("case.ts", source, kind, goal)
+            .err()
+            .unwrap();
+        let stack = with_stack_program("case.ts", source, kind, goal, |_, _| ()).unwrap_err();
+        assert_eq!(owned, stack);
+    }
+}
+#[test]
+fn ascii_trivia_matches_scanner() {
+    for suffix in [
+        "x",
+        "\u{a0}a",
+        "\u{2028}x",
+        "/* a */ x",
+        "// x\ny",
+        "#!x",
+        "<<<<<<< a",
+        "=",
+        "*",
+        "#",
+        "",
+    ] {
+        for prefix in ["", "  ", "\r\n\t"] {
+            let text = format!("{prefix}{suffix}");
+            assert_eq!(token_start(&text, 0), tsrs_scanner::skip_trivia(&text, 0));
+        }
     }
 }

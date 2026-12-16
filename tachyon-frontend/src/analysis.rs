@@ -12,7 +12,7 @@ fn span(source: &str, n: N) -> SourceSpan {
         .source_offset()
         .unwrap_or(0)
         .min(source.len() as u32);
-    let start = tsrs_scanner::skip_trivia(source, n.pos().source_offset().unwrap_or(end)).min(end);
+    let start = crate::token_start(source, n.pos().source_offset().unwrap_or(end)).min(end);
     SourceSpan { start, end }
 }
 fn kind(n: N) -> &'static str {
@@ -446,7 +446,7 @@ pub(crate) fn run(
     if check {
         phase!(
             2,
-            crate::checks::check(file, filename, source, goal, a.issue.take())
+            crate::checks::check(file, filename, source, goal, a.issue.take(), &a.nodes)
         )?;
     }
     Ok(phase!(3, finish(a, mapping_only, source)))

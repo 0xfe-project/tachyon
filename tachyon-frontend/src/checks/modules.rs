@@ -4,7 +4,12 @@ use tsrs_ast::{Kind as K, Node};
 
 type Issue = (u32, u32, String);
 
-pub(super) fn validate(file: P<SourceFile>, source: &str, goal: ParseGoal) -> Option<Issue> {
+pub(super) fn validate(
+    file: P<SourceFile>,
+    source: &str,
+    goal: ParseGoal,
+    preorder: &[P<Node>],
+) -> Option<Issue> {
     let module = goal == ParseGoal::Module;
     let start =
         |n: P<Node>| tsrs_scanner::skip_trivia(source, n.pos().source_offset().unwrap_or(0));
@@ -95,15 +100,10 @@ pub(super) fn validate(file: P<SourceFile>, source: &str, goal: ParseGoal) -> Op
             }
             _ => {}
         }
-        let mut issue = None;
-        n.for_each_child(&mut |child| {
-            issue = visit(child, source, module);
-            issue.is_some()
-        });
-        issue
+        None
     }
     if !module && !source.contains("import") && !source.contains("\\u") {
         return None;
     }
-    visit(file.as_node(), source, module)
+    preorder.iter().find_map(|&n| visit(n, source, module))
 }

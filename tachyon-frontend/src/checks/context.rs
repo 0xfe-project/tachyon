@@ -27,7 +27,12 @@ fn strict(list: &[N]) -> bool {
         })
         .any(|n| n.expression().unwrap().text() == "use strict")
 }
-pub(super) fn validate(file: P<SourceFile>, source: &str, goal: ParseGoal) -> Failure {
+pub(super) fn validate(
+    file: P<SourceFile>,
+    source: &str,
+    goal: ParseGoal,
+    preorder: &[N],
+) -> Failure {
     if !source.contains("await")
         && !source.contains("async")
         && !source.contains("yield")
@@ -66,6 +71,22 @@ pub(super) fn validate(file: P<SourceFile>, source: &str, goal: ParseGoal) -> Fa
                 "missing formal parameter".into(),
             ));
         }
+    }
+    // Escapes may occur only in strings. Rule out every node kind that can
+    // raise a context error before building the nested async/generator state.
+    if !preorder.iter().any(|n| match n.kind() {
+        K::ForOfStatement
+        | K::ForInStatement
+        | K::MethodDeclaration
+        | K::Constructor
+        | K::GetAccessor
+        | K::SetAccessor
+        | K::AwaitExpression
+        | K::YieldExpression => true,
+        K::Identifier => matches!(n.text(), "yield" | "await"),
+        _ => false,
+    }) {
+        return None;
     }
     let module = goal == ParseGoal::Module;
     let root = Context {

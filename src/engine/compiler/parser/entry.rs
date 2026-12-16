@@ -284,8 +284,8 @@ impl<'source> Parser<'source> {
         };
         let name = filename.to_utf8_lossy();
         let kind = tachyon_frontend::SourceKind::from_filename(&name);
-        let (_, metadata, result) =
-            tachyon_frontend::with_program(&name, source, kind, goal, |program, _| {
+        let (metadata, result) =
+            tachyon_frontend::with_stack_program(&name, source, kind, goal, |program, _| {
                 let tree = Parser::parse_root_with(
                     program.source(),
                     None,

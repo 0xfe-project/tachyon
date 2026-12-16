@@ -11,6 +11,7 @@ pub(crate) fn check(
     source: &str,
     goal: ParseGoal,
     issue: Option<(u32, u32, String)>,
+    preorder: &[P<tsrs_ast::Node>],
 ) -> Result<(), Diagnostic> {
     let error = |start: u32, end: u32, message: String| {
         let (line, column) = position(source, start as usize);
@@ -22,10 +23,11 @@ pub(crate) fn check(
             message,
         }
     };
-    for validate in [context::validate, modules::validate, expr::validate] {
-        if let Some((s, e, msg)) = validate(file, source, goal) {
-            return Err(error(s, e, msg));
-        }
+    if let Some((s, e, msg)) = context::validate(file, source, goal, preorder)
+        .or_else(|| modules::validate(file, source, goal, preorder))
+        .or_else(|| expr::validate(file, source, goal))
+    {
+        return Err(error(s, e, msg));
     }
     if let Some((s, e, msg)) = issue.or_else(|| stmt::validate(file, source, goal)) {
         return Err(error(s, e, msg));
@@ -228,4 +230,30 @@ pub(super) fn recover(file: P<SourceFile>, text: &str) -> Option<String> {
         visit(file.as_node(), text, &mut out);
     }
     out
+}
+
+// The Stack IR resolver binds emitted JS itself. Keep exactly the same preorder
+// and diagnostic precedence without constructing a second metadata graph.
+pub(super) fn emitted(
+    file: P<SourceFile>,
+    filename: &str,
+    source: &str,
+    goal: ParseGoal,
+) -> Result<(), Diagnostic> {
+    let mut todo = vec![file.as_node()];
+    let mut issue = None;
+    let mut nodes = Vec::with_capacity(file.node_count.get());
+    while let Some(n) = todo.pop() {
+        nodes.push(n);
+        if issue.is_none() {
+            issue = expression_error(n, source);
+        }
+        let base = todo.len();
+        n.for_each_child(&mut |child| {
+            todo.push(child);
+            false
+        });
+        todo[base..].reverse();
+    }
+    check(file, filename, source, goal, issue, &nodes)
 }

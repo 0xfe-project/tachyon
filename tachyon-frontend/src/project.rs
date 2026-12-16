@@ -15,7 +15,7 @@ impl Project<'_> {
     fn span(&self, n: N) -> Span {
         let end = n.end().source_offset().unwrap_or_default();
         let start =
-            tsrs_scanner::skip_trivia(self.source, n.pos().source_offset().unwrap_or(end)).min(end);
+            crate::token_start(self.source, n.pos().source_offset().unwrap_or(end)).min(end);
         Span { start, end }
     }
     fn raw(&self, n: N) -> &str {
