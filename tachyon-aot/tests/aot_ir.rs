@@ -358,8 +358,11 @@ fn aot_backend_trait_end_to_end_and_validation() {
     assert!(dump.contains("FALLBACK: async function falls back to interpreter"));
 
     let stats = compile_with_backend(&module, &MockCountBackend).expect("mock backend failed");
-    assert_eq!(stats.compiled_fns, 2);
-    assert_eq!(stats.fallback_fns, 1);
+    // The entry binds the hoisted function declarations; `later` is async and
+    // falls back to the interpreter, so the entry (which closes over it) is
+    // demoted to a fallback as well.
+    assert_eq!(stats.compiled_fns, 1);
+    assert_eq!(stats.fallback_fns, 2);
     assert_eq!(stats.shapes, 2);
     assert_eq!(stats.total_safepoints, 2);
 

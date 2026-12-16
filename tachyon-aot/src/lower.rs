@@ -19,7 +19,8 @@ use tachyon_frontend::{
 };
 
 use crate::ir::{
-    BinOp, ConvertOp, Expr, FuncId, LabelId, LocalId, PropKey, Stmt, SwitchCase, UnOp, ValType,
+    BinOp, ConvertOp, Expr, ExprKind, FuncId, LabelId, LocalId, PropKey, Stmt, StmtKind, SwitchCase,
+    UnOp, ValType,
 };
 use crate::module::{
     AotFunction, AotModule, FallbackReason, FunctionLowering, LocalDecl, UpvalueDecl,
@@ -44,8 +45,175 @@ pub fn lower_program(program: &Program<'_>, metadata: &TachyonMetadata) -> AotMo
     let mut lowerer = ModuleLowerer::new(metadata);
     let entry_id = lowerer.lower_top_level(program);
     lowerer.module.entry_function = Some(entry_id);
+    propagate_fallback_closure_targets(&mut lowerer.module);
     rooting::analyze_module(&mut lowerer.module);
     lowerer.module
+}
+
+/// A compiled function may only build closures over functions that have a C
+/// entry point. When it closes over a fallback function, demote it to
+/// `Fallback` so the interpreter runs it (the hybrid path re-enters compiled
+/// named functions through the AOT bindings). Repeat to a fixpoint since a
+/// demoted function can demote its own callers.
+fn propagate_fallback_closure_targets(module: &mut AotModule) {
+    loop {
+        let mut demote = Vec::new();
+        for func in &module.functions {
+            let FunctionLowering::Compiled { body, .. } = &func.lowering else {
+                continue;
+            };
+            let mut targets = Vec::new();
+            collect_closure_targets_stmts(body, &mut targets);
+            for target in targets {
+                let is_compiled = module
+                    .functions
+                    .get(target.0 as usize)
+                    .is_some_and(AotFunction::is_compiled);
+                if !is_compiled {
+                    demote.push(func.id);
+                    break;
+                }
+            }
+        }
+        if demote.is_empty() {
+            return;
+        }
+        for id in demote {
+            let func = &mut module.functions[id.0 as usize];
+            func.lowering = FunctionLowering::Fallback {
+                reason: FallbackReason::ClosureOverFallback,
+            };
+        }
+    }
+}
+
+fn collect_closure_targets_stmts(stmts: &[Stmt], out: &mut Vec<FuncId>) {
+    for stmt in stmts {
+        collect_closure_targets_stmt(stmt, out);
+    }
+}
+
+fn collect_closure_targets_stmt(stmt: &Stmt, out: &mut Vec<FuncId>) {
+    match &stmt.kind {
+        StmtKind::Expr(expr)
+        | StmtKind::AssignLocal { value: expr, .. }
+        | StmtKind::AssignGlobal { value: expr, .. }
+        | StmtKind::AssignUpvalue { value: expr, .. }
+        | StmtKind::Return { value: Some(expr) }
+        | StmtKind::Throw { value: expr, .. } => collect_closure_targets_expr(expr, out),
+        StmtKind::PropSet { object, key, value, .. } => {
+            collect_closure_targets_expr(object, out);
+            if let PropKey::Computed(k) = key {
+                collect_closure_targets_expr(k, out);
+            }
+            collect_closure_targets_expr(value, out);
+        }
+        StmtKind::ElemSet { container, index, value, .. } => {
+            collect_closure_targets_expr(container, out);
+            collect_closure_targets_expr(index, out);
+            collect_closure_targets_expr(value, out);
+        }
+        StmtKind::Block { body, .. } => collect_closure_targets_stmts(body, out),
+        StmtKind::If { cond, then_body, else_body } => {
+            collect_closure_targets_expr(cond, out);
+            collect_closure_targets_stmts(then_body, out);
+            if let Some(else_body) = else_body {
+                collect_closure_targets_stmts(else_body, out);
+            }
+        }
+        StmtKind::Loop { cond, update, body, .. } => {
+            if let Some(cond) = cond {
+                collect_closure_targets_expr(cond, out);
+            }
+            if let Some(update) = update {
+                collect_closure_targets_stmts(update, out);
+            }
+            collect_closure_targets_stmts(body, out);
+        }
+        StmtKind::Switch { subject, cases, default_body, .. } => {
+            collect_closure_targets_expr(subject, out);
+            for case in cases {
+                collect_closure_targets_expr(&case.test, out);
+                collect_closure_targets_stmts(&case.body, out);
+            }
+            if let Some(default_body) = default_body {
+                collect_closure_targets_stmts(default_body, out);
+            }
+        }
+        StmtKind::Try { try_body, catch_body, finally_body, .. } => {
+            collect_closure_targets_stmts(try_body, out);
+            if let Some(catch_body) = catch_body {
+                collect_closure_targets_stmts(catch_body, out);
+            }
+            if let Some(finally_body) = finally_body {
+                collect_closure_targets_stmts(finally_body, out);
+            }
+        }
+        StmtKind::Break { .. } | StmtKind::Continue { .. } | StmtKind::Return { value: None } => {}
+    }
+}
+
+fn collect_closure_targets_expr(expr: &Expr, out: &mut Vec<FuncId>) {
+    match &expr.kind {
+        ExprKind::Const(_)
+        | ExprKind::Local(_)
+        | ExprKind::GlobalGet { .. }
+        | ExprKind::UpvalueGet { .. }
+        | ExprKind::This => {}
+        ExprKind::Binary { lhs, rhs, .. } => {
+            collect_closure_targets_expr(lhs, out);
+            collect_closure_targets_expr(rhs, out);
+        }
+        ExprKind::Unary { arg, .. }
+        | ExprKind::Convert { arg, .. }
+        | ExprKind::NewTypedArray { arg, .. }
+        | ExprKind::LenGet { container: arg } => collect_closure_targets_expr(arg, out),
+        ExprKind::Select { cond, then_expr, else_expr } => {
+            collect_closure_targets_expr(cond, out);
+            collect_closure_targets_expr(then_expr, out);
+            collect_closure_targets_expr(else_expr, out);
+        }
+        ExprKind::NewObj { values, .. } => {
+            for v in values {
+                collect_closure_targets_expr(v, out);
+            }
+        }
+        ExprKind::NewArray { elements, .. } => {
+            for e in elements {
+                collect_closure_targets_expr(e, out);
+            }
+        }
+        ExprKind::PropGet { object, key, .. } => {
+            collect_closure_targets_expr(object, out);
+            if let PropKey::Computed(k) = key {
+                collect_closure_targets_expr(k, out);
+            }
+        }
+        ExprKind::ElemGet { container, index, .. } => {
+            collect_closure_targets_expr(container, out);
+            collect_closure_targets_expr(index, out);
+        }
+        ExprKind::CallDirect { args, .. } | ExprKind::CallAbi { args, .. } => {
+            for a in args {
+                collect_closure_targets_expr(a, out);
+            }
+        }
+        ExprKind::CallDynamic { callee, this_arg, args, .. } => {
+            collect_closure_targets_expr(callee, out);
+            if let Some(t) = this_arg {
+                collect_closure_targets_expr(t, out);
+            }
+            for a in args {
+                collect_closure_targets_expr(a, out);
+            }
+        }
+        ExprKind::MakeClosure { func, captures, .. } => {
+            out.push(*func);
+            for c in captures {
+                collect_closure_targets_expr(c, out);
+            }
+        }
+    }
 }
 
 struct BindingIndex<'a> {
@@ -133,12 +301,14 @@ impl<'a> ModuleLowerer<'a> {
     fn lower_top_level(&mut self, program: &Program<'_>) -> FuncId {
         let entry_id = self.alloc_func_slot(Some("<entry>".to_owned()), ValType::JsVal);
         let mut hoisted: Vec<(FuncId, &Function<'_>)> = Vec::new();
+        let mut hoisted_names: Vec<(String, FuncId)> = Vec::new();
         for stmt in &program.body {
             if let Statement::FunctionDeclaration(func) = stmt
                 && let Some(id_ident) = &func.id {
                     let ret_ty = self.infer_func_return_type(func.span);
                     let fid = self.alloc_func_slot(Some(id_ident.name.to_string()), ret_ty);
                     self.named_funcs.insert(id_ident.name.to_string(), (fid, ret_ty));
+                    hoisted_names.push((id_ident.name.to_string(), fid));
                     hoisted.push((fid, func));
                 }
         }
@@ -158,6 +328,18 @@ impl<'a> ModuleLowerer<'a> {
         fn_ctx.shared_globals = shared_globals;
         let mut body = Vec::new();
         let mut fallback: Option<FallbackReason> = None;
+
+        // A top-level function declaration is a property of the global object
+        // in a script, and the lowered function bodies read it through
+        // `GlobalGet`. Assign the closure to the global so `add.bind(..)` or
+        // passing `add` as a value sees the function.
+        for (name, fid) in &hoisted_names {
+            let sid = self.module.intern_string(name.as_str());
+            body.push(Stmt::assign_global(
+                sid,
+                Expr::make_closure(*fid, Vec::new()),
+            ));
+        }
 
         for stmt in &program.body {
             if matches!(stmt, Statement::FunctionDeclaration(_)) {
@@ -205,7 +387,7 @@ impl<'a> ModuleLowerer<'a> {
         func_id: FuncId,
         func: &Function<'_>,
         outer_scopes: &[OuterScope],
-    ) -> Vec<(LocalId, ValType)> {
+    ) -> Vec<(String, ValType)> {
         if func.r#async {
             self.module.functions[func_id.0 as usize].lowering = FunctionLowering::Fallback {
                 reason: FallbackReason::AsyncFunction,
@@ -254,7 +436,7 @@ impl<'a> ModuleLowerer<'a> {
             }
         }
 
-        let captures = fn_ctx.captured_outer_locals;
+        let captures = fn_ctx.captured_outer_names;
         let slot = &mut self.module.functions[func_id.0 as usize];
         slot.params = fn_ctx.params;
         slot.locals = fn_ctx.locals;
@@ -274,7 +456,7 @@ impl<'a> ModuleLowerer<'a> {
         func_id: FuncId,
         arrow: &oxc::ast::ast::ArrowFunctionExpression<'_>,
         outer_scopes: &[OuterScope],
-    ) -> Vec<(LocalId, ValType)> {
+    ) -> Vec<(String, ValType)> {
         if arrow.r#async {
             self.module.functions[func_id.0 as usize].lowering = FunctionLowering::Fallback {
                 reason: FallbackReason::AsyncFunction,
@@ -321,7 +503,7 @@ impl<'a> ModuleLowerer<'a> {
             }
         }
 
-        let captures = fn_ctx.captured_outer_locals;
+        let captures = fn_ctx.captured_outer_names;
         let slot = &mut self.module.functions[func_id.0 as usize];
         slot.params = fn_ctx.params;
         slot.locals = fn_ctx.locals;
@@ -349,7 +531,7 @@ struct FnLowerer {
     outer_scopes: Vec<OuterScope>,
     upvalues: Vec<UpvalueDecl>,
     upvalue_by_name: HashMap<String, (u32, ValType)>,
-    captured_outer_locals: Vec<(LocalId, ValType)>,
+    captured_outer_names: Vec<(String, ValType)>,
     labels: HashMap<String, LabelId>,
     next_label: u32,
     shared_globals: std::collections::HashSet<String>,
@@ -369,7 +551,7 @@ impl FnLowerer {
             outer_scopes,
             upvalues: Vec::new(),
             upvalue_by_name: HashMap::new(),
-            captured_outer_locals: Vec::new(),
+            captured_outer_names: Vec::new(),
             labels: HashMap::new(),
             next_label: 0,
             shared_globals: std::collections::HashSet::new(),
@@ -438,11 +620,35 @@ impl FnLowerer {
                     ty,
                 });
                 self.upvalue_by_name.insert(name.to_owned(), (slot, ty));
-                self.captured_outer_locals.push((outer_id, ty));
+                let _ = outer_id;
+                self.captured_outer_names.push((name.to_owned(), ty));
                 return Some((slot, ty));
             }
         }
         None
+    }
+
+    /// Turns a callee's captured names into capture expressions in this
+    /// function's frame: a local, this function's own upvalue, or a global.
+    fn capture_exprs(
+        &mut self,
+        m: &mut ModuleLowerer<'_>,
+        captures: Vec<(String, ValType)>,
+    ) -> Vec<Expr> {
+        captures
+            .into_iter()
+            .map(|(name, _ty)| {
+                if let Some(&lid) = self.local_by_name.get(&name) {
+                    let ty = self.locals[lid.0 as usize].ty;
+                    return Expr::local(lid, ty);
+                }
+                if let Some((slot, ty)) = self.resolve_upvalue(&name) {
+                    return Expr::upvalue_get(slot, ty);
+                }
+                let sid = m.module.intern_string(name.as_str());
+                Expr::global_get(sid)
+            })
+            .collect()
     }
 
     fn child_outer_scopes(&self) -> Vec<OuterScope> {
@@ -657,10 +863,7 @@ impl FnLowerer {
                 let captures = m.lower_function_into(fid, func, &outer);
                 if let Some(n) = name {
                     let local = self.alloc_local(n, ValType::JsVal, false, None);
-                    let cap_exprs: Vec<Expr> = captures
-                        .into_iter()
-                        .map(|(lid, ty)| Expr::local(lid, ty))
-                        .collect();
+                    let cap_exprs: Vec<Expr> = self.capture_exprs(m, captures);
                     Ok(vec![Stmt::assign_local(
                         local,
                         Expr::make_closure(fid, cap_exprs),
@@ -723,7 +926,15 @@ impl FnLowerer {
                 out.push(Stmt::assign_global(sid, val));
                 continue;
             }
-            let local_id = self.alloc_local(name.clone(), ty, false, sym);
+            let local_id = match self.local_by_name.get(&name) {
+                Some(&existing) => {
+                    if self.locals[existing.0 as usize].ty == ValType::JsVal && ty != ValType::JsVal {
+                        self.locals[existing.0 as usize].ty = ty;
+                    }
+                    existing
+                }
+                None => self.alloc_local(name.clone(), ty, false, sym),
+            };
 
             if let Some(bm) = meta {
                 if !bm.mutated
@@ -807,6 +1018,14 @@ impl FnLowerer {
                 }
                 if let Some((slot, ty)) = self.resolve_upvalue(name) {
                     return Ok(Expr::upvalue_get(slot, ty));
+                }
+                // The `arguments` object is not lowered yet; falling back keeps
+                // the function interpreted instead of reading a global that is
+                // always undefined.
+                if name == "arguments" {
+                    return Err(FallbackReason::UnsupportedSyntax(
+                        "arguments object".to_owned(),
+                    ));
                 }
                 if let Some(bm) = m.bindings.lookup(name, ident.span, None)
                     && !bm.mutated
@@ -954,10 +1173,7 @@ impl FnLowerer {
                 let fid = m.alloc_func_slot(name, ret_ty);
                 let outer = self.child_outer_scopes();
                 let captures = m.lower_function_into(fid, func, &outer);
-                let cap_exprs = captures
-                    .into_iter()
-                    .map(|(lid, ty)| Expr::local(lid, ty))
-                    .collect();
+                let cap_exprs = self.capture_exprs(m, captures);
                 Ok(Expr::make_closure(fid, cap_exprs))
             }
             Expression::ArrowFunctionExpression(arrow) => {
@@ -965,10 +1181,7 @@ impl FnLowerer {
                 let fid = m.alloc_func_slot(None, ret_ty);
                 let outer = self.child_outer_scopes();
                 let captures = m.lower_arrow_into(fid, arrow, &outer);
-                let cap_exprs = captures
-                    .into_iter()
-                    .map(|(lid, ty)| Expr::local(lid, ty))
-                    .collect();
+                let cap_exprs = self.capture_exprs(m, captures);
                 Ok(Expr::make_closure(fid, cap_exprs))
             }
             other => Err(FallbackReason::UnsupportedExpression(format!(
@@ -1277,6 +1490,20 @@ impl FnLowerer {
                 let key = m.module.intern_string(mem.property.name.as_str());
                 let callee = Expr::prop_get(obj.clone(), PropKey::Named(key));
                 (callee, Some(obj))
+            }
+            Expression::ComputedMemberExpression(mem) => {
+                let obj = self.lower_expr(m, &mem.object)?;
+                let idx = self.lower_expr(m, &mem.expression)?;
+                let obj_box = coerce_expr(obj, ValType::JsVal);
+                let callee = if idx.ty.is_numeric() {
+                    Expr::elem_get(obj_box.clone(), idx, None)
+                } else {
+                    Expr::prop_get(
+                        obj_box.clone(),
+                        PropKey::Computed(Box::new(coerce_expr(idx, ValType::JsVal))),
+                    )
+                };
+                (callee, Some(obj_box))
             }
             other => (coerce_expr(self.lower_expr(m, other)?, ValType::JsVal), None),
         };

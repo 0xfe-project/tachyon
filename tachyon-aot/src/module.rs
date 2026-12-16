@@ -32,6 +32,10 @@ pub enum FallbackReason {
     UnsupportedSyntax(String),
     UnsupportedExpression(String),
     UnsupportedPattern(String),
+    /// The function creates a closure over a function that falls back to the
+    /// interpreter; such a closure cannot be built from AOT code because the
+    /// target has no C entry point.
+    ClosureOverFallback,
 }
 
 impl fmt::Display for FallbackReason {
@@ -44,6 +48,9 @@ impl fmt::Display for FallbackReason {
             Self::UnsupportedSyntax(s) => write!(f, "unsupported syntax: {s}"),
             Self::UnsupportedExpression(s) => write!(f, "unsupported expression: {s}"),
             Self::UnsupportedPattern(s) => write!(f, "unsupported binding pattern: {s}"),
+            Self::ClosureOverFallback => {
+                f.write_str("closure over a fallback function falls back to interpreter")
+            }
         }
     }
 }
