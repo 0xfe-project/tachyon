@@ -79,12 +79,12 @@ Read the table as a size claim: the runtimes faster than Tachyon on this suite a
 
 ## Quick Start
 
-On Linux x86-64, install Git, rustup and a C11 toolchain. The workspace pins Rust 1.99.0.
+On Linux x86-64, install Git, rustup and a C11 toolchain. The workspace pins Rust 1.100.0.
 
 ~~~sh
 git clone https://github.com/0xfe-project/tachyon
 cd tachyon
-rustup toolchain install 1.99.0 --profile minimal
+rustup toolchain install 1.100.0 --profile minimal
 cargo build --locked --release -p tachyon-cli -p tachyon-aot -p tachyon-abi
 ~~~
 

@@ -9,8 +9,8 @@ passes raw 64-bit NaN-boxed `tachyon_core::Value` bit patterns directly and oper
 ## Build & Header
 
 ```sh
-rustup run 1.99.0 cargo build -p tachyon-abi
-rustup run 1.99.0 cargo test -p tachyon-abi --features headers -- --exact generate_c_header --nocapture
+rustup run 1.100.0 cargo build -p tachyon-abi
+rustup run 1.100.0 cargo test -p tachyon-abi --features headers -- --exact generate_c_header --nocapture
 ```
 
 ## Static Link Smoke Test
