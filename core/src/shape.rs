@@ -740,7 +740,9 @@ impl Heap {
         let needed = width + flags.width();
         let grow = needed > slots.len;
         let new_len = (slots.len * 2).max(needed).max(4);
-        let collections = self.gc.stats.collections;
+        // Weak transitions can disappear at remark, before the last sweep
+        // slice increments the collection count. Use the reclamation epoch.
+        let epoch = self.shape_epoch();
         if grow || known.is_none() {
             let need = Need {
                 shapes: 1,
@@ -753,7 +755,7 @@ impl Heap {
         // known child is reused only if no collection ran: it is reachable
         // only through the weak transition and may have died.
         let next = match known {
-            Some(child) if self.gc.stats.collections == collections => child,
+            Some(child) if self.shape_epoch() == epoch => child,
             _ => self.transition(header.shape, key, flags),
         };
         let mut slots = slots;

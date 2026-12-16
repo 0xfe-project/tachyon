@@ -60,7 +60,7 @@ int main(int argc, char **argv) {
 }
 """
 
-GC_STATS = re.compile(r"^gc: (\d+) collections, .* live (\d+) KiB, reserved (\d+) KiB$", re.M)
+GC_STATS = re.compile(r"^gc: (\d+) collections, .* live (\d+) KiB, reserved (\d+) KiB(?:, allocated .*?)?$", re.M)
 RESERVED = re.compile(r"^heap reserved: ([\d.]+) KiB; threshold ([\d.]+) KiB(?:; budget ([\d.]+) KiB)?", re.M)
 CODE = re.compile(
     r"^code: (\d+) units(?: \(\d+ static, \d+ dynamic holding ([\d.]+) KiB\))?, (\d+) instructions "

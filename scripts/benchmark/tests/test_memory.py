@@ -12,6 +12,10 @@ code: 45 units, 1222 instructions (9.5 KiB), positions 7.7 KiB, source 12.8 KiB,
 
 
 class ReportTests(unittest.TestCase):
+    def test_optional_gc_phase_counters(self):
+        report = REPORT.replace("reserved 300807 KiB", "reserved 300807 KiB, allocated 123 B, retained 45/67 B")
+        self.assertEqual(parse_reports(report), parse_reports(REPORT))
+
     def test_reports_are_parsed(self):
         figures = parse_reports(REPORT)
         self.assertEqual(figures["collections"], 9)

@@ -214,3 +214,24 @@ fn sliced_weak_boundary_queues_cleanup_only_once() {
         assert_eq!(heap.jobs.len(), 1);
     }
 }
+
+#[test]
+fn weak_transition_rechecked_before_incremental_sweep_finishes() {
+    let mut heap = Heap::default();
+    #[cfg(feature = "gc-stress")]
+    {
+        heap.gc.stress = false;
+    }
+    let key = heap.property_key("field").unwrap();
+    let first = heap.alloc_object(ObjectKind::Ordinary, None, 0).unwrap();
+    let second = heap.alloc_object(ObjectKind::Ordinary, None, 0).unwrap();
+    heap.add_property(first, key, crate::PropertyFlags::DEFAULT, Value::TRUE)
+        .unwrap();
+    heap.roots().push(Value::object(second));
+    // The growth safepoint must prune the only known transition: its owner
+    // is dead, and the second object has not yet switched shape.
+    heap.gc.room = Room::new(0, 0);
+    heap.add_property(second, key, crate::PropertyFlags::DEFAULT, Value::FALSE)
+        .unwrap();
+    assert_eq!(heap.get_property(second, key), Some(Value::FALSE));
+}
