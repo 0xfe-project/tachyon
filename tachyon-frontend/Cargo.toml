@@ -16,3 +16,7 @@ crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 oxc = { workspace = true }
+tsrs_compiler = { git = "https://github.com/oxc-project/tsrs", rev = "d21941b72c79618cb334bf415e1ea96dcbde72e4" }
+tsrs_core = { git = "https://github.com/oxc-project/tsrs", rev = "d21941b72c79618cb334bf415e1ea96dcbde72e4" }
+tsrs_tsoptions = { git = "https://github.com/oxc-project/tsrs", rev = "d21941b72c79618cb334bf415e1ea96dcbde72e4" }
+tsrs_vfs = { git = "https://github.com/oxc-project/tsrs", rev = "d21941b72c79618cb334bf415e1ea96dcbde72e4" }

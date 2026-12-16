@@ -6,10 +6,10 @@
 //! JavaScript first. No second statement/expression IR is introduced.
 
 mod analysis;
+mod emit;
 mod metadata;
 
 use oxc::allocator::Allocator;
-use oxc::codegen::{Codegen, CodegenOptions, CommentOptions};
 use oxc::parser::{ParseOptions, Parser};
 use oxc::semantic::SemanticBuilder;
 use oxc::span::{GetSpan, SourceType};
@@ -322,7 +322,7 @@ pub fn lower(
             column: 1,
         });
     }
-    let mut program = parsed.program;
+    let program = parsed.program;
     let semantic = SemanticBuilder::new().build(&program).semantic;
     let mut metadata = collect_metadata(&program, &semantic);
     metadata
@@ -344,38 +344,7 @@ pub fn lower(
     }
 
     metadata.transformed = true;
-    let scoping = semantic.into_scoping();
-    let options = TransformOptions {
-        jsx: JsxOptions {
-            runtime: JsxRuntime::Classic,
-            development: false,
-            pragma: Some("h".to_owned()),
-            pragma_frag: Some("Fragment".to_owned()),
-            ..JsxOptions::default()
-        },
-        typescript: TypeScriptOptions {
-            only_remove_type_imports: true,
-            ..TypeScriptOptions::default()
-        },
-        ..TransformOptions::default()
-    };
-    let transformed = Transformer::new(&allocator, Path::new(filename), &options)
-        .build_with_scoping(scoping, &mut program);
-    if let Some(error) = transformed.errors.first() {
-        return Err(diagnostic(filename, source, error));
-    }
-    let code = Codegen::new()
-        .with_options(CodegenOptions {
-            single_quote: false,
-            minify: false,
-            comments: CommentOptions::disabled(),
-            source_map_path: None,
-            indent_char: oxc::codegen::IndentChar::Space,
-            indent_width: 2,
-            initial_indent: 0,
-        })
-        .build(&program)
-        .code;
+    let code = emit::javascript(filename, source, kind)?;
     Ok(LoweredSource {
         code,
         metadata,
@@ -2022,6 +1991,21 @@ mod tests {
             assert!(output.code.contains("h("), "{}", output.code);
             assert!(!output.code.contains("<div"));
         }
+    }
+
+    #[test]
+    fn emitted_module_preserves_value_imports_and_classic_fragments() {
+        let output = lower(
+            "view.tsx",
+            r#"import { unused, type T } from "./dep"; export const view: T = <><span /></>;"#,
+            SourceKind::Tsx,
+            ParseGoal::Module,
+        )
+        .unwrap();
+        assert!(output.code.contains("unused"), "{}", output.code);
+        assert!(!output.code.contains("type T"));
+        assert!(output.code.contains("h(Fragment"), "{}", output.code);
+        assert!(!output.code.contains("require("));
     }
 
     #[test]
