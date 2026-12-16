@@ -1498,8 +1498,13 @@ name = "tachyon-frontend"
 version = "0.5.0"
 dependencies = [
  "oxc",
+ "tsrs_ast",
+ "tsrs_binder",
  "tsrs_compiler",
  "tsrs_core",
+ "tsrs_parser",
+ "tsrs_printer",
+ "tsrs_transformers",
  "tsrs_tsoptions",
  "tsrs_vfs",
 ]

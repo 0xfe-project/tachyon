@@ -4,6 +4,65 @@ use std::sync::{Arc, Mutex};
 use tsrs_compiler::{Context, EmitOnly, EmitOptions, ProgramOptions, WriteFileData};
 use tsrs_core::{CompilerOptions, JsxEmit, ModuleKind, P, ScriptTarget, Tristate, tspath};
 
+// Standalone scripts with only erasable types do not need a compiler host or checker.
+fn erase_script(path: &str, source: &str, options: &CompilerOptions) -> Option<String> {
+    use tsrs_ast::{Kind, Node, SourceFileParseOptions};
+    use tsrs_transformers::{
+        chain::TransformOptions, resolver::ReferenceResolverRef, tstransforms,
+    };
+    fn needs_resolver(node: P<Node>) -> bool {
+        matches!(
+            node.kind(),
+            Kind::EnumDeclaration
+                | Kind::ModuleDeclaration
+                | Kind::Constructor
+                | Kind::ImportEqualsDeclaration
+                | Kind::Decorator
+                | Kind::ExportAssignment
+        ) || node.for_each_child(&mut needs_resolver)
+    }
+    let file = tsrs_parser::parse_source_file(
+        SourceFileParseOptions {
+            file_name: path.to_owned(),
+            ..Default::default()
+        },
+        source,
+        tsrs_core::ScriptKind::TS,
+    );
+    if !file.diagnostics().is_empty()
+        || file.external_module_indicator().is_some()
+        || needs_resolver(file.as_node())
+    {
+        return None;
+    }
+    let compiler_options = P::new(options.clone());
+    let context = tsrs_printer::new_emit_context();
+    let transform = TransformOptions {
+        context,
+        compiler_options,
+        resolver: ReferenceResolverRef::Plain(tsrs_binder::new_reference_resolver(
+            compiler_options,
+            Default::default(),
+        )),
+        emit_resolver: None,
+        get_emit_module_format_of_file: std::rc::Rc::new(|_| ModuleKind::ES_NEXT),
+        content_mapper_extension_rewrites: vec![],
+        content_mapper_extension_for_file_name: None,
+        use_case_sensitive_file_names: true,
+    };
+    let js = tstransforms::new_type_eraser_transformer(&transform)?.transform_source_file(file);
+    let mut printer = tsrs_printer::new_printer(
+        tsrs_printer::PrinterOptions {
+            remove_comments: true,
+            target: ScriptTarget::ES_NEXT,
+            ..Default::default()
+        },
+        Default::default(),
+        Some(context),
+    );
+    Some(printer.emit_source_file(js))
+}
+
 #[allow(unsafe_code)]
 pub(super) fn javascript(
     filename: &str,
@@ -43,6 +102,11 @@ pub(super) fn javascript(
         suppress_output_path_check: Tristate::True,
         ..Default::default()
     };
+    if kind == SourceKind::TypeScript
+        && let Some(text) = erase_script(path, source, &options)
+    {
+        return Ok(text);
+    }
     let fs = Arc::new(tsrs_vfs::vfstest::from_map([(path, source)], true));
     let host = tsrs_compiler::new_compiler_host("/", fs, "/", None, None, None);
     let config = tsrs_tsoptions::new_parsed_command_line(
