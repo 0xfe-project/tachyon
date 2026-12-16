@@ -168,6 +168,8 @@ impl Default for HeapLimits {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GcStats {
     pub collections: u64,
+    pub minors: u64,
+    pub promoted_objects: u64,
     pub nominal_bytes: u64,
     pub sampled_bytes: u64,
     pub retained_bytes: u64,
@@ -244,6 +246,8 @@ enum Phase {
 
 pub struct GcState {
     phase: Phase,
+    minor: bool,
+    minors_since_major: u8,
     before: usize,
     /// Trace entries per step; sweep rounds up to one bitmap word.
     pub slice_budget: usize,
@@ -289,6 +293,8 @@ impl GcState {
     pub fn new(limits: HeapLimits) -> Self {
         GcState {
             phase: Phase::Idle,
+            minor: false,
+            minors_since_major: 3,
             before: 0,
             slice_budget: 2048,
             allocated: 0,
@@ -401,7 +407,7 @@ impl Heap {
             for &value in keep {
                 self.roots.stack.push(value);
             }
-            if capped || cfg!(feature = "gc-stress") {
+            if capped || self.gc.min_heap == 0 || cfg!(feature = "gc-stress") {
                 self.collect();
             } else {
                 self.collect_step(self.gc.slice_budget);
@@ -443,6 +449,17 @@ impl Heap {
         if self.gc.phase == Phase::Idle {
             self.clear_marks();
             self.gc.weak.clear();
+            self.gc.minor = self.gc.minors_since_major < 3;
+            if self.gc.minor {
+                // All strong Value targets marked at the previous weak boundary
+                // were tenured together. Only dirty cards can point into the
+                // nursery. Non-Value metadata remains precisely traced.
+                self.objects.retain_old();
+                self.strings.retain_old();
+                self.bigints.retain_old();
+                self.symbols.retain_old();
+                self.remark();
+            }
             self.values.cards.fill(0);
             self.seed_roots();
             self.gc.phase = Phase::Mark;
@@ -461,12 +478,19 @@ impl Heap {
                     }
                     self.finish_mark();
                     self.gc.before = self.used_bytes();
-                    let mark = start.elapsed();
+                    let mark = if self.gc.record_pauses {
+                        start.elapsed()
+                    } else {
+                        Duration::ZERO
+                    };
                     self.gc.stats.mark_time += mark;
                     self.process_weak();
                     self.prune_caches();
-                    charged = start.elapsed();
+                    if self.gc.record_pauses {
+                        charged = start.elapsed();
+                    }
                     self.gc.stats.weak_time += charged.saturating_sub(mark);
+                    self.promote_survivors();
                     let freed = self.sweep(true);
                     self.gc.stats.freed_records += freed as u64;
                     self.gc.phase = Phase::Sweep(self.objects.start_sweep());
@@ -485,6 +509,12 @@ impl Heap {
                     self.objects.sweeping = false;
                     let live = self.used_bytes();
                     let gc = &mut self.gc;
+                    if gc.minor {
+                        gc.stats.minors += 1;
+                        gc.minors_since_major += 1;
+                    } else {
+                        gc.minors_since_major = 0;
+                    }
                     gc.stats.collections += 1;
                     gc.stats.live_bytes = live;
                     gc.stats.nominal_bytes += gc.allocated as u64;
@@ -498,10 +528,12 @@ impl Heap {
         }
         let elapsed = start.elapsed();
         let gc = &mut self.gc;
-        if gc.phase == Phase::Mark {
-            gc.stats.mark_time += elapsed;
-        } else {
-            gc.stats.sweep_time += elapsed.saturating_sub(charged);
+        if gc.record_pauses {
+            if gc.phase == Phase::Mark {
+                gc.stats.mark_time += elapsed;
+            } else {
+                gc.stats.sweep_time += elapsed.saturating_sub(charged);
+            }
         }
         gc.stats.total_pause += elapsed;
         gc.stats.max_pause = gc.stats.max_pause.max(elapsed);
@@ -529,6 +561,14 @@ impl Heap {
         self.gc.mark_stack = stack;
     }
 
+    fn promote_survivors(&mut self) {
+        self.gc.stats.promoted_objects += self.objects.promote() as u64;
+        self.strings.promote();
+        self.bigints.promote();
+        self.symbols.promote();
+        self.values.cards.fill(0);
+    }
+
     /// A full collection.
     pub fn collect(&mut self) {
         self.gc.phase = Phase::Idle;
@@ -538,10 +578,20 @@ impl Heap {
         let before = self.used_bytes();
         self.gc.stats.nominal_bytes += self.gc.allocated as u64;
         self.mark_from_roots();
-        let mark = start.elapsed();
+        let mark = if self.gc.record_pauses {
+            start.elapsed()
+        } else {
+            Duration::ZERO
+        };
         self.process_weak();
         self.prune_caches();
-        let weak = start.elapsed();
+        let weak = if self.gc.record_pauses {
+            start.elapsed()
+        } else {
+            Duration::ZERO
+        };
+        self.gc.minors_since_major = 0;
+        self.promote_survivors();
         let freed = self.sweep(false);
         let live = self.used_bytes();
         self.set_budget(live);
@@ -550,7 +600,9 @@ impl Heap {
         let stats = &mut gc.stats;
         stats.mark_time += mark;
         stats.weak_time += weak.saturating_sub(mark);
-        stats.sweep_time += pause.saturating_sub(weak);
+        if gc.record_pauses {
+            stats.sweep_time += pause.saturating_sub(weak);
+        }
         stats.sampled_bytes += before as u64;
         stats.retained_bytes += live as u64;
         stats.collections += 1;

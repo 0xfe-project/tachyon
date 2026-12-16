@@ -392,3 +392,22 @@ fn diff_fast_cache() {
 let f = make(8);
 for (let i=0;i<20;i++) { let a = [f(i),make(i)(2)]; console.log(a[0],a[1]); }"#, SourceKind::JavaScript);
 }
+
+#[test]
+fn diff_old_holder_array_and_closure_across_collections() {
+    let rounds = if cfg!(feature = "gc-stress") { 12 } else { 120000 };
+    let src = r#"
+        const holder = { child: { n: 0 } };
+        const array = [{ n: 0 }];
+        function read() { return holder.child.n + array[0].n; }
+        let sum = 0;
+        for (let i = 0; i < ROUNDS; i++) {
+            holder.child = { n: i };
+            array[0] = { n: i + 1 };
+            const temp = { val: i };
+            sum += read() + temp.val;
+        }
+        console.log(sum, read());
+    "#;
+    assert_diff("old_holder", &src.replace("ROUNDS", &rounds.to_string()), SourceKind::TypeScript);
+}

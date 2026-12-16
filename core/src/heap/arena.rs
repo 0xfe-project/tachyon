@@ -58,6 +58,10 @@ pub struct Arena<T> {
     records: Vec<T>,
     live: Vec<u64>,
     marks: Vec<u64>,
+    // Separate from tracing: allocations during sweep are marked but young.
+    old: Vec<u64>,
+    // Available bits of the cursor word. Cleared on every free or sweep.
+    available: u64,
     // During lazy sweep a recycled slot must survive the pending word scan.
     pub(super) sweeping: bool,
     /// Slots below `records.len()` that are free and reusable.
@@ -90,6 +94,8 @@ impl<T: Record> Arena<T> {
             records: Vec::new(),
             live: Vec::new(),
             marks: Vec::new(),
+            old: Vec::new(),
+            available: 0,
             sweeping: false,
             free_count: 0,
             cursor: 0,
@@ -135,9 +141,12 @@ impl<T: Record> Arena<T> {
     fn take_free(&mut self) -> u32 {
         let mut word = self.cursor;
         loop {
-            let taken = self.taken(word);
-            if taken != u64::MAX {
-                let low = (!taken).trailing_zeros();
+            if self.available == 0 {
+                self.available = !self.taken(word);
+            }
+            if self.available != 0 {
+                let low = self.available.trailing_zeros();
+                self.available &= self.available - 1;
                 self.live[word] |= 1 << low;
                 self.cursor = word;
                 self.free_count -= 1;
@@ -165,6 +174,7 @@ impl<T: Record> Arena<T> {
             self.quarantine.reserve_exact(words - self.quarantine.len());
             room.take(self.bytes_without_extra() - before);
         }
+        self.available = 0;
         self.records.push(value);
         let (word, mask) = bit(index);
         if word == self.live.len() {
@@ -228,6 +238,10 @@ impl<T: Record> Arena<T> {
         self.live_count -= 1;
         let (word, mask) = bit(index);
         self.live[word] &= !mask;
+        self.available = 0;
+        if let Some(old) = self.old.get_mut(word) {
+            *old &= !mask;
+        }
         self.free_count += 1;
         self.cursor = self.cursor.min(word);
         record
@@ -265,7 +279,7 @@ impl<T: Record> Arena<T> {
     /// Bytes of record storage and bitmaps.
     fn bytes_without_extra(&self) -> usize {
         #[allow(unused_mut)]
-        let mut words = self.live.capacity() + self.marks.capacity();
+        let mut words = self.live.capacity() + self.marks.capacity() + self.old.capacity();
         #[cfg(feature = "gc-stress")]
         {
             words += self.quarantine.capacity();
@@ -302,6 +316,20 @@ impl<T: Record> Arena<T> {
         self.marks.get(word).is_some_and(|bits| bits & mask != 0)
     }
 
+    pub(super) fn promote(&mut self) -> usize {
+        let mut promoted = 0;
+        self.old.resize(self.marks.len(), 0);
+        for (old, &marked) in self.old.iter_mut().zip(&self.marks) {
+            promoted += (marked & !*old).count_ones() as usize;
+            *old = marked;
+        }
+        promoted
+    }
+
+    pub(super) fn retain_old(&mut self) {
+        self.marks[..self.old.len()].copy_from_slice(&self.old);
+    }
+
     pub fn clear_marks(&mut self) {
         self.marks.fill(0);
     }
@@ -329,6 +357,7 @@ impl<T: Record> Arena<T> {
         words: core::ops::Range<usize>,
         mut dead: impl FnMut(u32, T),
     ) -> usize {
+        self.available = 0;
         let mut freed = 0;
         let mut lowest = self.live.len();
         for word in words.rev() {
@@ -363,6 +392,7 @@ impl<T: Record> Arena<T> {
     /// Makes the slots the last sweep freed reusable.
     #[cfg(feature = "gc-stress")]
     fn release_quarantine(&mut self) {
+        self.available = 0;
         for (word, bits) in self.quarantine.iter_mut().enumerate() {
             if *bits != 0 {
                 self.free_count += bits.count_ones() as usize;
@@ -393,6 +423,7 @@ impl<T: Record> Arena<T> {
         self.records.truncate(end);
         self.live.truncate(words);
         self.marks.truncate(words);
+        self.old.truncate(words);
         #[cfg(feature = "gc-stress")]
         self.quarantine.truncate(words);
         self.cursor = self.cursor.min(words);

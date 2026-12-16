@@ -289,3 +289,35 @@ fn budget_one_remembers_black_slot_and_element_writes_and_rescans_roots() {
     }
     heap.verify();
 }
+
+#[test]
+fn minor_remembers_old_to_young_then_major_reclaims_the_graph() {
+    let mut heap = Heap::default();
+    #[cfg(feature = "gc-stress")]
+    {
+        heap.gc_mut().stress = false;
+    }
+    let owner = heap.alloc_object(ObjectKind::Ordinary, None, 4).unwrap();
+    let root = heap.handles().create(Value::object(owner));
+    heap.collect();
+    let array = heap.alloc_array(None, 4).unwrap();
+    assert!(heap.set_object_slot(owner, 0, Value::object(array)));
+    while !heap.collect_step(1) {}
+    assert!(heap.is_live(Value::object(array)));
+    let text = heap.alloc_string("remembered").unwrap();
+    heap.set_element(array, 0, Value::string(text)).unwrap();
+    let young = heap.alloc_object(ObjectKind::Ordinary, None, 0).unwrap();
+    while !heap.collect_step(1) {}
+    assert!(!heap.is_live(Value::object(young)));
+    assert_eq!(heap.string_text(text), "remembered");
+    heap.handles().release(root);
+    while !heap.collect_step(1) {}
+    assert_eq!(heap.gc().stats.minors, 3);
+    assert_eq!(heap.gc().stats.promoted_objects, 2);
+    assert!(heap.is_live(Value::string(text)));
+    while !heap.collect_step(1) {}
+    assert_eq!(heap.gc().stats.collections, 5);
+    assert!(!heap.is_live(Value::string(text)));
+    assert_eq!(heap.live_objects(), 0);
+    heap.verify();
+}

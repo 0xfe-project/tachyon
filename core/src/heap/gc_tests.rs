@@ -171,3 +171,46 @@ fn edge_check_reports_a_frame_running_another_functions_bytecode() {
     heap.vm.frames[0] = frame(functions[0], other, 1);
     heap.verify_edges();
 }
+
+#[test]
+fn sliced_weak_boundary_queues_cleanup_only_once() {
+    let mut heap = Heap::default();
+    #[cfg(feature = "gc-stress")]
+    {
+        heap.gc.stress = false;
+    }
+    let target = Value::object(heap.alloc_scope(None, 0).unwrap().object());
+    let held = Value::object(heap.alloc_scope(None, 0).unwrap().object());
+    let callback = Value::object(heap.alloc_scope(None, 0).unwrap().object());
+    let weak = heap
+        .alloc_internal(
+            ObjectKind::Builtin,
+            InternalTag::WeakRef,
+            None,
+            0,
+            &[target],
+            InternalData::None,
+            0,
+        )
+        .unwrap();
+    let registry = heap
+        .alloc_internal(
+            ObjectKind::Builtin,
+            InternalTag::FinalizationRegistry,
+            None,
+            0,
+            &[callback, target, held, Value::UNDEFINED],
+            InternalData::None,
+            0,
+        )
+        .unwrap();
+    heap.roots().push(Value::object(weak));
+    heap.roots().push(Value::object(registry));
+    for _ in 0..5 {
+        while !heap.collect_step(1) {}
+        assert!(heap.internal_slot(weak, 0).is_undefined());
+        assert!(!heap.is_live(target));
+        assert!(heap.is_live(held));
+        assert_eq!(heap.jobs.len(), 1);
+    }
+}
