@@ -192,6 +192,27 @@ fn parse(source: &str, kind: SourceKind) -> P<SourceFile> {
         script_kind,
     )
 }
+// Exclusive totals in ns: parser, binder, checks, metadata, projection, emit.
+#[cfg(feature = "phase-timing")]
+thread_local! { static TIMES: std::cell::Cell<[u128;6]> = const {std::cell::Cell::new([0;6])}; }
+#[cfg(feature = "phase-timing")]
+pub fn take_phase_times() -> [u128; 6] {
+    TIMES.take()
+}
+macro_rules! phase {
+    ($slot:expr,$e:expr) => {{
+        #[cfg(feature = "phase-timing")]
+        let start = std::time::Instant::now();
+        let result = $e;
+        #[cfg(feature = "phase-timing")]
+        {
+            let mut t = TIMES.get();
+            t[$slot] += start.elapsed().as_nanos();
+            TIMES.set(t);
+        }
+        result
+    }};
+}
 fn prepare(
     filename: &str,
     source: &str,
@@ -206,18 +227,18 @@ fn prepare(
         kind == SourceKind::JavaScript && goal != ParseGoal::Module,
     );
     let text = sanitized.as_deref().unwrap_or(source);
-    let mut file = parse(text, kind);
+    let mut file = phase!(0, parse(text, kind));
     if kind == SourceKind::JavaScript
         && goal != ParseGoal::Module
         && (!file.diagnostics().is_empty() || text.contains("let\n") || text.contains("let\r"))
         && let Some(recovered) = checks::recover(file, text)
     {
-        file = parse(&recovered, kind);
+        file = phase!(0, parse(&recovered, kind));
     }
-    tsrs_binder::bind_source_file(file);
+    phase!(1, tsrs_binder::bind_source_file(file));
     let transformed = kind != SourceKind::JavaScript;
     if !transformed {
-        checks::check(file, filename, source, goal)?;
+        phase!(2, checks::check(file, filename, source, goal))?;
     } else if let Some(d) = file.diagnostics().first() {
         let span = d
             .pos()
@@ -232,22 +253,22 @@ fn prepare(
             column,
         });
     }
-    let (mut metadata, symbols) = analysis::analyze(file, source);
+    let (mut metadata, symbols) = phase!(3, analysis::analyze(file, source));
     metadata.transformed = transformed;
     let code = if transformed {
-        emit::javascript(filename, source, kind, file)?
+        phase!(5, emit::javascript(filename, source, kind, file))?
     } else {
         source.to_owned()
     };
     let program = if !syntax_needed {
         None
     } else if !transformed {
-        Some(project::program(file, source, &symbols))
+        Some(phase!(4, project::program(file, source, &symbols)))
     } else {
-        let js = parse(&code, SourceKind::JavaScript);
-        tsrs_binder::bind_source_file(js);
-        checks::check(js, filename, &code, goal)?;
-        let (output, mut mapping) = analysis::analyze(js, &code);
+        let js = phase!(0, parse(&code, SourceKind::JavaScript));
+        phase!(1, tsrs_binder::bind_source_file(js));
+        phase!(2, checks::check(js, filename, &code, goal))?;
+        let (output, mut mapping) = phase!(3, analysis::analyze(js, &code));
         // Generated helpers have no source binding. Match repeated declarations in lexical order.
         let mut names = std::collections::HashMap::<_, std::collections::VecDeque<_>>::new();
         for b in &metadata.bindings {
@@ -266,7 +287,7 @@ fn prepare(
                 false
             }
         });
-        Some(project::program(js, &code, &mapping))
+        Some(phase!(4, project::program(js, &code, &mapping)))
     };
     Ok((
         LoweredSource {
