@@ -837,6 +837,32 @@ fn eval_destructuring_novel_vars_retest_the_dynamic_environment_before_global_fa
 }
 
 #[test]
+fn direct_eval_destructuring_names_only_anonymous_defaults() {
+    assert_eq!(
+        evaluate_in_context(
+            r#"(function () {
+                eval("var { answer = function () { return 42; } } = {};");
+                return answer.name === "answer" ? answer() : 0;
+            })()"#,
+        ),
+        Value::Int(42)
+    );
+    assert_eq!(
+        evaluate_in_context(
+            r#"(function () {
+                eval("var source = [function () {}];" +
+                     "var { key: alias = () => 1, f = function named() {} } = {};" +
+                     "var [existing = () => 2, missing = function () {}] = source;");
+                return alias.name === "alias" && f.name === "named" &&
+                    existing === source[0] && existing.name === "" && missing.name === "missing"
+                    ? 1 : 0;
+            })()"#,
+        ),
+        Value::Int(1)
+    );
+}
+
+#[test]
 fn sloppy_direct_eval_initializes_novel_destructured_var_bindings() {
     assert_eq!(
         evaluate_in_context("(function(){eval('var {x=41}={}');return x})()"),

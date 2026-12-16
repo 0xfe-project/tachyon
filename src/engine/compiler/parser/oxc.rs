@@ -2614,7 +2614,7 @@ impl<'source> Parser<'source> {
                 // stack: ... src src key
                 self.emit_instruction(Instruction::GetArrayEl)?;
                 // stack: ... src value
-                self.lower_oxc_object_property_value(&property.value, lexical, is_const)?;
+                self.lower_oxc_binding_value(&property.value, lexical, is_const)?;
                 // stack: ... src
             } else {
                 // static key: identifier / string / numeric literal
@@ -2647,7 +2647,7 @@ impl<'source> Parser<'source> {
                 // stack: ... src
                 self.emit_instruction(Instruction::Dup)?;
                 self.emit_instruction(Instruction::GetField(key))?;
-                self.lower_oxc_object_property_value(&property.value, lexical, is_const)?;
+                self.lower_oxc_binding_value(&property.value, lexical, is_const)?;
             }
         }
 
@@ -2685,56 +2685,33 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-    /// Handle a property value that may carry a default or be a nested pattern.
-    /// Expects TOS = extracted value. Consumes it.
-    fn lower_oxc_object_property_value(
+    /// Consume an extracted object property or array element, applying its default only for undefined.
+    fn lower_oxc_binding_value(
         &mut self,
         value: &BindingPattern<'_>,
         lexical: bool,
         is_const: bool,
     ) -> Result<(), Error> {
-        if let BindingPatternKind::AssignmentPattern(def) = &value.kind {
-            // stack: ... extracted_value
-            self.emit_instruction(Instruction::Dup)?;
-            self.emit_instruction(Instruction::Undefined)?;
-                        self.emit_instruction(Instruction::StrictEq)?;
-            let skip = self.emit_instruction(Instruction::IfFalse(u32::MAX))?;
-            self.emit_instruction(Instruction::Drop)?;
-            self.lower_oxc_expression(&def.right)?;
-            let end = self.current_ir().ops.len();
-            self.patch_jump(skip, end)?;
-            self.lower_oxc_binding_pattern(&def.left, lexical, is_const)?;
-        } else {
-            self.lower_oxc_binding_pattern(value, lexical, is_const)?;
+        let BindingPatternKind::AssignmentPattern(def) = &value.kind else {
+            return self.lower_oxc_binding_pattern(value, lexical, is_const);
+        };
+        self.emit_instruction(Instruction::Dup)?;
+        self.emit_instruction(Instruction::Undefined)?;
+        self.emit_instruction(Instruction::StrictEq)?;
+        let skip = self.emit_instruction(Instruction::IfFalse(u32::MAX))?;
+        self.emit_instruction(Instruction::Drop)?;
+        self.lower_oxc_expression(&def.right)?;
+        if let BindingPatternKind::BindingIdentifier(id) = &def.left.kind {
+            if oxc_is_anonymous_function_definition(&def.right) {
+                let name = self.add_constant(IrConstant::Primitive(Value::String(
+                    JsString::try_from_utf8(id.name.as_str())?,
+                )))?;
+                self.emit_instruction(Instruction::SetName(name))?;
+            }
         }
-        Ok(())
-    }
-    /// Handle a property value that may carry a default or be a nested pattern.
-    /// Expects TOS = extracted value. Consumes it.
-    fn lower_oxc_object_property_default_and_nest(
-        &mut self,
-        value: &BindingPattern<'_>,
-        lexical: bool,
-        is_const: bool,
-        _key: u32,
-        _has_rest: bool,
-    ) -> Result<(), Error> {
-        // If the value is an AssignmentPattern it carries a default
-        if let BindingPatternKind::AssignmentPattern(default_pattern) = &value.kind {
-            // stack: ... extracted_value
-            self.emit_instruction(Instruction::Dup)?;
-            self.emit_instruction(Instruction::Undefined)?;
-                        self.emit_instruction(Instruction::StrictEq)?;
-            let skip = self.emit_instruction(Instruction::IfFalse(u32::MAX))?;
-            self.emit_instruction(Instruction::Drop)?;
-            self.lower_oxc_expression(&default_pattern.right)?;
-            let end = self.current_ir().ops.len();
-            self.patch_jump(skip, end)?;
-            self.lower_oxc_binding_pattern(&default_pattern.left, lexical, is_const)?;
-        } else {
-            self.lower_oxc_binding_pattern(value, lexical, is_const)?;
-        }
-        Ok(())
+        let end = self.current_ir().ops.len();
+        self.patch_jump(skip, end)?;
+        self.lower_oxc_binding_pattern(&def.left, lexical, is_const)
     }
 
     /// Array pattern: [a, , b, ...rest]
@@ -2768,26 +2745,7 @@ impl<'source> Parser<'source> {
                 None => {
                     self.emit_instruction(Instruction::Drop)?;
                 }
-                Some(elem) => {
-                    if let BindingPatternKind::AssignmentPattern(def) = &elem.kind {
-                        // A default applies only to the undefined value.
-                        self.emit_instruction(Instruction::Dup)?;
-                        self.emit_instruction(Instruction::Undefined)?;
-                        self.emit_instruction(Instruction::StrictEq)?;
-                        let use_default =
-                            self.emit_instruction(Instruction::IfTrue(u32::MAX))?;
-                        let not_default = self.emit_instruction(Instruction::Goto(u32::MAX))?;
-                        let use_default_target = self.current_ir().ops.len();
-                        self.patch_jump(use_default, use_default_target)?;
-                        self.emit_instruction(Instruction::Drop)?;
-                        self.lower_oxc_expression(&def.right)?;
-                        let bind_site = self.current_ir().ops.len();
-                        self.patch_jump(not_default, bind_site)?;
-                        self.lower_oxc_binding_pattern(&def.left, lexical, is_const)?;
-                    } else {
-                        self.lower_oxc_binding_pattern(elem, lexical, is_const)?;
-                    }
-                }
+                Some(elem) => self.lower_oxc_binding_value(elem, lexical, is_const)?,
             }
         }
 
