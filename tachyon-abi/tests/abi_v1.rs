@@ -239,7 +239,10 @@ fn aot_dispatch_covers_method_call_apply_and_rust_callbacks() {
 fn staticlib_links_cleanly_with_c11_smoke_test() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let workspace_root = manifest_dir.parent().expect("workspace root");
-    let lib_a = workspace_root.join("target/debug/libtachyon_abi.a");
+    let lib_a = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace_root.join("target"))
+        .join("debug/libtachyon_abi.a");
     if !lib_a.exists() {
         let build = Command::new(env!("CARGO"))
             .args(["build", "-p", "tachyon-abi"])

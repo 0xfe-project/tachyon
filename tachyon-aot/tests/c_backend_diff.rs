@@ -44,7 +44,10 @@ fn ensure_tachyon_abi_staticlib() -> PathBuf {
                 .status()
                 .expect("invoke cargo build -p tachyon-abi");
             assert!(status.success(), "cargo build -p tachyon-abi failed");
-            root.join("target/debug/libtachyon_abi.a")
+            std::env::var_os("CARGO_TARGET_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| root.join("target"))
+                .join("debug/libtachyon_abi.a")
         })
         .clone()
 }
