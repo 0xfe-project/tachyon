@@ -43,8 +43,8 @@ use crate::engine::value::JsString;
 use crate::engine::value::PrimitiveValue as Value;
 use crate::source::SourceOffset;
 use crate::source::text::SourceText;
-use tachyon_core::FxHashMap;
 use std::ops::Range;
+use tachyon_core::FxHashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::engine::compiler) struct ParentLink {

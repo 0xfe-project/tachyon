@@ -385,7 +385,11 @@ impl CodeStore {
     }
 
     /// Sets or clears the optional AOT entry point on static unit `id`.
-    pub fn set_aot_entry(&mut self, id: CodeUnitId, aot_entry: Option<crate::aot::AotEntry>) -> bool {
+    pub fn set_aot_entry(
+        &mut self,
+        id: CodeUnitId,
+        aot_entry: Option<crate::aot::AotEntry>,
+    ) -> bool {
         if id.is_dynamic() {
             return false;
         }

@@ -522,7 +522,8 @@ fn parse_args(arguments: impl Iterator<Item = OsString>) -> Result<Invocation, S
             .unwrap_or(Path::new("."))
             .join("test262.conf")
     });
-    let tachyon_profile = tachyon_profile.ok_or_else(|| "--tachyon-profile is required".to_owned())?;
+    let tachyon_profile =
+        tachyon_profile.ok_or_else(|| "--tachyon-profile is required".to_owned())?;
     let admissions = admissions.ok_or_else(|| "--admissions is required".to_owned())?;
     let admissions_sha256 =
         admissions_sha256.ok_or_else(|| "--admissions-sha256 is required".to_owned())?;

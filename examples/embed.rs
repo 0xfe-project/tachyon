@@ -6,7 +6,7 @@
 //! ```
 
 // docs:start imports
-use tachyon::engine::api::core::{JsString, CliHelpers, Runtime, RuntimeError, Value};
+use tachyon::engine::api::core::{CliHelpers, JsString, Runtime, RuntimeError, Value};
 use tachyon_host::SystemHost;
 // docs:end imports
 

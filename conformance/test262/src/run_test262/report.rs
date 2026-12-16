@@ -216,7 +216,9 @@ pub(super) fn write_report(
     output.push_str(&format!(
         "# test262_metadata_sha256={TEST262_METADATA_SHA256}\n"
     ));
-    output.push_str(&format!("# tachyon_profile_sha256={tachyon_profile_sha256}\n"));
+    output.push_str(&format!(
+        "# tachyon_profile_sha256={tachyon_profile_sha256}\n"
+    ));
     output.push_str(&format!(
         "# negative_diagnostics_sha256={}\n",
         options.negative_diagnostics_sha256

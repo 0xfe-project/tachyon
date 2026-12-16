@@ -230,10 +230,7 @@ impl<'source> SourceIndex<'source> {
                     && previous_offset / SOURCE_CHECKPOINT_BYTES
                         == byte_offset / SOURCE_CHECKPOINT_BYTES =>
             {
-                advance_position(
-                    position,
-                    &self.locator.source[previous_offset..byte_offset],
-                )
+                advance_position(position, &self.locator.source[previous_offset..byte_offset])
             }
             _ => self.locate_validated_byte_offset(byte_offset),
         }

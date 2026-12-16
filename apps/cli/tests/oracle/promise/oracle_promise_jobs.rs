@@ -2,9 +2,9 @@ use crate::runtime_observation::host_runtime_context;
 use crate::runtime_observation::integer;
 use crate::runtime_observation::text;
 use crate::runtime_observation::{drain, eval};
-use tachyon::engine::api::core::{CoreValue, Host, RejectionEvent, Runtime, RuntimeOptions};
 use std::cell::RefCell;
 use std::rc::Rc;
+use tachyon::engine::api::core::{CoreValue, Host, RejectionEvent, Runtime, RuntimeOptions};
 
 #[test]
 fn promise_constructor_and_internal_functions_have_reference_shapes() {

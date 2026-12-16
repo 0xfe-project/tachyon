@@ -1,8 +1,8 @@
 //! Public compile API timing: source I/O, Runtime/Context creation, execution,
 //! and teardown are outside the measured interval.
+use std::{env, fs, time::Instant};
 use tachyon::engine::api::core::Runtime;
 use tachyon_host::SystemHost;
-use std::{env, fs, time::Instant};
 
 fn main() {
     let path = env::args().nth(1).expect("source path");

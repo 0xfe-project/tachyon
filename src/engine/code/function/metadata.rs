@@ -1,6 +1,8 @@
 //! Function, parameter, closure, and eval descriptors of the compiler's stack
 //! code, which the register lowering reads.
 
+#![allow(dead_code)]
+
 /// Body storage selected for one named physical parameter after its
 /// initializer-visible lexical cell has been initialized. Ordinary parameter
 /// environments keep the raw argument slot; the explicit enum leaves room
@@ -196,6 +198,7 @@ pub enum ConstructorKind {
 pub enum ClassInitializerKind {
     InstanceFields,
     StaticElements,
+    #[allow(dead_code)]
     StaticBlock,
 }
 

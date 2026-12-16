@@ -314,10 +314,8 @@ impl Drop for TempSource {
 fn create_temp_directory(kind: &str, description: &str) -> PathBuf {
     loop {
         let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-        let candidate = std::env::temp_dir().join(format!(
-            "tachyon-raw-{kind}-{}-{id}",
-            std::process::id(),
-        ));
+        let candidate =
+            std::env::temp_dir().join(format!("tachyon-raw-{kind}-{}-{id}", std::process::id(),));
         match create_dir(&candidate) {
             Ok(()) => return candidate,
             Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,

@@ -26,6 +26,8 @@ pub struct NativeBuildConfig {
     pub opt_level: String,
     /// Compile-time GC stress interval (`TACHYON_GC_STRESS_INTERVAL`).
     pub gc_stress_interval: u32,
+    /// Strip the symbols and debug sections from the linked executable.
+    pub strip: bool,
     /// Optional path to keep the generated C file for inspection.
     pub keep_c_path: Option<PathBuf>,
 }
@@ -44,8 +46,13 @@ impl NativeBuildConfig {
             cc,
             abi_include_dir: workspace_root.join("tachyon-abi/include"),
             abi_static_lib: workspace_root.join(format!("target/{profile}/libtachyon_abi.a")),
-            opt_level: if release { "-O3".to_owned() } else { "-O2".to_owned() },
+            opt_level: if release {
+                "-O3".to_owned()
+            } else {
+                "-O2".to_owned()
+            },
             gc_stress_interval: 0,
+            strip: release,
             keep_c_path: None,
         }
     }
@@ -94,20 +101,20 @@ pub fn compile_source_to_native(
         source.to_owned()
     };
 
-    let module = lower_source(filename, source, source_kind, goal).map_err(|e| NativeBuildError {
-        message: format!("AOT IR lowering failed: {e}"),
-    })?;
+    let module =
+        lower_source(filename, source, source_kind, goal).map_err(|e| NativeBuildError {
+            message: format!("AOT IR lowering failed: {e}"),
+        })?;
 
     let c_cfg = CBackendConfig {
         emit_main: true,
         fallback_js_source: Some(fallback_js),
         gc_stress_interval: config.gc_stress_interval,
     };
-    let c_output = compile_with_backend(&module, &CBackend::new(c_cfg)).map_err(|e| {
-        NativeBuildError {
+    let c_output =
+        compile_with_backend(&module, &CBackend::new(c_cfg)).map_err(|e| NativeBuildError {
             message: format!("CBackend emission failed: {e}"),
-        }
-    })?;
+        })?;
 
     let c_source_path = config
         .keep_c_path
@@ -142,11 +149,21 @@ pub fn compile_source_to_native(
     cflags.push("-Wno-unused-function".to_owned());
     cflags.push("-Wno-unused-label".to_owned());
     cflags.push(format!("-I{}", config.abi_include_dir.display()));
+    // Drop the parts of the static ABI library and the generated C the
+    // program never reaches.
+    cflags.push("-ffunction-sections".to_owned());
+    cflags.push("-fdata-sections".to_owned());
+
+    let mut linker_args = vec!["-Wl,--gc-sections".to_owned()];
+    if config.strip {
+        linker_args.push("-Wl,--strip-all".to_owned());
+    }
 
     let mut cmd = Command::new(&config.cc);
     cmd.args(&cflags)
         .arg(&c_source_path)
         .arg(&config.abi_static_lib)
+        .args(&linker_args)
         .args(["-lm", "-lpthread", "-ldl", "-o"])
         .arg(output_exe);
 

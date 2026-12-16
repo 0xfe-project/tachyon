@@ -965,10 +965,8 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let suite = std::env::temp_dir().join(format!(
-            "tachyon-test262-{}-{unique}",
-            std::process::id()
-        ));
+        let suite =
+            std::env::temp_dir().join(format!("tachyon-test262-{}-{unique}", std::process::id()));
         let relative = PathBuf::from("test/parse-negative.js");
         fs::create_dir_all(suite.join("test")).unwrap();
         fs::write(

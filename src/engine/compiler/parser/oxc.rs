@@ -4,49 +4,46 @@
 //! register lowering. OXC nodes emit the same IrOp operations as the QuickJS
 //! parser; no statement/expression compatibility IR is introduced.
 
+#![allow(dead_code)]
+
 use crate::engine::api::error::{Error, ErrorKind};
 use crate::engine::code::bytecode::{Instruction, IteratorCallKind};
 use crate::engine::code::function::metadata::FunctionKind as BytecodeFunctionKind;
+use crate::engine::code::module::{
+    MODULE_DEFAULT_BINDING_NAME, ModuleExportTarget, ModuleImportAttribute, ModuleImportAttributes,
+    ModuleImportName, ModuleRequest, ModuleRequestIndex, ModuleStarExport,
+};
 use crate::engine::compiler::lexer::Span;
+use crate::engine::compiler::model::bindings::{
+    BindingId, BindingKind, BindingStorage, IrAnnexBinding,
+};
 use crate::engine::compiler::model::ir::function::{
     FunctionIrOptions, FunctionKind, FunctionSourceInfo, ParentLink, SuperCapabilities,
 };
 use crate::engine::compiler::model::ir::{CallArguments, IdentifierAccess, IrConstant, IrOp};
+use crate::engine::compiler::model::scope::ScopeKind;
+use crate::engine::compiler::module;
+use crate::engine::compiler::names::NameId;
 use crate::engine::compiler::parser::builder::FunctionBuilder;
 use crate::engine::compiler::parser::context::{
     BreakControlKind, ModuleDeclarationExport, Parser, StatementCompletion,
 };
-use crate::engine::compiler::module;
-use crate::engine::code::module::{
-    MODULE_DEFAULT_BINDING_NAME, ModuleExportTarget, ModuleImportAttribute,
-    ModuleImportAttributes, ModuleImportName, ModuleRequest, ModuleRequestIndex, ModuleStarExport,
-};
-use crate::engine::compiler::model::bindings::{
-    BindingKind, BindingStorage, BindingId, IrAnnexBinding,
-};
-use crate::engine::compiler::model::scope::ScopeKind;
 use crate::engine::value::{JsString, PrimitiveValue as Value};
-use crate::engine::compiler::names::NameId;
-use crate::source::{SourceLocator, SourceLocation, SourceOffset, SourceSpan};
+use crate::source::{SourceLocation, SourceLocator, SourceOffset, SourceSpan};
 use tachyon_frontend::oxc::ast::ast::*;
 use tachyon_frontend::oxc::span::GetSpan;
 
 /// Role a class member plays in the class-definition protocol. The next
 /// `lower_oxc_function` call consumes it: class constructors must be created
 /// with their flags before the member body is lowered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub(in crate::engine::compiler) enum OxcClassFunctionRole {
+    #[default]
     NotInClass,
     ClassMethod,
     BaseConstructor,
     DerivedConstructor,
     PrivateClassMethod,
-}
-
-impl Default for OxcClassFunctionRole {
-    fn default() -> Self {
-        Self::NotInClass
-    }
 }
 
 /// Class aggregate-initializer bookkeeping, mirroring the old frontend's
@@ -125,13 +122,19 @@ impl<'source> Parser<'source> {
                 .index()
                 .map_err(|error| Error::internal(error.to_string()))?;
             let _ = self.source_index.set(built);
-            self.source_index.get().expect("source_index just initialized")
+            self.source_index
+                .get()
+                .expect("source_index just initialized")
         };
         let point = index
             .locate_byte_offset_with_hint(offset, self.source_cursor_hint.get())
             .map_err(|error| Error::internal(error.to_string()))?;
         self.source_cursor_hint.set(Some((offset, point)));
-        Ok(SourceLocation::new(offset, point.line + 1, point.column + 1))
+        Ok(SourceLocation::new(
+            offset,
+            point.line + 1,
+            point.column + 1,
+        ))
     }
 
     fn oxc_span(&self, span: tachyon_frontend::oxc::span::Span) -> Result<Span, Error> {
@@ -174,7 +177,7 @@ impl<'source> Parser<'source> {
             }
             if source[offset..].starts_with("//") {
                 let end = source[offset..]
-                    .find(|c: char| c == '\n' || c == '\r')
+                    .find(['\n', '\r'])
                     .unwrap_or(source.len() - offset);
                 offset += end;
                 continue;
@@ -182,9 +185,7 @@ impl<'source> Parser<'source> {
             // Skip the static modifier (class methods).
             if source[offset..].starts_with("static")
                 && !source[offset + "static".len()..]
-                    .starts_with(|c: char| {
-                        c.is_ascii_alphanumeric() || c == '_' || c == '$'
-                    })
+                    .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$')
             {
                 offset += "static".len();
                 continue;
@@ -193,9 +194,7 @@ impl<'source> Parser<'source> {
         }
         if source[offset..].starts_with("async")
             && !source[offset + "async".len()..]
-                .starts_with(|c: char| {
-                    c.is_ascii_alphanumeric() || c == '_' || c == '$'
-                })
+                .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$')
         {
             let start = offset as u32;
             Ok(Some(tachyon_frontend::oxc::span::Span::new(
@@ -393,22 +392,22 @@ impl<'source> Parser<'source> {
             }
             Statement::ClassDeclaration(class) => self.lower_oxc_class(class, false),
             Statement::ForStatement(statement) => self.lower_oxc_for(statement, completion),
-            Statement::ForInStatement(statement) => {
-                self.lower_oxc_for_in(statement, completion)
-            }
-            Statement::ForOfStatement(statement) => {
-                self.lower_oxc_for_of(statement, completion)
-            }
-            Statement::SwitchStatement(statement) => {
-                self.lower_oxc_switch(statement, completion)
-            }
+            Statement::ForInStatement(statement) => self.lower_oxc_for_in(statement, completion),
+            Statement::ForOfStatement(statement) => self.lower_oxc_for_of(statement, completion),
+            Statement::SwitchStatement(statement) => self.lower_oxc_switch(statement, completion),
             Statement::TryStatement(statement) => self.lower_oxc_try(statement, completion),
             Statement::BreakStatement(statement) => {
-                let label = statement.label.as_ref().map(|l| self.names.intern(l.name.as_str()));
+                let label = statement
+                    .label
+                    .as_ref()
+                    .map(|l| self.names.intern(l.name.as_str()));
                 self.lower_oxc_loop_jump(statement.span, false, label)
             }
             Statement::ContinueStatement(statement) => {
-                let label = statement.label.as_ref().map(|l| self.names.intern(l.name.as_str()));
+                let label = statement
+                    .label
+                    .as_ref()
+                    .map(|l| self.names.intern(l.name.as_str()));
                 self.lower_oxc_loop_jump(statement.span, true, label)
             }
             Statement::LabeledStatement(statement) => {
@@ -460,10 +459,12 @@ impl<'source> Parser<'source> {
                 match function.kind {
                     FunctionKind::Ordinary | FunctionKind::Method => break true,
                     FunctionKind::Arrow => cursor = function.parent.map(|parent| parent.function),
-                    FunctionKind::Eval(crate::engine::code::function::metadata::EvalKind::Direct) => {
-                        let nt = self.names.intern(
-                            crate::engine::compiler::pseudo_binding::NEW_TARGET_LOCAL_NAME,
-                        );
+                    FunctionKind::Eval(
+                        crate::engine::code::function::metadata::EvalKind::Direct,
+                    ) => {
+                        let nt = self
+                            .names
+                            .intern(crate::engine::compiler::pseudo_binding::NEW_TARGET_LOCAL_NAME);
                         break function
                             .binding_from_scope(function.var_scope, nt)
                             .is_some();
@@ -477,9 +478,8 @@ impl<'source> Parser<'source> {
                     span,
                 ));
             }
-            let name = self.oxc_pseudo_name(
-                crate::engine::compiler::pseudo_binding::NEW_TARGET_LOCAL_NAME,
-            );
+            let name = self
+                .oxc_pseudo_name(crate::engine::compiler::pseudo_binding::NEW_TARGET_LOCAL_NAME);
             self.emit_identifier(name, span, IdentifierAccess::Get)?;
             return Ok(());
         }
@@ -529,9 +529,7 @@ impl<'source> Parser<'source> {
             let existing = self
                 .current_ir()
                 .binding_id_in_scope(scope, name)
-                .ok_or_else(|| {
-                    Error::internal("module import has no body-scope binding record")
-                })?;
+                .ok_or_else(|| Error::internal("module import has no body-scope binding record"))?;
             if self.current_ir().bindings[existing.0].storage
                 != BindingStorage::Module(module_binding)
             {
@@ -546,10 +544,7 @@ impl<'source> Parser<'source> {
                 .ok_or_else(|| Error::internal("module lexical binding moved"))?;
             binding.declaration_scope = scope;
             binding.declaration_span = Some(span);
-            self.add_module_binding(
-                name,
-                module::ModuleDeclarationOrigin::Lexical { is_const },
-            )?;
+            self.add_module_binding(name, module::ModuleDeclarationOrigin::Lexical { is_const })?;
             self.export_module_declaration(name, module_binding, span)?;
             return Ok(());
         }
@@ -587,10 +582,8 @@ impl<'source> Parser<'source> {
         if declaration.import_kind == ImportOrExportKind::Type {
             return self.oxc_unsupported(declaration.span, "type-only imports");
         }
-        let request = self.add_oxc_module_request(
-            &declaration.source,
-            declaration.with_clause.as_deref(),
-        )?;
+        let request =
+            self.add_oxc_module_request(&declaration.source, declaration.with_clause.as_deref())?;
         let mut imports: Vec<(module::ModuleBindingId, ModuleImportName)> = Vec::new();
         if let Some(specifiers) = &declaration.specifiers {
             for specifier in specifiers {
@@ -598,9 +591,16 @@ impl<'source> Parser<'source> {
                     ImportDeclarationSpecifier::ImportDefaultSpecifier(specifier) => {
                         let (name, span, diagnostic_span) =
                             self.oxc_module_local_binding_parts(&specifier.local)?;
-                        let binding =
-                            self.register_module_import_binding(name, span, diagnostic_span, false)?;
-                        imports.push((binding, ModuleImportName::Name(JsString::from_static("default"))));
+                        let binding = self.register_module_import_binding(
+                            name,
+                            span,
+                            diagnostic_span,
+                            false,
+                        )?;
+                        imports.push((
+                            binding,
+                            ModuleImportName::Name(JsString::from_static("default")),
+                        ));
                     }
                     ImportDeclarationSpecifier::ImportNamespaceSpecifier(specifier) => {
                         let (name, span, diagnostic_span) =
@@ -613,23 +613,29 @@ impl<'source> Parser<'source> {
                         let import_name = self.oxc_module_exported_name(&specifier.imported)?;
                         let (name, span, diagnostic_span) =
                             self.oxc_module_local_binding_parts(&specifier.local)?;
-                        let binding =
-                            self.register_module_import_binding(name, span, diagnostic_span, false)?;
+                        let binding = self.register_module_import_binding(
+                            name,
+                            span,
+                            diagnostic_span,
+                            false,
+                        )?;
                         imports.push((binding, ModuleImportName::Name(import_name)));
                     }
                 }
             }
         }
         let module = self.module_ir_mut()?;
-        module.imports.extend(
-            imports
-                .into_iter()
-                .map(|(binding, import_name)| module::IrModuleImport {
-                    request,
-                    import_name,
-                    binding,
-                }),
-        );
+        module
+            .imports
+            .extend(
+                imports
+                    .into_iter()
+                    .map(|(binding, import_name)| module::IrModuleImport {
+                        request,
+                        import_name,
+                        binding,
+                    }),
+            );
         Ok(())
     }
 
@@ -643,28 +649,26 @@ impl<'source> Parser<'source> {
         }
         if let Some(exported) = &declaration.declaration {
             return match exported {
-                Declaration::VariableDeclaration(variable) => {
-                    self.with_oxc_module_declaration_export(
-                        ModuleDeclarationExport::Named,
-                        |parser| parser.lower_oxc_variable_declaration(variable),
-                    )
-                }
+                Declaration::VariableDeclaration(variable) => self
+                    .with_oxc_module_declaration_export(ModuleDeclarationExport::Named, |parser| {
+                        parser.lower_oxc_variable_declaration(variable)
+                    }),
                 Declaration::FunctionDeclaration(function) => self
                     .lower_oxc_module_function_declaration(
                         function,
                         ModuleDeclarationExport::Named,
                     ),
                 Declaration::ClassDeclaration(class) => self
-                    .with_oxc_module_declaration_export(
-                        ModuleDeclarationExport::Named,
-                        |parser| parser.lower_oxc_class(class, false),
-                    ),
+                    .with_oxc_module_declaration_export(ModuleDeclarationExport::Named, |parser| {
+                        parser.lower_oxc_class(class, false)
+                    }),
                 _ => self.oxc_unsupported(exported.span(), "this exported declaration"),
             };
         }
         match &declaration.source {
             Some(source) => {
-                let request = self.add_oxc_module_request(source, declaration.with_clause.as_deref())?;
+                let request =
+                    self.add_oxc_module_request(source, declaration.with_clause.as_deref())?;
                 for specifier in &declaration.specifiers {
                     // With a `from` clause the local position names the
                     // imported binding: an IdentifierName (including
@@ -725,10 +729,8 @@ impl<'source> Parser<'source> {
             }
             _ => {
                 let Some(expression) = declaration.declaration.as_expression() else {
-                    return self.oxc_unsupported(
-                        declaration.declaration.span(),
-                        "this default export",
-                    );
+                    return self
+                        .oxc_unsupported(declaration.declaration.span(), "this default export");
                 };
                 self.lower_oxc_expression(expression)?;
                 if oxc_is_anonymous_function_definition(expression) {
@@ -752,9 +754,11 @@ impl<'source> Parser<'source> {
                         false,
                         false,
                     )?;
-                    self.module_ir_mut()?.binding_id(default_name).ok_or_else(|| {
-                        Error::internal("default module binding was not registered")
-                    })?
+                    self.module_ir_mut()?
+                        .binding_id(default_name)
+                        .ok_or_else(|| {
+                            Error::internal("default module binding was not registered")
+                        })?
                 };
                 self.emit_identifier(default_name, declaration_span, IdentifierAccess::Initialize)?;
                 let actual_name = self.module_ir_mut()?.binding(binding)?.name;
@@ -772,10 +776,8 @@ impl<'source> Parser<'source> {
         &mut self,
         declaration: &ExportAllDeclaration<'_>,
     ) -> Result<(), Error> {
-        let request = self.add_oxc_module_request(
-            &declaration.source,
-            declaration.with_clause.as_deref(),
-        )?;
+        let request =
+            self.add_oxc_module_request(&declaration.source, declaration.with_clause.as_deref())?;
         match &declaration.exported {
             Some(exported) => {
                 // Pinned QuickJS 2026-06-04 accepts IdentifierName here,
@@ -873,10 +875,7 @@ impl<'source> Parser<'source> {
     /// Exported/imported name position: IdentifierName verbatim, or a string
     /// literal decoded with the QuickJS lexer and rejected on unpaired
     /// surrogates.
-    fn oxc_module_exported_name(
-        &mut self,
-        name: &ModuleExportName<'_>,
-    ) -> Result<JsString, Error> {
+    fn oxc_module_exported_name(&mut self, name: &ModuleExportName<'_>) -> Result<JsString, Error> {
         match name {
             ModuleExportName::IdentifierName(identifier) => {
                 Ok(JsString::try_from_utf8(identifier.name.as_str())?)
@@ -908,11 +907,11 @@ impl<'source> Parser<'source> {
         let mut offset = after.end.byte_offset;
         while offset < source.len() {
             let rest = &source[offset..];
-            if let Some(character) = rest.chars().next() {
-                if character.is_whitespace() {
-                    offset += character.len_utf8();
-                    continue;
-                }
+            if let Some(character) = rest.chars().next()
+                && character.is_whitespace()
+            {
+                offset += character.len_utf8();
+                continue;
             }
             if rest.starts_with("//") {
                 offset = rest
@@ -986,7 +985,11 @@ impl<'source> Parser<'source> {
         };
         // Module code is strict: a `yield`-named function declaration is
         // rejected the same way as in strict script code.
-        if function.id.as_ref().is_some_and(|id| id.name.as_str() == "yield") {
+        if function
+            .id
+            .as_ref()
+            .is_some_and(|id| id.name.as_str() == "yield")
+        {
             return Err(Error::syntax("function name expected", declaration_span));
         }
         // QuickJS reports the redefinition from the token that follows the
@@ -1086,9 +1089,7 @@ impl<'source> Parser<'source> {
         if export != ModuleDeclarationExport::None {
             let export_name = match export {
                 ModuleDeclarationExport::None => unreachable!(),
-                ModuleDeclarationExport::Named => {
-                    JsString::try_from_utf8(self.names.name(name))?
-                }
+                ModuleDeclarationExport::Named => JsString::try_from_utf8(self.names.name(name))?,
                 ModuleDeclarationExport::Default => JsString::from_static("default"),
             };
             self.module_ir_mut()?
@@ -1118,9 +1119,9 @@ impl<'source> Parser<'source> {
                 false,
                 false,
             )?;
-            self.module_ir_mut()?.binding_id(default_name).ok_or_else(|| {
-                Error::internal("default module binding was not registered")
-            })?
+            self.module_ir_mut()?
+                .binding_id(default_name)
+                .ok_or_else(|| Error::internal("default module binding was not registered"))?
         };
         let display_name = match &class.id {
             Some(identifier) => JsString::try_from_utf8(identifier.name.as_str())?,
@@ -1321,7 +1322,7 @@ impl<'source> Parser<'source> {
             kind: BreakControlKind::RegularStatement,
             label_name: Some(label_str),
             scope,
-            entry_depth: entry_depth,
+            entry_depth,
             drop_count: 0,
             break_jumps: Vec::new(),
             continue_jumps: Vec::new(),
@@ -1345,7 +1346,11 @@ impl<'source> Parser<'source> {
             self.lower_oxc_statement(&statement.body, completion)
         };
 
-        let control = self.current_ir_mut().context.break_controls.pop()
+        let control = self
+            .current_ir_mut()
+            .context
+            .break_controls
+            .pop()
             .expect("labelled block control");
         let end = self.current_ir().ops.len();
         for jump in control.break_jumps {
@@ -1354,24 +1359,16 @@ impl<'source> Parser<'source> {
         result
     }
 
-
-    fn lower_oxc_template_literal(
-        &mut self,
-        template: &TemplateLiteral<'_>,
-    ) -> Result<(), Error> {
+    fn lower_oxc_template_literal(&mut self, template: &TemplateLiteral<'_>) -> Result<(), Error> {
         let quasis = &template.quasis;
         let expressions = &template.expressions;
         let head = &quasis[0];
-        let head_cooked = head
-            .value
-            .cooked
-            .as_deref()
-            .ok_or_else(|| {
-                Error::syntax(
-                    "malformed escape sequence in string literal",
-                    self.oxc_span(head.span).unwrap_or_default(),
-                )
-            })?;
+        let head_cooked = head.value.cooked.as_deref().ok_or_else(|| {
+            Error::syntax(
+                "malformed escape sequence in string literal",
+                self.oxc_span(head.span).unwrap_or_default(),
+            )
+        })?;
         self.emit_atom_string(JsString::try_from_utf8(head_cooked)?)?;
         if head.tail {
             return Ok(());
@@ -1418,12 +1415,10 @@ impl<'source> Parser<'source> {
         );
         self.lower_oxc_expression(&tagged.tag)?;
         if method {
-            let last = self
-                .current_ir()
-                .ops
-                .len()
-                .checked_sub(1)
-                .ok_or_else(|| Error::internal("tagged template member emitted no operation"))?;
+            let last =
+                self.current_ir().ops.len().checked_sub(1).ok_or_else(|| {
+                    Error::internal("tagged template member emitted no operation")
+                })?;
             match &mut self.current_ir_mut().ops[last].op {
                 IrOp::Bytecode(Instruction::GetField(key)) => {
                     let key = *key;
@@ -1530,7 +1525,6 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-
     fn lower_oxc_for_in(
         &mut self,
         statement: &ForInStatement<'_>,
@@ -1567,6 +1561,7 @@ impl<'source> Parser<'source> {
     /// fragment: the head assignment code is emitted before the enumerated
     /// expression, then skipped on first entry; each `done == false` edge
     /// jumps back into it with the yielded value above the retained record.
+    #[allow(clippy::too_many_arguments)]
     fn lower_oxc_for_in_of(
         &mut self,
         is_for_in: bool,
@@ -1707,7 +1702,9 @@ impl<'source> Parser<'source> {
                     if !is_sloppy_var_ident {
                         let loop_kind = if is_for_in { "in" } else { "of" };
                         return Err(Error::syntax(
-                            format!("a declaration in the head of a for-{loop_kind} loop can't have an initializer"),
+                            format!(
+                                "a declaration in the head of a for-{loop_kind} loop can't have an initializer"
+                            ),
                             self.oxc_span(init.span())?,
                         ));
                     }
@@ -1723,14 +1720,8 @@ impl<'source> Parser<'source> {
                             }
                             VariableDeclarationKind::Let | VariableDeclarationKind::Const => {
                                 let is_const = decl.kind == VariableDeclarationKind::Const;
-                                self.register_lexical_binding(
-                                    name, span, span, is_const, false,
-                                )?;
-                                self.emit_identifier(
-                                    name,
-                                    span,
-                                    IdentifierAccess::Initialize,
-                                )?;
+                                self.register_lexical_binding(name, span, span, is_const, false)?;
+                                self.emit_identifier(name, span, IdentifierAccess::Initialize)?;
                             }
                             VariableDeclarationKind::Using
                             | VariableDeclarationKind::AwaitUsing => {
@@ -1850,7 +1841,7 @@ impl<'source> Parser<'source> {
                 seen_default = true;
             }
         }
-        let n_cases = statement.cases.len();
+        let _n_cases = statement.cases.len();
         let mut test_positions = Vec::new(); // (case_idx, start_op, if_false_op, goto_op)
         for (i, case) in statement.cases.iter().enumerate() {
             let Some(test) = &case.test else { continue };
@@ -1948,10 +1939,12 @@ impl<'source> Parser<'source> {
 
         if let Some(handler) = &statement.handler {
             let catch_scope = self.push_scope(ScopeKind::Catch);
-            self.current_ir_mut().ops.push(crate::engine::compiler::model::ir::SpannedIrOp {
-                op: IrOp::PrepareCatchScope(catch_scope),
-                pc_site: None,
-            });
+            self.current_ir_mut()
+                .ops
+                .push(crate::engine::compiler::model::ir::SpannedIrOp {
+                    op: IrOp::PrepareCatchScope(catch_scope),
+                    pc_site: None,
+                });
             // The jump skips the Catch-scope EnterScope while still using
             // that scope's statically allocated bindings.
             let catch_target = self.current_ir().ops.len() - 1;
@@ -1964,10 +1957,11 @@ impl<'source> Parser<'source> {
                         if self.current_ir().strict
                             && matches!(identifier.name.as_str(), "eval" | "arguments")
                         {
-                            let end_span = self.oxc_span(tachyon_frontend::oxc::span::Span::new(
-                                identifier.span.end,
-                                identifier.span.end,
-                            ))?;
+                            let end_span =
+                                self.oxc_span(tachyon_frontend::oxc::span::Span::new(
+                                    identifier.span.end,
+                                    identifier.span.end,
+                                ))?;
                             return Err(Error::syntax(
                                 "invalid variable name in strict mode",
                                 end_span,
@@ -1975,7 +1969,9 @@ impl<'source> Parser<'source> {
                         }
                         let name = self.names.intern(identifier.name.as_str());
                         self.register_lexical_binding(name, span, span, false, false)?;
-                        let binding = self.current_ir().binding_id_in_scope(catch_scope, name)
+                        let binding = self
+                            .current_ir()
+                            .binding_id_in_scope(catch_scope, name)
                             .ok_or_else(|| Error::internal("catch binding missing"))?;
                         self.current_ir_mut().bindings[binding.0].is_catch_parameter = true;
                         self.emit_identifier(name, span, IdentifierAccess::Initialize)?;
@@ -2168,7 +2164,6 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-
     // ─── Binding-pattern lowering ────────────────────────────────────────────
     //
     // These helpers consume the TOS value and emit bindings for all names
@@ -2187,7 +2182,11 @@ impl<'source> Parser<'source> {
     /// Stack after:  ... (value consumed, all targets assigned)
     /// `yield` (and `await` inside modules) lexes as a keyword in strict
     /// code, so it cannot serve as an assignment target identifier there.
-    fn check_strict_reserved_target(&mut self, name: &str, span: tachyon_frontend::oxc::span::Span) -> Result<(), Error> {
+    fn check_strict_reserved_target(
+        &mut self,
+        name: &str,
+        span: tachyon_frontend::oxc::span::Span,
+    ) -> Result<(), Error> {
         if self.current_ir().strict && name == "yield" {
             return Err(Error::syntax(
                 "unexpected token in expression: 'yield'",
@@ -2237,7 +2236,9 @@ impl<'source> Parser<'source> {
                     // { key: target } = x  (maybe computed)
                     if prop_prop.computed {
                         self.emit_instruction(Instruction::Dup)?;
-                        let key_expr = prop_prop.name.as_expression()
+                        let key_expr = prop_prop
+                            .name
+                            .as_expression()
                             .ok_or_else(|| Error::internal("computed assignment target key"))?;
                         self.lower_oxc_expression(key_expr)?;
                         self.emit_instruction(Instruction::GetArrayEl)?;
@@ -2245,8 +2246,13 @@ impl<'source> Parser<'source> {
                         let key_str = match &prop_prop.name {
                             PropertyKey::StaticIdentifier(id) => id.name.as_str().to_owned(),
                             PropertyKey::StringLiteral(s) => s.value.as_str().to_owned(),
-                            PropertyKey::NumericLiteral(n) => n.raw.as_deref().unwrap_or("0").to_owned(),
-                            _ => return self.oxc_unsupported(prop_prop.span, "this assignment target key"),
+                            PropertyKey::NumericLiteral(n) => {
+                                n.raw.as_deref().unwrap_or("0").to_owned()
+                            }
+                            _ => {
+                                return self
+                                    .oxc_unsupported(prop_prop.span, "this assignment target key");
+                            }
                         };
                         let key = self.add_constant(IrConstant::Primitive(Value::String(
                             JsString::try_from_utf8(&key_str)?,
@@ -2353,7 +2359,7 @@ impl<'source> Parser<'source> {
             AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(def) => {
                 self.emit_instruction(Instruction::Dup)?;
                 self.emit_instruction(Instruction::Undefined)?;
-                        self.emit_instruction(Instruction::StrictEq)?;
+                self.emit_instruction(Instruction::StrictEq)?;
                 let skip = self.emit_instruction(Instruction::IfFalse(u32::MAX))?;
                 self.emit_instruction(Instruction::Drop)?;
                 self.lower_oxc_expression(&def.init)?;
@@ -2363,7 +2369,8 @@ impl<'source> Parser<'source> {
             }
             other => {
                 // Simple assignment target (identifier or member)
-                let target = other.as_simple_assignment_target()
+                let target = other
+                    .as_simple_assignment_target()
                     .ok_or_else(|| Error::internal("non-simple assignment target in pattern"))?;
                 match target {
                     SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
@@ -2419,7 +2426,10 @@ impl<'source> Parser<'source> {
                         })?;
                     }
                     _ => {
-                        return self.oxc_unsupported(target.span(), "this destructuring assignment target");
+                        return self.oxc_unsupported(
+                            target.span(),
+                            "this destructuring assignment target",
+                        );
                     }
                 }
             }
@@ -2428,10 +2438,7 @@ impl<'source> Parser<'source> {
     }
 
     /// Assign TOS value to an AssignmentTarget, consuming TOS.
-    fn lower_oxc_assignment_target(
-        &mut self,
-        target: &AssignmentTarget<'_>,
-    ) -> Result<(), Error> {
+    fn lower_oxc_assignment_target(&mut self, target: &AssignmentTarget<'_>) -> Result<(), Error> {
         match target {
             AssignmentTarget::AssignmentTargetIdentifier(id) => {
                 self.check_strict_reserved_target(id.name.as_str(), id.span)?;
@@ -2508,6 +2515,7 @@ impl<'source> Parser<'source> {
     }
 
     /// Recursively collect (name-string, span) pairs bound by a pattern.
+    #[allow(dead_code)]
     fn collect_bound_names(
         &mut self,
         pattern: &BindingPattern<'_>,
@@ -2549,9 +2557,7 @@ impl<'source> Parser<'source> {
         match &pattern.kind {
             BindingPatternKind::BindingIdentifier(id) => {
                 let span = self.oxc_span(id.span)?;
-                if self.current_ir().strict
-                    && matches!(id.name.as_str(), "eval" | "arguments")
-                {
+                if self.current_ir().strict && matches!(id.name.as_str(), "eval" | "arguments") {
                     return Err(Error::syntax("invalid destructuring target", span));
                 }
                 let name = self.names.intern(id.name.as_str());
@@ -2563,7 +2569,11 @@ impl<'source> Parser<'source> {
                 self.emit_identifier(
                     name,
                     span,
-                    if lexical { IdentifierAccess::Initialize } else { IdentifierAccess::Put },
+                    if lexical {
+                        IdentifierAccess::Initialize
+                    } else {
+                        IdentifierAccess::Put
+                    },
                 )?;
                 Ok(())
             }
@@ -2608,7 +2618,9 @@ impl<'source> Parser<'source> {
                 // stack: ... src
                 self.emit_instruction(Instruction::Dup)?;
                 // stack: ... src src
-                let key_expr = property.key.as_expression()
+                let key_expr = property
+                    .key
+                    .as_expression()
                     .ok_or_else(|| Error::internal("computed binding key is not an expression"))?;
                 self.lower_oxc_expression(key_expr)?;
                 // stack: ... src src key
@@ -2624,7 +2636,9 @@ impl<'source> Parser<'source> {
                     PropertyKey::NumericLiteral(n) => n.raw.as_deref().unwrap_or("0").to_owned(),
                     other => match other.as_expression() {
                         Some(Expression::StringLiteral(s)) => s.value.as_str().to_owned(),
-                        Some(Expression::NumericLiteral(n)) => n.raw.as_deref().unwrap_or("0").to_owned(),
+                        Some(Expression::NumericLiteral(n)) => {
+                            n.raw.as_deref().unwrap_or("0").to_owned()
+                        }
                         _ => return self.oxc_unsupported(property.span, "this object pattern key"),
                     },
                 };
@@ -2701,13 +2715,13 @@ impl<'source> Parser<'source> {
         let skip = self.emit_instruction(Instruction::IfFalse(u32::MAX))?;
         self.emit_instruction(Instruction::Drop)?;
         self.lower_oxc_expression(&def.right)?;
-        if let BindingPatternKind::BindingIdentifier(id) = &def.left.kind {
-            if oxc_is_anonymous_function_definition(&def.right) {
-                let name = self.add_constant(IrConstant::Primitive(Value::String(
-                    JsString::try_from_utf8(id.name.as_str())?,
-                )))?;
-                self.emit_instruction(Instruction::SetName(name))?;
-            }
+        if let BindingPatternKind::BindingIdentifier(id) = &def.left.kind
+            && oxc_is_anonymous_function_definition(&def.right)
+        {
+            let name = self.add_constant(IrConstant::Primitive(Value::String(
+                JsString::try_from_utf8(id.name.as_str())?,
+            )))?;
+            self.emit_instruction(Instruction::SetName(name))?;
         }
         let end = self.current_ir().ops.len();
         self.patch_jump(skip, end)?;
@@ -2785,19 +2799,18 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-
     /// OXC parses iteratively, so an AST can nest far deeper than the
     /// recursive descent QuickJS (and the old parser) would ever produce.
     /// The lowering walk is recursive; charge the parser stack guard so
     /// pathological nesting reports QuickJS's stack-overflow diagnostic
     /// instead of exhausting the native stack.
-    fn oxc_check_lowering_stack(&self, span: tachyon_frontend::oxc::span::Span) -> Result<(), Error> {
+    fn oxc_check_lowering_stack(
+        &self,
+        span: tachyon_frontend::oxc::span::Span,
+    ) -> Result<(), Error> {
         if self.stack_guard.check_physical().is_err() {
             let span = self.oxc_span(span).unwrap_or_default();
-            return Err(Error::syntax(
-                "stack overflow".to_string(),
-                span,
-            ));
+            return Err(Error::syntax("stack overflow".to_string(), span));
         }
         Ok(())
     }
@@ -2806,9 +2819,7 @@ impl<'source> Parser<'source> {
         self.oxc_check_lowering_stack(expression.span())?;
         match expression {
             Expression::NumericLiteral(literal) => {
-                if self.current_ir().strict
-                    && oxc_number_is_legacy_octal(literal.raw.as_deref())
-                {
+                if self.current_ir().strict && oxc_number_is_legacy_octal(literal.raw.as_deref()) {
                     return Err(Error::syntax(
                         "octal literals are deprecated in strict mode",
                         self.oxc_span(literal.span)?,
@@ -2845,17 +2856,12 @@ impl<'source> Parser<'source> {
                 .emit_instruction_at(Instruction::Null, self.oxc_offset(literal.span.start)?)
                 .map(|_| ()),
             Expression::BigIntLiteral(literal) => {
-                let value = crate::engine::value::bigint::JsBigInt::parse_js_string(
-                    literal.value.as_str(),
-                )
-                .map_err(|error| {
-                    let span = self.oxc_span(literal.span())
-                        .unwrap_or_default();
-                    Error::syntax(
-                        format!("invalid BigInt literal: {error}"),
-                        span,
-                    )
-                })?;
+                let value =
+                    crate::engine::value::bigint::JsBigInt::parse_js_string(literal.value.as_str())
+                        .map_err(|error| {
+                            let span = self.oxc_span(literal.span()).unwrap_or_default();
+                            Error::syntax(format!("invalid BigInt literal: {error}"), span)
+                        })?;
                 self.emit_value_at(
                     Value::BigInt(value),
                     Some(self.oxc_offset(literal.span.start)?),
@@ -2867,14 +2873,30 @@ impl<'source> Parser<'source> {
                 let pattern = JsString::try_from_utf8(pattern_text)?;
                 let mut flags_string = String::new();
                 let flags = literal.regex.flags;
-                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::G) { flags_string.push('g'); }
-                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::I) { flags_string.push('i'); }
-                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::M) { flags_string.push('m'); }
-                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::S) { flags_string.push('s'); }
-                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::U) { flags_string.push('u'); }
-                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::Y) { flags_string.push('y'); }
-                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::D) { flags_string.push('d'); }
-                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::V) { flags_string.push('v'); }
+                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::G) {
+                    flags_string.push('g');
+                }
+                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::I) {
+                    flags_string.push('i');
+                }
+                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::M) {
+                    flags_string.push('m');
+                }
+                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::S) {
+                    flags_string.push('s');
+                }
+                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::U) {
+                    flags_string.push('u');
+                }
+                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::Y) {
+                    flags_string.push('y');
+                }
+                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::D) {
+                    flags_string.push('d');
+                }
+                if flags.contains(tachyon_frontend::oxc::ast::ast::RegExpFlags::V) {
+                    flags_string.push('v');
+                }
                 let flags = JsString::try_from_utf8(&flags_string)?;
                 let program = tachyon_regexp::compile(
                     &pattern.utf16_units().collect::<Vec<_>>(),
@@ -2887,9 +2909,9 @@ impl<'source> Parser<'source> {
                         | tachyon_regexp::CompileErrorKind::TooManyCaptures
                         | tachyon_regexp::CompileErrorKind::TooManyRegisters => ErrorKind::Syntax,
                     };
-                    let message = tachyon_regexp::javascript_compile_error_message(&error).to_owned();
-                    let span = self.oxc_span(literal.span())
-                        .unwrap_or_default();
+                    let message =
+                        tachyon_regexp::javascript_compile_error_message(&error).to_owned();
+                    let span = self.oxc_span(literal.span()).unwrap_or_default();
                     Error::new(kind, message).with_span(span)
                 })?;
                 let constant = self.add_constant(IrConstant::RegExp {
@@ -2903,7 +2925,8 @@ impl<'source> Parser<'source> {
                 .map(|_| ())
             }
             Expression::Identifier(identifier) => {
-                if identifier.name.as_str() == "arguments" && self.current_ir().arguments_forbidden {
+                if identifier.name.as_str() == "arguments" && self.current_ir().arguments_forbidden
+                {
                     return Err(Error::syntax(
                         "'arguments' identifier is not allowed in class field initializer",
                         self.oxc_span(identifier.span)?,
@@ -2929,9 +2952,13 @@ impl<'source> Parser<'source> {
                         self.oxc_span(identifier.span)?,
                     ));
                 }
-                if self.current_ir().strict && oxc_is_strict_reserved_word(identifier.name.as_str()) {
+                if self.current_ir().strict && oxc_is_strict_reserved_word(identifier.name.as_str())
+                {
                     return Err(Error::syntax(
-                        format!("unexpected token in expression: '{}'", identifier.name.as_str()),
+                        format!(
+                            "unexpected token in expression: '{}'",
+                            identifier.name.as_str()
+                        ),
                         self.oxc_span(identifier.span)?,
                     ));
                 }
@@ -2944,9 +2971,8 @@ impl<'source> Parser<'source> {
                     || self.current_ir().derived_class_constructor
                 {
                     let span = self.oxc_span(expression.span)?;
-                    let name = self.oxc_pseudo_name(
-                        crate::engine::compiler::pseudo_binding::THIS_LOCAL_NAME,
-                    );
+                    let name = self
+                        .oxc_pseudo_name(crate::engine::compiler::pseudo_binding::THIS_LOCAL_NAME);
                     self.emit_identifier(name, span, IdentifierAccess::Get)?;
                 } else {
                     self.emit_instruction_at(
@@ -2997,11 +3023,12 @@ impl<'source> Parser<'source> {
                 }
                 self.lower_oxc_expression(&expression.left)?;
                 self.emit_instruction(Instruction::Dup)?;
-                let jump = self.emit_instruction(if expression.operator == LogicalOperator::And {
-                    Instruction::IfFalse(u32::MAX)
-                } else {
-                    Instruction::IfTrue(u32::MAX)
-                })?;
+                let jump =
+                    self.emit_instruction(if expression.operator == LogicalOperator::And {
+                        Instruction::IfFalse(u32::MAX)
+                    } else {
+                        Instruction::IfTrue(u32::MAX)
+                    })?;
                 self.emit_instruction(Instruction::Drop)?;
                 self.lower_oxc_expression(&expression.right)?;
                 let end = self.current_ir().ops.len();
@@ -3028,13 +3055,8 @@ impl<'source> Parser<'source> {
                             if self.oxc_is_super_expression(&member.object) {
                                 let span = self.oxc_span(member.span)?;
                                 self.lower_oxc_super_base(span)?;
-                                let key = JsString::try_from_utf8(
-                                    member.property.name.as_str(),
-                                )?;
-                                self.emit_atom_string_at(
-                                    key,
-                                    self.oxc_offset(member.span.start)?,
-                                )?;
+                                let key = JsString::try_from_utf8(member.property.name.as_str())?;
+                                self.emit_atom_string_at(key, self.oxc_offset(member.span.start)?)?;
                                 self.emit_instruction(Instruction::ThrowDeleteSuper)?;
                                 return Ok(());
                             }
@@ -3060,10 +3082,11 @@ impl<'source> Parser<'source> {
                         Expression::Identifier(identifier) => {
                             let span = self.oxc_span(identifier.span)?;
                             if self.current_ir().strict {
-                                let end_span = self.oxc_span(tachyon_frontend::oxc::span::Span::new(
-                                    expression.span.end,
-                                    expression.span.end,
-                                ))?;
+                                let end_span =
+                                    self.oxc_span(tachyon_frontend::oxc::span::Span::new(
+                                        expression.span.end,
+                                        expression.span.end,
+                                    ))?;
                                 return Err(Error::syntax(
                                     "cannot delete a direct reference in strict mode",
                                     end_span,
@@ -3173,14 +3196,14 @@ impl<'source> Parser<'source> {
                 let dot_pos = self
                     .lexer
                     .source()
-                    .get(expression.object.span().end as usize..expression.property.span.start as usize)
+                    .get(
+                        expression.object.span().end as usize
+                            ..expression.property.span.start as usize,
+                    )
                     .and_then(|s| s.find('.'))
                     .map(|i| expression.object.span().end + i as u32)
                     .unwrap_or(expression.span.start);
-                self.emit_instruction_at(
-                    Instruction::GetField(key),
-                    self.oxc_offset(dot_pos)?,
-                )?;
+                self.emit_instruction_at(Instruction::GetField(key), self.oxc_offset(dot_pos)?)?;
                 Ok(())
             }
             Expression::ComputedMemberExpression(expression) => {
@@ -3208,9 +3231,7 @@ impl<'source> Parser<'source> {
             Expression::ClassExpression(class) => self.lower_oxc_class(class, true),
             Expression::NewExpression(expression) => self.lower_oxc_new(expression),
             Expression::UpdateExpression(expression) => self.lower_oxc_update(expression),
-            Expression::TemplateLiteral(template) => {
-                self.lower_oxc_template_literal(template)
-            }
+            Expression::TemplateLiteral(template) => self.lower_oxc_template_literal(template),
             Expression::TaggedTemplateExpression(template) => {
                 self.lower_oxc_tagged_template(template)
             }
@@ -3221,10 +3242,7 @@ impl<'source> Parser<'source> {
                 } else {
                     self.emit_instruction(Instruction::Undefined)?;
                 }
-                self.emit_instruction_at(
-                    Instruction::Import,
-                    self.oxc_offset(import.span.start)?,
-                )?;
+                self.emit_instruction_at(Instruction::Import, self.oxc_offset(import.span.start)?)?;
                 Ok(())
             }
             Expression::AwaitExpression(expression) => {
@@ -3266,20 +3284,23 @@ impl<'source> Parser<'source> {
     }
 
     fn lower_oxc_assignment(&mut self, expression: &AssignmentExpression<'_>) -> Result<(), Error> {
-        if self.current_ir().strict {
-            if let AssignmentTarget::AssignmentTargetIdentifier(identifier) = &expression.left {
-                if matches!(identifier.name.as_str(), "eval" | "arguments") {
-                    return Err(Error::syntax(
-                        "invalid lvalue in strict mode",
-                        self.oxc_span(identifier.span)?,
-                    ));
-                }
-                if oxc_is_strict_reserved_word(identifier.name.as_str()) {
-                    return Err(Error::syntax(
-                        format!("unexpected token in expression: '{}'", identifier.name.as_str()),
-                        self.oxc_span(identifier.span)?,
-                    ));
-                }
+        if self.current_ir().strict
+            && let AssignmentTarget::AssignmentTargetIdentifier(identifier) = &expression.left
+        {
+            if matches!(identifier.name.as_str(), "eval" | "arguments") {
+                return Err(Error::syntax(
+                    "invalid lvalue in strict mode",
+                    self.oxc_span(identifier.span)?,
+                ));
+            }
+            if oxc_is_strict_reserved_word(identifier.name.as_str()) {
+                return Err(Error::syntax(
+                    format!(
+                        "unexpected token in expression: '{}'",
+                        identifier.name.as_str()
+                    ),
+                    self.oxc_span(identifier.span)?,
+                ));
             }
         }
         // Simple assignment
@@ -3308,7 +3329,9 @@ impl<'source> Parser<'source> {
                         {
                             has_dynamic_env = true;
                         }
-                        if let Some(binding) = self.functions[fn_idx].ir.binding_from_scope(sc, name) {
+                        if let Some(binding) =
+                            self.functions[fn_idx].ir.binding_from_scope(sc, name)
+                        {
                             if !matches!(binding.storage, BindingStorage::Global) {
                                 is_static_local_or_closure = true;
                             }
@@ -3371,7 +3394,7 @@ impl<'source> Parser<'source> {
                     self.lower_oxc_expression(&member.object)?;
                     self.lower_oxc_expression(&expression.right)?;
                     let key = self.add_constant(IrConstant::Primitive(Value::String(
-                        JsString::try_from_utf8(member.property.name.as_str())?
+                        JsString::try_from_utf8(member.property.name.as_str())?,
                     )))?;
                     self.emit_instruction(Instruction::Insert2)?;
                     self.emit_instruction(Instruction::PutField(key))?;
@@ -3467,7 +3490,12 @@ impl<'source> Parser<'source> {
         }
 
         // Logical assignments: &&=, ||=, ??=
-        if matches!(expression.operator, AssignmentOperator::LogicalAnd | AssignmentOperator::LogicalOr | AssignmentOperator::LogicalNullish) {
+        if matches!(
+            expression.operator,
+            AssignmentOperator::LogicalAnd
+                | AssignmentOperator::LogicalOr
+                | AssignmentOperator::LogicalNullish
+        ) {
             match &expression.left {
                 AssignmentTarget::AssignmentTargetIdentifier(identifier) => {
                     let name = self.names.intern(identifier.name.as_str());
@@ -3475,8 +3503,12 @@ impl<'source> Parser<'source> {
                     self.emit_identifier(name, span, IdentifierAccess::Get)?;
                     self.emit_instruction(Instruction::Dup)?;
                     let jump = match expression.operator {
-                        AssignmentOperator::LogicalAnd => self.emit_instruction(Instruction::IfFalse(u32::MAX))?,
-                        AssignmentOperator::LogicalOr => self.emit_instruction(Instruction::IfTrue(u32::MAX))?,
+                        AssignmentOperator::LogicalAnd => {
+                            self.emit_instruction(Instruction::IfFalse(u32::MAX))?
+                        }
+                        AssignmentOperator::LogicalOr => {
+                            self.emit_instruction(Instruction::IfTrue(u32::MAX))?
+                        }
                         AssignmentOperator::LogicalNullish => {
                             self.emit_instruction(Instruction::IsUndefinedOrNull)?;
                             self.emit_instruction(Instruction::IfFalse(u32::MAX))?
@@ -3512,8 +3544,12 @@ impl<'source> Parser<'source> {
                         self.emit_instruction(Instruction::GetSuperValue)?;
                         self.emit_instruction(Instruction::Dup)?;
                         let short_circuit_jump = match expression.operator {
-                            AssignmentOperator::LogicalAnd => self.emit_instruction(Instruction::IfFalse(u32::MAX))?,
-                            AssignmentOperator::LogicalOr => self.emit_instruction(Instruction::IfTrue(u32::MAX))?,
+                            AssignmentOperator::LogicalAnd => {
+                                self.emit_instruction(Instruction::IfFalse(u32::MAX))?
+                            }
+                            AssignmentOperator::LogicalOr => {
+                                self.emit_instruction(Instruction::IfTrue(u32::MAX))?
+                            }
                             AssignmentOperator::LogicalNullish => {
                                 self.emit_instruction(Instruction::IsUndefinedOrNull)?;
                                 self.emit_instruction(Instruction::IfFalse(u32::MAX))?
@@ -3537,7 +3573,7 @@ impl<'source> Parser<'source> {
                     }
                     self.lower_oxc_expression(&member.object)?;
                     let key = self.add_constant(IrConstant::Primitive(Value::String(
-                        JsString::try_from_utf8(member.property.name.as_str())?
+                        JsString::try_from_utf8(member.property.name.as_str())?,
                     )))?;
                     // GetField2 (1,2): obj → obj, old_val
                     self.emit_instruction(Instruction::GetField2(key))?;
@@ -3545,8 +3581,12 @@ impl<'source> Parser<'source> {
                     self.emit_instruction(Instruction::Dup)?;
                     // IfFalse/IfTrue (1,0): consumes dup → obj, old_val
                     let short_circuit_jump = match expression.operator {
-                        AssignmentOperator::LogicalAnd => self.emit_instruction(Instruction::IfFalse(u32::MAX))?,
-                        AssignmentOperator::LogicalOr => self.emit_instruction(Instruction::IfTrue(u32::MAX))?,
+                        AssignmentOperator::LogicalAnd => {
+                            self.emit_instruction(Instruction::IfFalse(u32::MAX))?
+                        }
+                        AssignmentOperator::LogicalOr => {
+                            self.emit_instruction(Instruction::IfTrue(u32::MAX))?
+                        }
                         AssignmentOperator::LogicalNullish => {
                             self.emit_instruction(Instruction::IsUndefinedOrNull)?;
                             self.emit_instruction(Instruction::IfFalse(u32::MAX))?
@@ -3556,8 +3596,8 @@ impl<'source> Parser<'source> {
                     // After IfFalse: depth = entry+2 (obj, old_val)
                     // Assign path (fall-through):
                     self.emit_instruction(Instruction::Drop)?; // drop old_val → entry+1
-                    self.lower_oxc_expression(&expression.right)?;  // → entry+2
-                    self.emit_instruction(Instruction::Insert2)?;    // → entry+3
+                    self.lower_oxc_expression(&expression.right)?; // → entry+2
+                    self.emit_instruction(Instruction::Insert2)?; // → entry+3
                     self.emit_instruction(Instruction::PutField(key))?; // → entry+1
                     let end_goto = self.emit_instruction(Instruction::Goto(u32::MAX))?;
                     // Short-circuit path: depth was entry+2 at IfFalse, reset
@@ -3581,8 +3621,12 @@ impl<'source> Parser<'source> {
                         self.emit_instruction(Instruction::GetSuperValue)?;
                         self.emit_instruction(Instruction::Dup)?;
                         let short_circuit_jump = match expression.operator {
-                            AssignmentOperator::LogicalAnd => self.emit_instruction(Instruction::IfFalse(u32::MAX))?,
-                            AssignmentOperator::LogicalOr => self.emit_instruction(Instruction::IfTrue(u32::MAX))?,
+                            AssignmentOperator::LogicalAnd => {
+                                self.emit_instruction(Instruction::IfFalse(u32::MAX))?
+                            }
+                            AssignmentOperator::LogicalOr => {
+                                self.emit_instruction(Instruction::IfTrue(u32::MAX))?
+                            }
                             AssignmentOperator::LogicalNullish => {
                                 self.emit_instruction(Instruction::IsUndefinedOrNull)?;
                                 self.emit_instruction(Instruction::IfFalse(u32::MAX))?
@@ -3611,8 +3655,12 @@ impl<'source> Parser<'source> {
                     // Dup (1,2): → obj, key, old_val, old_val(dup)
                     self.emit_instruction(Instruction::Dup)?;
                     let short_circuit_jump = match expression.operator {
-                        AssignmentOperator::LogicalAnd => self.emit_instruction(Instruction::IfFalse(u32::MAX))?,
-                        AssignmentOperator::LogicalOr => self.emit_instruction(Instruction::IfTrue(u32::MAX))?,
+                        AssignmentOperator::LogicalAnd => {
+                            self.emit_instruction(Instruction::IfFalse(u32::MAX))?
+                        }
+                        AssignmentOperator::LogicalOr => {
+                            self.emit_instruction(Instruction::IfTrue(u32::MAX))?
+                        }
                         AssignmentOperator::LogicalNullish => {
                             self.emit_instruction(Instruction::IsUndefinedOrNull)?;
                             self.emit_instruction(Instruction::IfFalse(u32::MAX))?
@@ -3622,8 +3670,8 @@ impl<'source> Parser<'source> {
                     // After branch: depth = entry+3 (obj, key, old_val)
                     // Assign path:
                     self.emit_instruction(Instruction::Drop)?; // → entry+2 (obj, key)
-                    self.lower_oxc_expression(&expression.right)?;  // → entry+3
-                    self.emit_instruction(Instruction::Insert3)?;    // → entry+4
+                    self.lower_oxc_expression(&expression.right)?; // → entry+3
+                    self.emit_instruction(Instruction::Insert3)?; // → entry+4
                     self.emit_instruction(Instruction::PutArrayEl)?; // → entry+1 (rhs)
                     let end_goto = self.emit_instruction(Instruction::Goto(u32::MAX))?;
                     // Short-circuit path: reset to entry+3
@@ -3647,12 +3695,17 @@ impl<'source> Parser<'source> {
                         name,
                         span: span_idx,
                         scope,
-                        access: crate::engine::compiler::model::ir::PrivateFieldAccess::GetKeepReceiver,
+                        access:
+                            crate::engine::compiler::model::ir::PrivateFieldAccess::GetKeepReceiver,
                     })?;
                     self.emit_instruction(Instruction::Dup)?;
                     let short_circuit_jump = match expression.operator {
-                        AssignmentOperator::LogicalAnd => self.emit_instruction(Instruction::IfFalse(u32::MAX))?,
-                        AssignmentOperator::LogicalOr => self.emit_instruction(Instruction::IfTrue(u32::MAX))?,
+                        AssignmentOperator::LogicalAnd => {
+                            self.emit_instruction(Instruction::IfFalse(u32::MAX))?
+                        }
+                        AssignmentOperator::LogicalOr => {
+                            self.emit_instruction(Instruction::IfTrue(u32::MAX))?
+                        }
                         AssignmentOperator::LogicalNullish => {
                             self.emit_instruction(Instruction::IsUndefinedOrNull)?;
                             self.emit_instruction(Instruction::IfFalse(u32::MAX))?
@@ -3723,7 +3776,7 @@ impl<'source> Parser<'source> {
                 }
                 self.lower_oxc_expression(&member.object)?;
                 let key = self.add_constant(IrConstant::Primitive(Value::String(
-                    JsString::try_from_utf8(member.property.name.as_str())?
+                    JsString::try_from_utf8(member.property.name.as_str())?,
                 )))?;
                 self.emit_instruction(Instruction::GetField2(key))?;
                 self.lower_oxc_expression(&expression.right)?;
@@ -3807,9 +3860,8 @@ impl<'source> Parser<'source> {
         }
         let name = self.oxc_pseudo_name(crate::engine::compiler::pseudo_binding::THIS_LOCAL_NAME);
         self.emit_identifier(name, span, IdentifierAccess::Get)?;
-        let name = self.oxc_pseudo_name(
-            crate::engine::compiler::pseudo_binding::HOME_OBJECT_LOCAL_NAME,
-        );
+        let name =
+            self.oxc_pseudo_name(crate::engine::compiler::pseudo_binding::HOME_OBJECT_LOCAL_NAME);
         self.emit_identifier(name, span, IdentifierAccess::Get)?;
         self.emit_instruction(Instruction::GetSuper)?;
         Ok(())
@@ -3855,15 +3907,19 @@ impl<'source> Parser<'source> {
                 span,
             ));
         }
-        let name = self.oxc_pseudo_name(
-            crate::engine::compiler::pseudo_binding::ACTIVE_FUNCTION_LOCAL_NAME,
-        );
+        let name = self
+            .oxc_pseudo_name(crate::engine::compiler::pseudo_binding::ACTIVE_FUNCTION_LOCAL_NAME);
         self.emit_identifier(name, span, IdentifierAccess::Get)?;
         self.emit_instruction(Instruction::GetSuper)?;
-        let name = self.oxc_pseudo_name(crate::engine::compiler::pseudo_binding::NEW_TARGET_LOCAL_NAME);
+        let name =
+            self.oxc_pseudo_name(crate::engine::compiler::pseudo_binding::NEW_TARGET_LOCAL_NAME);
         self.emit_identifier(name, span, IdentifierAccess::Get)?;
         self.emit_instruction(Instruction::MarkSuperCall)?;
-        if expression.arguments.iter().any(|a| a.as_expression().is_none()) {
+        if expression
+            .arguments
+            .iter()
+            .any(|a| a.as_expression().is_none())
+        {
             let prefix_count = expression
                 .arguments
                 .iter()
@@ -3908,9 +3964,8 @@ impl<'source> Parser<'source> {
         self.emit_instruction(Instruction::Dup)?;
         let name = self.oxc_pseudo_name(crate::engine::compiler::pseudo_binding::THIS_LOCAL_NAME);
         self.emit_identifier(name, span, IdentifierAccess::InitializeDerivedThis)?;
-        let name = self.oxc_pseudo_name(
-            crate::engine::compiler::pseudo_binding::ACTIVE_FUNCTION_LOCAL_NAME,
-        );
+        let name = self
+            .oxc_pseudo_name(crate::engine::compiler::pseudo_binding::ACTIVE_FUNCTION_LOCAL_NAME);
         self.emit_identifier(name, span, IdentifierAccess::Get)?;
         self.emit_instruction(Instruction::CallClassInstanceInitializer)?;
         Ok(())
@@ -3926,7 +3981,11 @@ impl<'source> Parser<'source> {
         let mut short_circuit_method_jumps = Vec::new();
         match &chain.expression {
             ChainElement::StaticMemberExpression(member) => {
-                self.lower_oxc_chain_inner(&member.object, &mut short_circuit_jumps, &mut short_circuit_method_jumps)?;
+                self.lower_oxc_chain_inner(
+                    &member.object,
+                    &mut short_circuit_jumps,
+                    &mut short_circuit_method_jumps,
+                )?;
                 if member.optional {
                     self.emit_instruction(Instruction::Dup)?;
                     self.emit_instruction(Instruction::IsUndefinedOrNull)?;
@@ -3947,7 +4006,11 @@ impl<'source> Parser<'source> {
                 }
             }
             ChainElement::ComputedMemberExpression(member) => {
-                self.lower_oxc_chain_inner(&member.object, &mut short_circuit_jumps, &mut short_circuit_method_jumps)?;
+                self.lower_oxc_chain_inner(
+                    &member.object,
+                    &mut short_circuit_jumps,
+                    &mut short_circuit_method_jumps,
+                )?;
                 if member.optional {
                     self.emit_instruction(Instruction::Dup)?;
                     self.emit_instruction(Instruction::IsUndefinedOrNull)?;
@@ -3970,7 +4033,11 @@ impl<'source> Parser<'source> {
                         self.oxc_span(member.field.span)?,
                     ));
                 }
-                self.lower_oxc_chain_inner(&member.object, &mut short_circuit_jumps, &mut short_circuit_method_jumps)?;
+                self.lower_oxc_chain_inner(
+                    &member.object,
+                    &mut short_circuit_jumps,
+                    &mut short_circuit_method_jumps,
+                )?;
                 if member.optional {
                     self.emit_instruction(Instruction::Dup)?;
                     self.emit_instruction(Instruction::IsUndefinedOrNull)?;
@@ -3988,7 +4055,11 @@ impl<'source> Parser<'source> {
                 })?;
             }
             ChainElement::CallExpression(call) => {
-                self.lower_oxc_chain_call(call, &mut short_circuit_jumps, &mut short_circuit_method_jumps)?;
+                self.lower_oxc_chain_call(
+                    call,
+                    &mut short_circuit_jumps,
+                    &mut short_circuit_method_jumps,
+                )?;
                 if is_delete {
                     self.emit_instruction(Instruction::Drop)?;
                     self.emit_instruction(Instruction::PushTrue)?;
@@ -4032,7 +4103,11 @@ impl<'source> Parser<'source> {
     ) -> Result<(), Error> {
         match expression {
             Expression::StaticMemberExpression(member) => {
-                self.lower_oxc_chain_inner(&member.object, short_circuit_jumps, short_circuit_method_jumps)?;
+                self.lower_oxc_chain_inner(
+                    &member.object,
+                    short_circuit_jumps,
+                    short_circuit_method_jumps,
+                )?;
                 if member.optional {
                     self.emit_instruction(Instruction::Dup)?;
                     self.emit_instruction(Instruction::IsUndefinedOrNull)?;
@@ -4048,7 +4123,11 @@ impl<'source> Parser<'source> {
                 Ok(())
             }
             Expression::ComputedMemberExpression(member) => {
-                self.lower_oxc_chain_inner(&member.object, short_circuit_jumps, short_circuit_method_jumps)?;
+                self.lower_oxc_chain_inner(
+                    &member.object,
+                    short_circuit_jumps,
+                    short_circuit_method_jumps,
+                )?;
                 if member.optional {
                     self.emit_instruction(Instruction::Dup)?;
                     self.emit_instruction(Instruction::IsUndefinedOrNull)?;
@@ -4062,7 +4141,11 @@ impl<'source> Parser<'source> {
                 Ok(())
             }
             Expression::PrivateFieldExpression(member) => {
-                self.lower_oxc_chain_inner(&member.object, short_circuit_jumps, short_circuit_method_jumps)?;
+                self.lower_oxc_chain_inner(
+                    &member.object,
+                    short_circuit_jumps,
+                    short_circuit_method_jumps,
+                )?;
                 if member.optional {
                     self.emit_instruction(Instruction::Dup)?;
                     self.emit_instruction(Instruction::IsUndefinedOrNull)?;
@@ -4103,11 +4186,16 @@ impl<'source> Parser<'source> {
         if is_method {
             match &expression.callee {
                 Expression::StaticMemberExpression(member) => {
-                    self.lower_oxc_chain_inner(&member.object, short_circuit_jumps, short_circuit_method_jumps)?;
+                    self.lower_oxc_chain_inner(
+                        &member.object,
+                        short_circuit_jumps,
+                        short_circuit_method_jumps,
+                    )?;
                     if member.optional {
                         self.emit_instruction(Instruction::Dup)?;
                         self.emit_instruction(Instruction::IsUndefinedOrNull)?;
-                        short_circuit_jumps.push(self.emit_instruction(Instruction::IfTrue(u32::MAX))?);
+                        short_circuit_jumps
+                            .push(self.emit_instruction(Instruction::IfTrue(u32::MAX))?);
                     }
                     let key = self.add_constant(IrConstant::Primitive(Value::String(
                         JsString::try_from_utf8(member.property.name.as_str())?,
@@ -4118,11 +4206,16 @@ impl<'source> Parser<'source> {
                     )?;
                 }
                 Expression::ComputedMemberExpression(member) => {
-                    self.lower_oxc_chain_inner(&member.object, short_circuit_jumps, short_circuit_method_jumps)?;
+                    self.lower_oxc_chain_inner(
+                        &member.object,
+                        short_circuit_jumps,
+                        short_circuit_method_jumps,
+                    )?;
                     if member.optional {
                         self.emit_instruction(Instruction::Dup)?;
                         self.emit_instruction(Instruction::IsUndefinedOrNull)?;
-                        short_circuit_jumps.push(self.emit_instruction(Instruction::IfTrue(u32::MAX))?);
+                        short_circuit_jumps
+                            .push(self.emit_instruction(Instruction::IfTrue(u32::MAX))?);
                     }
                     self.lower_oxc_expression(&member.expression)?;
                     self.emit_instruction_at(
@@ -4131,11 +4224,16 @@ impl<'source> Parser<'source> {
                     )?;
                 }
                 Expression::PrivateFieldExpression(member) => {
-                    self.lower_oxc_chain_inner(&member.object, short_circuit_jumps, short_circuit_method_jumps)?;
+                    self.lower_oxc_chain_inner(
+                        &member.object,
+                        short_circuit_jumps,
+                        short_circuit_method_jumps,
+                    )?;
                     if member.optional {
                         self.emit_instruction(Instruction::Dup)?;
                         self.emit_instruction(Instruction::IsUndefinedOrNull)?;
-                        short_circuit_jumps.push(self.emit_instruction(Instruction::IfTrue(u32::MAX))?);
+                        short_circuit_jumps
+                            .push(self.emit_instruction(Instruction::IfTrue(u32::MAX))?);
                     }
                     let name = self.names.intern(member.field.name.as_str());
                     let span = self.oxc_span(member.field.span)?;
@@ -4145,7 +4243,8 @@ impl<'source> Parser<'source> {
                         name,
                         span: span_idx,
                         scope,
-                        access: crate::engine::compiler::model::ir::PrivateFieldAccess::GetKeepReceiver,
+                        access:
+                            crate::engine::compiler::model::ir::PrivateFieldAccess::GetKeepReceiver,
                     })?;
                 }
                 _ => unreachable!(),
@@ -4153,17 +4252,25 @@ impl<'source> Parser<'source> {
             if expression.optional {
                 self.emit_instruction(Instruction::Dup)?;
                 self.emit_instruction(Instruction::IsUndefinedOrNull)?;
-                short_circuit_method_jumps.push(self.emit_instruction(Instruction::IfTrue(u32::MAX))?);
+                short_circuit_method_jumps
+                    .push(self.emit_instruction(Instruction::IfTrue(u32::MAX))?);
             }
         } else {
-            self.lower_oxc_chain_inner(&expression.callee, short_circuit_jumps, short_circuit_method_jumps)?;
+            self.lower_oxc_chain_inner(
+                &expression.callee,
+                short_circuit_jumps,
+                short_circuit_method_jumps,
+            )?;
             if expression.optional {
                 self.emit_instruction(Instruction::Dup)?;
                 self.emit_instruction(Instruction::IsUndefinedOrNull)?;
                 short_circuit_jumps.push(self.emit_instruction(Instruction::IfTrue(u32::MAX))?);
             }
         }
-        let has_spread = expression.arguments.iter().any(|a| a.as_expression().is_none());
+        let has_spread = expression
+            .arguments
+            .iter()
+            .any(|a| a.as_expression().is_none());
         if has_spread {
             let prefix_count = expression
                 .arguments
@@ -4183,7 +4290,9 @@ impl<'source> Parser<'source> {
                     self.emit_instruction(Instruction::DefineArrayEl)?;
                     self.emit_instruction(Instruction::Inc)?;
                 } else {
-                    let Argument::SpreadElement(spread) = arg else { unreachable!() };
+                    let Argument::SpreadElement(spread) = arg else {
+                        unreachable!()
+                    };
                     self.lower_oxc_expression(&spread.argument)?;
                     self.emit_instruction(Instruction::Append)?;
                 }
@@ -4200,8 +4309,12 @@ impl<'source> Parser<'source> {
                 self.oxc_offset(expression.span.start)?,
             )?;
         } else {
-            let count = u16::try_from(expression.arguments.len())
-                .map_err(|_| Error::syntax("Too many call arguments", self.oxc_span(expression.span).unwrap_or_default()))?;
+            let count = u16::try_from(expression.arguments.len()).map_err(|_| {
+                Error::syntax(
+                    "Too many call arguments",
+                    self.oxc_span(expression.span).unwrap_or_default(),
+                )
+            })?;
             for arg in &expression.arguments {
                 self.lower_oxc_expression(arg.as_expression().unwrap())?;
             }
@@ -4232,7 +4345,10 @@ impl<'source> Parser<'source> {
                 | Expression::PrivateFieldExpression(_)
         );
         use crate::engine::compiler::MAX_CALL_ARGUMENTS;
-        let first_spread = expression.arguments.iter().position(|a| a.as_expression().is_none());
+        let first_spread = expression
+            .arguments
+            .iter()
+            .position(|a| a.as_expression().is_none());
         let has_spread = first_spread.is_some();
         let fixed_prefix_count = first_spread.unwrap_or(expression.arguments.len());
         if (!has_spread && expression.arguments.len() > MAX_CALL_ARGUMENTS)
@@ -4263,9 +4379,7 @@ impl<'source> Parser<'source> {
             let syntactic_eval = loop {
                 match callee {
                     Expression::ParenthesizedExpression(paren) => callee = &paren.expression,
-                    Expression::Identifier(identifier) => {
-                        break identifier.name.as_str() == "eval"
-                    }
+                    Expression::Identifier(identifier) => break identifier.name.as_str() == "eval",
                     _ => break false,
                 }
             };
@@ -4299,7 +4413,8 @@ impl<'source> Parser<'source> {
                     access: access @ crate::engine::compiler::model::ir::PrivateFieldAccess::Get,
                     ..
                 } => {
-                    *access = crate::engine::compiler::model::ir::PrivateFieldAccess::GetKeepReceiver;
+                    *access =
+                        crate::engine::compiler::model::ir::PrivateFieldAccess::GetKeepReceiver;
                 }
                 _ => return Err(Error::internal("member call did not end in a member read")),
             }
@@ -4308,7 +4423,9 @@ impl<'source> Parser<'source> {
 
         if has_spread {
             // Count fixed args before first spread for ArrayFrom prefix.
-            let prefix_count = expression.arguments.iter()
+            let prefix_count = expression
+                .arguments
+                .iter()
                 .take_while(|a| a.as_expression().is_some())
                 .count();
             // Emit fixed prefix args first.
@@ -4328,7 +4445,9 @@ impl<'source> Parser<'source> {
                     self.emit_instruction(Instruction::Inc)?;
                 } else {
                     // SpreadElement.
-                    let Argument::SpreadElement(spread) = arg else { unreachable!() };
+                    let Argument::SpreadElement(spread) = arg else {
+                        unreachable!()
+                    };
                     self.lower_oxc_expression(&spread.argument)?;
                     self.emit_instruction(Instruction::Append)?;
                 }
@@ -4420,7 +4539,8 @@ impl<'source> Parser<'source> {
         let span = self.oxc_span(expression.span)?;
         let offset = self.oxc_offset(expression.span.start)?;
         if expression.delegate {
-            let asynchronous = self.current_ir().execution_kind == BytecodeFunctionKind::AsyncGenerator;
+            let asynchronous =
+                self.current_ir().execution_kind == BytecodeFunctionKind::AsyncGenerator;
             self.lower_oxc_yield_star(span, offset, asynchronous)?;
         } else {
             // AsyncGenerator awaits every ordinary yield operand before
@@ -4761,7 +4881,6 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-
     fn lower_oxc_object(&mut self, object: &ObjectExpression<'_>) -> Result<(), Error> {
         self.emit_instruction_at(Instruction::Object, self.oxc_offset(object.span.start)?)?;
         let mut seen_proto = false;
@@ -4802,10 +4921,12 @@ impl<'source> Parser<'source> {
                             };
                             let valid_arity = match method_kind {
                                 DefineMethodKind::Getter => {
-                                    function.params.items.is_empty() && function.params.rest.is_none()
+                                    function.params.items.is_empty()
+                                        && function.params.rest.is_none()
                                 }
                                 DefineMethodKind::Setter => {
-                                    function.params.items.len() == 1 && function.params.rest.is_none()
+                                    function.params.items.len() == 1
+                                        && function.params.rest.is_none()
                                 }
                                 _ => unreachable!(),
                             };
@@ -4816,9 +4937,8 @@ impl<'source> Parser<'source> {
                                 ));
                             }
                             if function.r#async {
-                                let keyword = self
-                                    .find_async_keyword(property.span)?
-                                    .ok_or_else(|| {
+                                let keyword =
+                                    self.find_async_keyword(property.span)?.ok_or_else(|| {
                                         Error::internal("async object method lost its keyword")
                                     })?;
                                 self.pending_oxc_async_container = Some(keyword);
@@ -4857,9 +4977,7 @@ impl<'source> Parser<'source> {
                                     let keyword = self
                                         .find_async_keyword(property.span)?
                                         .ok_or_else(|| {
-                                            Error::internal(
-                                                "async object method lost its keyword",
-                                            )
+                                            Error::internal("async object method lost its keyword")
                                         })?;
                                     self.pending_oxc_async_container = Some(keyword);
                                 }
@@ -4927,9 +5045,7 @@ impl<'source> Parser<'source> {
         Ok(match &property.key {
             PropertyKey::StaticIdentifier(id) => id.name.as_str().to_owned(),
             PropertyKey::StringLiteral(s) => s.value.as_str().to_owned(),
-            PropertyKey::NumericLiteral(n) => {
-                n.raw.as_deref().unwrap_or("0").to_owned()
-            }
+            PropertyKey::NumericLiteral(n) => n.raw.as_deref().unwrap_or("0").to_owned(),
             _ => {
                 return Err(Error::internal(
                     "computed object property reached the static-key path",
@@ -5033,29 +5149,31 @@ impl<'source> Parser<'source> {
         let mut element_index = 0;
         while element_index < class.body.body.len() {
             let element = &class.body.body[element_index];
-            if let ClassElement::PropertyDefinition(field) = element {
-                if self.oxc_async_field_precedes_method(class, element_index, field) {
-                    let ClassElement::MethodDefinition(method) =
-                        &class.body.body[element_index + 1]
-                    else {
-                        return Err(Error::internal(
-                            "async field merge lost its method",
-                        ));
-                    };
-                    self.lower_oxc_class_method_with_async_prefix(
+            if let ClassElement::PropertyDefinition(field) = element
+                && self.oxc_async_field_precedes_method(class, element_index, field)
+            {
+                let ClassElement::MethodDefinition(method) = &class.body.body[element_index + 1]
+                else {
+                    return Err(Error::internal("async field merge lost its method"));
+                };
+                self.lower_oxc_class_method_with_async_prefix(
+                    method,
+                    field,
+                    &mut constructor,
+                    &mut elements,
+                    has_heritage,
+                )?;
+                element_index += 2;
+                continue;
+            }
+            match element {
+                ClassElement::MethodDefinition(method) => {
+                    self.lower_oxc_class_method(
                         method,
-                        field,
                         &mut constructor,
                         &mut elements,
                         has_heritage,
                     )?;
-                    element_index += 2;
-                    continue;
-                }
-            }
-            match element {
-                ClassElement::MethodDefinition(method) => {
-                    self.lower_oxc_class_method(method, &mut constructor, &mut elements, has_heritage)?;
                 }
                 ClassElement::StaticBlock(block) => {
                     self.lower_oxc_class_static_block(block, &mut elements)?;
@@ -5064,10 +5182,7 @@ impl<'source> Parser<'source> {
                     self.lower_oxc_class_field(field, &mut elements)?;
                 }
                 other => {
-                    return self.oxc_unsupported(
-                        other.span(),
-                        "private class accessors",
-                    );
+                    return self.oxc_unsupported(other.span(), "private class accessors");
                 }
             }
             element_index += 1;
@@ -5075,9 +5190,9 @@ impl<'source> Parser<'source> {
 
         let (constructor_constant, constructor_child) = match constructor {
             Some(parsed) => parsed,
-            None if has_heritage => self.synthesize_oxc_derived_class_constructor(
-                self.oxc_span(class.span)?,
-            )?,
+            None if has_heritage => {
+                self.synthesize_oxc_derived_class_constructor(self.oxc_span(class.span)?)?
+            }
             None => self.synthesize_oxc_base_class_constructor(self.oxc_span(class.span)?)?,
         };
         let constructor_name = name.map_or_else(|| self.names.intern(""), |(name, _)| name);
@@ -5171,19 +5286,15 @@ impl<'source> Parser<'source> {
         // An authored line terminator outside comments splits the pair;
         // QuickJS's simple lookahead skips comments entirely.
         let mut rest = gap;
-        loop {
-            if let Some(comment) = rest.find("/*") {
-                let before = &rest[..comment];
-                if before.contains('\n') || before.contains('\r') {
-                    return false;
-                }
-                let Some(close) = rest[comment + 2..].find("*/") else {
-                    return false;
-                };
-                rest = &rest[comment + 2 + close + 2..];
-            } else {
-                break;
+        while let Some(comment) = rest.find("/*") {
+            let before = &rest[..comment];
+            if before.contains('\n') || before.contains('\r') {
+                return false;
             }
+            let Some(close) = rest[comment + 2..].find("*/") else {
+                return false;
+            };
+            rest = &rest[comment + 2 + close + 2..];
         }
         !(rest.contains('\n') || rest.contains('\r'))
     }
@@ -5195,9 +5306,9 @@ impl<'source> Parser<'source> {
         &mut self,
         method: &MethodDefinition<'_>,
         field: &PropertyDefinition<'_>,
-        constructor: &mut Option<(u32, usize)>,
+        _constructor: &mut Option<(u32, usize)>,
         elements: &mut OxcClassElementState,
-        has_heritage: bool,
+        _has_heritage: bool,
     ) -> Result<(), Error> {
         use crate::engine::code::bytecode::DefineMethodKind;
 
@@ -5295,8 +5406,8 @@ impl<'source> Parser<'source> {
                     enumerable: false,
                 })?;
             } else {
-                let key_text = fixed
-                    .ok_or_else(|| Error::internal("fixed class key lost its text"))?;
+                let key_text =
+                    fixed.ok_or_else(|| Error::internal("fixed class key lost its text"))?;
                 let key = self.add_constant(IrConstant::Primitive(Value::String(
                     JsString::try_from_utf8(&key_text)?,
                 )))?;
@@ -5453,8 +5564,8 @@ impl<'source> Parser<'source> {
                         enumerable: false,
                     })?;
                 } else {
-                    let key_text = fixed
-                        .ok_or_else(|| Error::internal("fixed class key lost its text"))?;
+                    let key_text =
+                        fixed.ok_or_else(|| Error::internal("fixed class key lost its text"))?;
                     let key = self.add_constant(IrConstant::Primitive(Value::String(
                         JsString::try_from_utf8(&key_text)?,
                     )))?;
@@ -5790,9 +5901,7 @@ impl<'source> Parser<'source> {
             None
         } else {
             Some(match &field.key {
-                PropertyKey::StaticIdentifier(identifier) => {
-                    identifier.name.as_str().to_owned()
-                }
+                PropertyKey::StaticIdentifier(identifier) => identifier.name.as_str().to_owned(),
                 PropertyKey::StringLiteral(literal) => literal.value.as_str().to_owned(),
                 PropertyKey::NumericLiteral(literal) => {
                     literal.raw.as_deref().unwrap_or("0").to_owned()
@@ -5806,38 +5915,38 @@ impl<'source> Parser<'source> {
         };
         // Pinned QuickJS rejects only syntactically fixed constructor and
         // prototype fields; computed keys canonicalizing to either stay valid.
-        if let Some(key) = fixed.as_deref() {
-            if key == "constructor" || key == "prototype" {
-                return Err(Error::syntax("invalid field name", span));
-            }
+        if let Some(key) = fixed.as_deref()
+            && (key == "constructor" || key == "prototype")
+        {
+            return Err(Error::syntax("invalid field name", span));
         }
         // QuickJS commits an unescaped `async` key to the async-method
         // path whenever the same-line next token is not one of the five
         // property continuations (`:` `,` `}` `(` `=`), so `async;` and
         // friends never become a field. OXC parses them as fields; the
         // same-line scan restores the rejection.
-        if let PropertyKey::StaticIdentifier(identifier) = &field.key {
-            if identifier.name.as_str() == "async" && !field.computed {
-                let escaped = self
-                    .lexer
-                    .source()
-                    .get(field.key.span().start as usize..)
-                    .is_some_and(|text| text.starts_with('\\'));
-                if !escaped {
-                    let rest = &self.lexer.source()[field.key.span().end as usize..];
-                    let same_line = rest.find(|c: char| c == '\n' || c == '\r');
-                    let next = rest.trim_start();
-                    let continues_property = next.starts_with(':')
-                        || next.starts_with(',')
-                        || next.starts_with('}')
-                        || next.starts_with('(')
-                        || next.starts_with('=');
-                    let before_line_end = same_line
-                        .is_some_and(|end| rest[..end].trim().len() > 0)
-                        || (same_line.is_none() && rest.trim().len() > 0);
-                    if !continues_property && before_line_end {
-                        return Err(Error::syntax("invalid property name", span));
-                    }
+        if let PropertyKey::StaticIdentifier(identifier) = &field.key
+            && identifier.name.as_str() == "async"
+            && !field.computed
+        {
+            let escaped = self
+                .lexer
+                .source()
+                .get(field.key.span().start as usize..)
+                .is_some_and(|text| text.starts_with('\\'));
+            if !escaped {
+                let rest = &self.lexer.source()[field.key.span().end as usize..];
+                let same_line = rest.find(['\n', '\r']);
+                let next = rest.trim_start();
+                let continues_property = next.starts_with(':')
+                    || next.starts_with(',')
+                    || next.starts_with('}')
+                    || next.starts_with('(')
+                    || next.starts_with('=');
+                let before_line_end = same_line.is_some_and(|end| !rest[..end].trim().is_empty())
+                    || (same_line.is_none() && !rest.trim().is_empty());
+                if !continues_property && before_line_end {
+                    return Err(Error::syntax("invalid property name", span));
                 }
             }
         }
@@ -5856,7 +5965,8 @@ impl<'source> Parser<'source> {
                 .checked_add(1)
                 .ok_or_else(|| Error::internal("too many class fields"))?;
             let hidden = if is_static {
-                self.names.intern(&format!("<static_computed_field>{count}"))
+                self.names
+                    .intern(&format!("<static_computed_field>{count}"))
             } else {
                 self.names.intern(&format!("<computed_field>{count}"))
             };
@@ -5959,11 +6069,9 @@ impl<'source> Parser<'source> {
         span: Span,
         kind: crate::engine::compiler::model::bindings::BindingKind,
     ) -> Result<u16, Error> {
-        use crate::engine::compiler::model::bindings::{
-            BindingKind, BindingStorage,
-        };
-        use crate::engine::compiler::model::scope::ScopeKind;
         use crate::engine::compiler::MAX_LOCAL_VARIABLES;
+        use crate::engine::compiler::model::bindings::BindingStorage;
+        use crate::engine::compiler::model::scope::ScopeKind;
 
         let scope = self.current_ir().context.current_scope;
         if self
@@ -6005,13 +6113,18 @@ impl<'source> Parser<'source> {
     fn lower_oxc_new(&mut self, expression: &NewExpression<'_>) -> Result<(), Error> {
         use crate::engine::code::bytecode::ApplyKind;
 
-        let has_spread = expression.arguments.iter().any(|a| a.as_expression().is_none());
+        let has_spread = expression
+            .arguments
+            .iter()
+            .any(|a| a.as_expression().is_none());
 
         self.lower_oxc_expression(&expression.callee)?;
         self.emit_instruction(Instruction::Dup)?;
 
         if has_spread {
-            let prefix_count = expression.arguments.iter()
+            let prefix_count = expression
+                .arguments
+                .iter()
                 .take_while(|a| a.as_expression().is_some())
                 .count();
             for arg in expression.arguments.iter().take(prefix_count) {
@@ -6027,7 +6140,9 @@ impl<'source> Parser<'source> {
                     self.emit_instruction(Instruction::DefineArrayEl)?;
                     self.emit_instruction(Instruction::Inc)?;
                 } else {
-                    let Argument::SpreadElement(spread) = arg else { unreachable!() };
+                    let Argument::SpreadElement(spread) = arg else {
+                        unreachable!()
+                    };
                     self.lower_oxc_expression(&spread.argument)?;
                     self.emit_instruction(Instruction::Append)?;
                 }
@@ -6051,10 +6166,7 @@ impl<'source> Parser<'source> {
                 .and_then(|s| s.find('('))
                 .map(|i| expression.callee.span().end + i as u32)
                 .unwrap_or(expression.span.start);
-            self.emit_instruction_at(
-                Instruction::Construct(count),
-                self.oxc_offset(paren_pos)?,
-            )?;
+            self.emit_instruction_at(Instruction::Construct(count), self.oxc_offset(paren_pos)?)?;
         }
         Ok(())
     }
@@ -6066,10 +6178,8 @@ impl<'source> Parser<'source> {
         if matches!(self.current_ir().kind, FunctionKind::Module)
             && self.current_ir().context.current_scope == self.current_ir().body_scope
         {
-            return self.lower_oxc_module_function_declaration(
-                function,
-                ModuleDeclarationExport::None,
-            );
+            return self
+                .lower_oxc_module_function_declaration(function, ModuleDeclarationExport::None);
         }
         let identifier = function.id.as_ref().ok_or_else(|| {
             Error::syntax(
@@ -6112,7 +6222,10 @@ impl<'source> Parser<'source> {
             if let Some(parent_scope) = self.current_ir().scopes[scope.index()].parent
                 && self.current_ir().scopes[scope.index()].kind == ScopeKind::Block
                 && self.current_ir().scopes[parent_scope.index()].kind == ScopeKind::Catch
-                && self.current_ir().binding_id_in_scope(parent_scope, name).is_some()
+                && self
+                    .current_ir()
+                    .binding_id_in_scope(parent_scope, name)
+                    .is_some()
             {
                 return Err(Error::syntax(
                     "invalid redefinition of lexical identifier",
@@ -6145,7 +6258,11 @@ impl<'source> Parser<'source> {
         }
         if matches!(self.current_ir().kind, FunctionKind::Script) {
             let function_ir = &mut self.functions[self.current_function];
-            if function_ir.ir.binding_in_scope(function_ir.ir.var_scope, name).is_none() {
+            if function_ir
+                .ir
+                .binding_in_scope(function_ir.ir.var_scope, name)
+                .is_none()
+            {
                 function_ir.ir.add_binding(
                     function_ir.ir.var_scope,
                     function_ir.context.current_scope,
@@ -6214,7 +6331,10 @@ impl<'source> Parser<'source> {
             .current_ir()
             .binding_in_scope(var_scope, name)
             .is_some_and(|b| b.declaration_scope == body_scope);
-        let conflicts_body_lex = self.current_ir().binding_in_scope(body_scope, name).is_some();
+        let conflicts_body_lex = self
+            .current_ir()
+            .binding_in_scope(body_scope, name)
+            .is_some();
         if conflicts_body_var || conflicts_body_lex {
             return Err(Error::syntax(
                 "invalid redefinition of global identifier",
@@ -6265,11 +6385,13 @@ impl<'source> Parser<'source> {
             self.emit_identifier_inherited(name, span, root_scope, access)?;
         }
         self.emit_instruction(Instruction::Drop)?;
-        self.current_ir_mut().scoped_functions.push(IrScopedFunction {
-            binding,
-            constant,
-            authored_closure,
-        });
+        self.current_ir_mut()
+            .scoped_functions
+            .push(IrScopedFunction {
+                binding,
+                constant,
+                authored_closure,
+            });
         Ok(())
     }
 
@@ -6283,13 +6405,16 @@ impl<'source> Parser<'source> {
         declaration_span: Span,
         lexical_only: bool,
     ) -> Result<BindingId, Error> {
-        use crate::engine::compiler::model::bindings::BindingId;
         use crate::engine::compiler::MAX_LOCAL_VARIABLES;
 
         let scope = self.current_ir().context.current_scope;
-        if let Some(record) = self.current_ir().binding_in_scope(self.current_ir().var_scope, name)
+        if let Some(record) = self
+            .current_ir()
+            .binding_in_scope(self.current_ir().var_scope, name)
             && matches!(record.kind, BindingKind::Normal)
-            && self.current_ir().scope_is_within(record.declaration_scope, scope)
+            && self
+                .current_ir()
+                .scope_is_within(record.declaration_scope, scope)
         {
             return Err(Error::syntax(
                 "invalid redefinition of a variable",
@@ -6408,12 +6533,12 @@ impl<'source> Parser<'source> {
         name: NameId,
         declaration_span: Span,
     ) -> Result<IrAnnexBinding, Error> {
+        use crate::engine::compiler::MAX_LOCAL_VARIABLES;
         use crate::engine::compiler::model::bindings::{
             BindingKind, BindingStorage, EvalDeclarationMode, EvalDeclarationTarget,
             EvalDeclarationValue, IrAnnexBinding, IrBinding, IrEvalDeclaration,
             IrGlobalDeclaration,
         };
-        use crate::engine::compiler::MAX_LOCAL_VARIABLES;
 
         let eval_mode = if matches!(self.current_ir().kind, FunctionKind::Eval(_)) {
             Some(self.current_eval_declaration_mode()?)
@@ -6451,8 +6576,8 @@ impl<'source> Parser<'source> {
 
         let function = &mut self.functions[self.current_function];
         let root = function.var_scope;
-        let global =
-            matches!(function.kind, FunctionKind::Script) || eval_mode == Some(EvalDeclarationMode::Global);
+        let global = matches!(function.kind, FunctionKind::Script)
+            || eval_mode == Some(EvalDeclarationMode::Global);
         if eval_mode == Some(EvalDeclarationMode::Global)
             && function
                 .external_bindings
@@ -6555,7 +6680,10 @@ impl<'source> Parser<'source> {
         if current
             .binding_id_in_scope(current.body_scope, name)
             .is_some_and(|binding| {
-                matches!(current.bindings[binding.0].kind, BindingKind::Lexical { .. })
+                matches!(
+                    current.bindings[binding.0].kind,
+                    BindingKind::Lexical { .. }
+                )
             })
         {
             return Err(Error::syntax(
@@ -6624,7 +6752,9 @@ impl<'source> Parser<'source> {
                 {
                     existing.constant = constant;
                 } else {
-                    function.hoisted_functions.push(IrHoistedFunction { binding, constant });
+                    function
+                        .hoisted_functions
+                        .push(IrHoistedFunction { binding, constant });
                 }
             }
             EvalDeclarationMode::Dynamic(object) => {
@@ -6702,9 +6832,7 @@ impl<'source> Parser<'source> {
             FunctionSourceInfo {
                 span: source_span,
                 definition: self.oxc_offset(source_start)?,
-                range: Some(
-                    self.oxc_offset(source_start)?..self.oxc_offset(source_end)?,
-                ),
+                range: Some(self.oxc_offset(source_start)?..self.oxc_offset(source_end)?),
             },
             FunctionIrOptions {
                 function_name,
@@ -6737,11 +6865,10 @@ impl<'source> Parser<'source> {
             // activation replaces the provisional body-scope entry op with
             // the parameter-scope entry op, so the class-constructor guard
             // below lands right after it (legacy guard_at position).
-            let has_top_level_default = function
-                .params
-                .items
-                .iter()
-                .any(|item| matches!(item.pattern.kind, BindingPatternKind::AssignmentPattern(_)));
+            let has_top_level_default =
+                function.params.items.iter().any(|item| {
+                    matches!(item.pattern.kind, BindingPatternKind::AssignmentPattern(_))
+                });
             if has_top_level_default {
                 let bound_name_count = count_parameter_bound_names(&function.params);
                 self.activate_parameter_environment_from_scan(
@@ -6767,10 +6894,7 @@ impl<'source> Parser<'source> {
             if function.params.items.len() + usize::from(function.params.rest.is_some())
                 > crate::engine::compiler::MAX_LOCAL_VARIABLES
             {
-                return Err(Error::new(
-                    ErrorKind::JsInternal,
-                    "too many arguments",
-                ));
+                return Err(Error::new(ErrorKind::JsInternal, "too many arguments"));
             }
             for parameter in &function.params.items {
                 match &parameter.pattern.kind {
@@ -6812,8 +6936,7 @@ impl<'source> Parser<'source> {
                                 let use_initializer =
                                     self.emit_instruction(Instruction::IfTrue(u32::MAX))?;
                                 let assignment_target = self.current_ir().ops.len();
-                                let pattern_lexical =
-                                    self.current_ir().parameter_scope.is_some();
+                                let pattern_lexical = self.current_ir().parameter_scope.is_some();
                                 self.lower_oxc_binding_pattern(
                                     &assignment.left,
                                     pattern_lexical,
@@ -6873,10 +6996,7 @@ impl<'source> Parser<'source> {
                 match &rest.argument.kind {
                     BindingPatternKind::BindingIdentifier(identifier) => {
                         let name = self.names.intern(identifier.name.as_str());
-                        self.register_rest_identifier_parameter(
-                            name,
-                            self.oxc_span(rest.span)?,
-                        )?;
+                        self.register_rest_identifier_parameter(name, self.oxc_span(rest.span)?)?;
                     }
                     _ => {
                         return self.oxc_unsupported(rest.span, "destructuring rest parameters");
@@ -6908,7 +7028,8 @@ impl<'source> Parser<'source> {
             // parameter list was parsed, keeping the pre-scan's local
             // reservation intact).
             if derived_class_constructor {
-                self.functions[child].allocate_derived_constructor_pseudo_bindings(&mut self.names)?;
+                self.functions[child]
+                    .allocate_derived_constructor_pseudo_bindings(&mut self.names)?;
             }
             // Legacy finish_identifier_parameter_environment: pattern-local
             // copies into body locals, the ParameterInitializationEnd
@@ -6916,7 +7037,8 @@ impl<'source> Parser<'source> {
             self.finish_identifier_parameter_environment()?;
             if function.generator {
                 self.insert_generator_initial_yield()?;
-            }            self.current_ir_mut().context.in_function_body = true;
+            }
+            self.current_ir_mut().context.in_function_body = true;
             let body = function
                 .body
                 .as_ref()
@@ -6924,9 +7046,10 @@ impl<'source> Parser<'source> {
             self.lower_oxc_statements(&body.statements, StatementCompletion::Discard)?;
             self.emit_instruction(Instruction::Undefined)?;
             if derived_class_constructor {
-                let this_local = self.current_ir().this_local.ok_or_else(|| {
-                    Error::internal("derived constructor has no this binding")
-                })?;
+                let this_local = self
+                    .current_ir()
+                    .this_local
+                    .ok_or_else(|| Error::internal("derived constructor has no this binding"))?;
                 self.emit_instruction(Instruction::ReturnDerived(this_local))?;
             } else {
                 self.emit_instruction(Instruction::Return)?;
@@ -6972,9 +7095,7 @@ impl<'source> Parser<'source> {
             FunctionSourceInfo {
                 span: source_span,
                 definition: self.oxc_offset(source_start)?,
-                range: Some(
-                    self.oxc_offset(source_start)?..self.oxc_offset(source_end)?,
-                ),
+                range: Some(self.oxc_offset(source_start)?..self.oxc_offset(source_end)?),
             },
             FunctionIrOptions {
                 function_name: None,
@@ -7007,56 +7128,47 @@ impl<'source> Parser<'source> {
             // Legacy pre-scan: one top-level default in the formal list
             // activates QuickJS's parentless parameter environment before
             // any formal is registered (parenthesized_parameter_scan).
-            let has_top_level_default = arrow
-                .params
-                .items
-                .iter()
-                .any(|item| matches!(item.pattern.kind, BindingPatternKind::AssignmentPattern(_)));
+            let has_top_level_default =
+                arrow.params.items.iter().any(|item| {
+                    matches!(item.pattern.kind, BindingPatternKind::AssignmentPattern(_))
+                });
             let arrow_span = self.oxc_span(arrow.span)?;
             if has_top_level_default {
                 let bound_name_count = count_parameter_bound_names(&arrow.params);
-                self.activate_parameter_environment_from_scan(
-                    Some(bound_name_count),
-                    arrow_span,
-                )?;
+                self.activate_parameter_environment_from_scan(Some(bound_name_count), arrow_span)?;
             }
-            if arrow.r#async && arrow.params.items.len() == 1 {
-                if let BindingPatternKind::BindingIdentifier(identifier) =
+            if arrow.r#async
+                && arrow.params.items.len() == 1
+                && let BindingPatternKind::BindingIdentifier(identifier) =
                     &arrow.params.items[0].pattern.kind
-                {
-                    if identifier.name.as_str() == "yield" {
-                        let source = self.lexer.source();
-                        let parenthesized = source
-                            .get(arrow.params.span.start as usize..arrow.params.span.start as usize + 1)
-                            == Some("(");
-                        let parent_yield_active = self.functions[parent].strict
-                            || matches!(
-                                self.functions[parent].execution_kind,
-                                BytecodeFunctionKind::Generator
-                                    | BytecodeFunctionKind::AsyncGenerator
-                            );
-                        if !parenthesized && parent_yield_active {
-                            let before = source
-                                .get(..arrow.span.start as usize)
-                                .unwrap_or("")
-                                .trim_end();
-                            let message = if before.ends_with('=') {
-                                "expecting ','"
-                            } else {
-                                "expecting ';'"
-                            };
-                            return Err(Error::syntax(message, self.oxc_span(identifier.span)?));
-                        }
-                    }
+                && identifier.name.as_str() == "yield"
+            {
+                let source = self.lexer.source();
+                let parenthesized = source
+                    .get(arrow.params.span.start as usize..arrow.params.span.start as usize + 1)
+                    == Some("(");
+                let parent_yield_active = self.functions[parent].strict
+                    || matches!(
+                        self.functions[parent].execution_kind,
+                        BytecodeFunctionKind::Generator | BytecodeFunctionKind::AsyncGenerator
+                    );
+                if !parenthesized && parent_yield_active {
+                    let before = source
+                        .get(..arrow.span.start as usize)
+                        .unwrap_or("")
+                        .trim_end();
+                    let message = if before.ends_with('=') {
+                        "expecting ','"
+                    } else {
+                        "expecting ';'"
+                    };
+                    return Err(Error::syntax(message, self.oxc_span(identifier.span)?));
                 }
             }
             if arrow.params.items.len() + usize::from(arrow.params.rest.is_some())
                 > crate::engine::compiler::MAX_LOCAL_VARIABLES
             {
-                return Err(Error::new(
-                    ErrorKind::JsInternal,
-                    "too many arguments",
-                ));
+                return Err(Error::new(ErrorKind::JsInternal, "too many arguments"));
             }
             for parameter in &arrow.params.items {
                 match &parameter.pattern.kind {
@@ -7096,8 +7208,7 @@ impl<'source> Parser<'source> {
                                 let use_initializer =
                                     self.emit_instruction(Instruction::IfTrue(u32::MAX))?;
                                 let assignment_target = self.current_ir().ops.len();
-                                let pattern_lexical =
-                                    self.current_ir().parameter_scope.is_some();
+                                let pattern_lexical = self.current_ir().parameter_scope.is_some();
                                 self.lower_oxc_binding_pattern(
                                     &assignment.left,
                                     pattern_lexical,
@@ -7157,10 +7268,7 @@ impl<'source> Parser<'source> {
                 match &rest.argument.kind {
                     BindingPatternKind::BindingIdentifier(identifier) => {
                         let name = self.names.intern(identifier.name.as_str());
-                        self.register_rest_identifier_parameter(
-                            name,
-                            self.oxc_span(rest.span)?,
-                        )?;
+                        self.register_rest_identifier_parameter(name, self.oxc_span(rest.span)?)?;
                     }
                     _ => {
                         return self.oxc_unsupported(rest.span, "destructuring rest parameters");
@@ -7240,8 +7348,11 @@ impl<'source> Parser<'source> {
     }
 
     // === OXC-only Parser helpers ===
-    
-    pub(in crate::engine::compiler) fn identifier_text(&self, _identifier: &crate::engine::compiler::lexer::Identifier<'source>) -> &'source str {
+
+    pub(in crate::engine::compiler) fn identifier_text(
+        &self,
+        _identifier: &crate::engine::compiler::lexer::Identifier<'source>,
+    ) -> &'source str {
         "" // OXC doesn't use lexer tokens
     }
 
@@ -7253,10 +7364,10 @@ impl<'source> Parser<'source> {
     pub(in crate::engine::compiler) fn current_eval_declaration_mode(
         &self,
     ) -> Result<crate::engine::compiler::model::bindings::EvalDeclarationMode, Error> {
-        use crate::engine::compiler::model::bindings::EvalDeclarationMode;
-        use crate::engine::code::function::metadata::EvalCallerVariableTarget;
         use crate::engine::code::bytecode::EvalVariableSource;
         use crate::engine::code::function::metadata::ClosureVariableKind;
+        use crate::engine::code::function::metadata::EvalCallerVariableTarget;
+        use crate::engine::compiler::model::bindings::EvalDeclarationMode;
 
         let function = self.current_ir();
         let FunctionKind::Eval(kind) = function.kind else {
@@ -7286,9 +7397,7 @@ impl<'source> Parser<'source> {
                                 && !binding.is_const
                                 && !binding.is_catch_parameter
                         })
-                        .map(|_| {
-                            EvalDeclarationMode::Dynamic(EvalVariableSource::Closure(index))
-                        })
+                        .map(|_| EvalDeclarationMode::Dynamic(EvalVariableSource::Closure(index)))
                         .ok_or_else(|| {
                             Error::internal("eval caller variable target is not authenticated")
                         }),
@@ -7297,9 +7406,9 @@ impl<'source> Parser<'source> {
                     )),
                 }
             }
-            crate::engine::code::function::metadata::EvalKind::None => Err(Error::internal(
-                "eval root has no eval kind",
-            )),
+            crate::engine::code::function::metadata::EvalKind::None => {
+                Err(Error::internal("eval root has no eval kind"))
+            }
         }
     }
 
@@ -7312,11 +7421,11 @@ impl<'source> Parser<'source> {
         name: NameId,
         object: crate::engine::code::bytecode::EvalVariableSource,
     ) -> Result<crate::engine::compiler::model::bindings::EvalDeclarationTarget, Error> {
-        use crate::engine::compiler::model::bindings::{
-            binding_kind_from_closure_flags, EvalDeclarationTarget,
-        };
         use crate::engine::code::bytecode::EvalVariableSource;
         use crate::engine::code::function::metadata::ClosureVariableKind;
+        use crate::engine::compiler::model::bindings::{
+            EvalDeclarationTarget, binding_kind_from_closure_flags,
+        };
 
         let EvalVariableSource::Closure(object_index) = object else {
             return Err(Error::internal(
@@ -7348,12 +7457,9 @@ impl<'source> Parser<'source> {
             {
                 self.current_ir_mut().eval_redeclaration = Some(name);
             }
-            let kind = binding_kind_from_closure_flags(
-                binding.kind,
-                binding.is_lexical,
-                binding.is_const,
-            )
-            .ok_or_else(|| Error::internal("eval caller binding flags are inconsistent"))?;
+            let kind =
+                binding_kind_from_closure_flags(binding.kind, binding.is_lexical, binding.is_const)
+                    .ok_or_else(|| Error::internal("eval caller binding flags are inconsistent"))?;
             return Ok(EvalDeclarationTarget::External { index, kind });
         }
         Err(Error::internal(
@@ -7371,11 +7477,11 @@ impl<'source> Parser<'source> {
         declaration_span: Span,
         conflict_span: Span,
     ) -> Result<(), Error> {
+        use crate::engine::compiler::MAX_LOCAL_VARIABLES;
         use crate::engine::compiler::model::bindings::{
             BindingKind, BindingStorage, EvalDeclarationMode, EvalDeclarationValue,
             IrEvalDeclaration, IrGlobalDeclaration,
         };
-        use crate::engine::compiler::MAX_LOCAL_VARIABLES;
 
         let mode = self.current_eval_declaration_mode()?;
         let function = self.current_ir();
@@ -7481,19 +7587,22 @@ impl<'source> Parser<'source> {
         }
     }
 
-    pub(in crate::engine::compiler) fn register_var_binding(&mut self, name: NameId, declaration_span: Span, _conflict_span: Span) -> Result<(), Error> {
+    pub(in crate::engine::compiler) fn register_var_binding(
+        &mut self,
+        name: NameId,
+        declaration_span: Span,
+        _conflict_span: Span,
+    ) -> Result<(), Error> {
         use crate::engine::compiler::model::bindings::{BindingKind, BindingStorage};
-        if self.names.name(name) == "await"
-            && self.current_ir().context.in_class_static_block
-        {
+        if self.names.name(name) == "await" && self.current_ir().context.in_class_static_block {
             return Err(Error::syntax(
                 "unexpected 'await' keyword",
                 declaration_span,
             ));
         }
-        use crate::engine::compiler::model::ir::function::FunctionKind;
-        use crate::engine::compiler::MAX_LOCAL_VARIABLES;
         use crate::engine::api::error::ErrorKind;
+        use crate::engine::compiler::MAX_LOCAL_VARIABLES;
+        use crate::engine::compiler::model::ir::function::FunctionKind;
 
         // Eval root: follow the eval declaration model (legacy
         // register_var_binding dispatched Eval before every other kind).
@@ -7556,17 +7665,13 @@ impl<'source> Parser<'source> {
                     binding_record.declaration_scope = declaration_scope;
                     binding_record.declaration_span = Some(declaration_span);
                 }
-                let module_binding = self.add_module_binding(
-                    name,
-                    module::ModuleDeclarationOrigin::Var,
-                )?;
+                let module_binding =
+                    self.add_module_binding(name, module::ModuleDeclarationOrigin::Var)?;
                 self.export_module_declaration(name, module_binding, declaration_span)?;
                 return Ok(());
             }
-            let module_binding = self.add_module_binding(
-                name,
-                module::ModuleDeclarationOrigin::Var,
-            )?;
+            let module_binding =
+                self.add_module_binding(name, module::ModuleDeclarationOrigin::Var)?;
             let function = self.current_ir_mut();
             function.ir.add_binding(
                 function.ir.var_scope,
@@ -7615,7 +7720,11 @@ impl<'source> Parser<'source> {
                 function_constant: None,
                 closure_index: None,
             });
-            if function.ir.binding_in_scope(function.ir.var_scope, name).is_none() {
+            if function
+                .ir
+                .binding_in_scope(function.ir.var_scope, name)
+                .is_none()
+            {
                 function.ir.add_binding(
                     function.ir.var_scope,
                     function.context.current_scope,
@@ -7629,12 +7738,19 @@ impl<'source> Parser<'source> {
         }
 
         // Function scope: already registered? skip (var hoisting)
-        if function.ir.binding_in_scope(function.ir.var_scope, name).is_some() {
+        if function
+            .ir
+            .binding_in_scope(function.ir.var_scope, name)
+            .is_some()
+        {
             return Ok(());
         }
 
         if function.locals.len() >= MAX_LOCAL_VARIABLES {
-            return Err(Error::new(ErrorKind::JsInternal, "too many local variables").with_span(declaration_span));
+            return Err(
+                Error::new(ErrorKind::JsInternal, "too many local variables")
+                    .with_span(declaration_span),
+            );
         }
         let index = u16::try_from(function.locals.len())
             .map_err(|_| Error::new(ErrorKind::JsInternal, "too many local variables"))?;
@@ -7650,20 +7766,22 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-    pub(in crate::engine::compiler) fn register_lexical_binding(&mut self, name: NameId, span: Span, _decl_site: Span, is_const: bool, _in_for: bool) -> Result<(), Error> {
+    pub(in crate::engine::compiler) fn register_lexical_binding(
+        &mut self,
+        name: NameId,
+        span: Span,
+        _decl_site: Span,
+        is_const: bool,
+        _in_for: bool,
+    ) -> Result<(), Error> {
         use crate::engine::compiler::model::bindings::{BindingKind, BindingStorage};
-        if self.names.name(name) == "await"
-            && self.current_ir().context.in_class_static_block
-        {
-            return Err(Error::syntax(
-                "unexpected 'await' keyword",
-                span,
-            ));
+        if self.names.name(name) == "await" && self.current_ir().context.in_class_static_block {
+            return Err(Error::syntax("unexpected 'await' keyword", span));
         }
-        use crate::engine::compiler::model::scope::ScopeKind;
-        use crate::engine::compiler::model::ir::function::FunctionKind;
-        use crate::engine::compiler::MAX_LOCAL_VARIABLES;
         use crate::engine::api::error::ErrorKind;
+        use crate::engine::compiler::MAX_LOCAL_VARIABLES;
+        use crate::engine::compiler::model::ir::function::FunctionKind;
+        use crate::engine::compiler::model::scope::ScopeKind;
 
         // Module root: register into the IrModule record as a module-global
         // binding. Ported from the legacy register_lexical_binding's
@@ -7679,9 +7797,7 @@ impl<'source> Parser<'source> {
             // QuickJS keeps module-body lexical declarations in its global
             // variable table, so a conflict there is a global redefinition.
             return match result {
-                Err(error)
-                    if error.message() == "invalid redefinition of lexical identifier" =>
-                {
+                Err(error) if error.message() == "invalid redefinition of lexical identifier" => {
                     Err(Error::syntax(
                         "invalid redefinition of global identifier",
                         error.span().unwrap_or(span),
@@ -7705,17 +7821,16 @@ impl<'source> Parser<'source> {
             && matches!(name_str, "eval" | "arguments")
             && !matches!(scope_kind, ScopeKind::Catch)
         {
-            return Err(Error::syntax(
-                "invalid variable name in strict mode",
-                span,
-            ));
+            return Err(Error::syntax("invalid variable name in strict mode", span));
         }
 
         // Parameter-environment pattern leaves route through the legacy
         // pattern binding model (register_pattern_parameter_binding) so the
         // finish pass can copy them into body locals.
         if function.pattern_parameter_initialization
-            && function.parameter_scope.is_some_and(|scope| function.context.current_scope == scope)
+            && function
+                .parameter_scope
+                .is_some_and(|scope| function.context.current_scope == scope)
         {
             return self.register_pattern_parameter_binding(name, span, span);
         }
@@ -7769,7 +7884,9 @@ impl<'source> Parser<'source> {
                 closure_index: None,
             });
             function.ir.add_binding(
-                scope, scope, name,
+                scope,
+                scope,
+                name,
                 BindingStorage::Global,
                 BindingKind::Lexical { is_const },
                 Some(span),
@@ -7787,7 +7904,10 @@ impl<'source> Parser<'source> {
         if matches!(scope_kind, ScopeKind::Block)
             && let Some(parent_scope) = function.ir.scopes[scope.index()].parent
             && function.ir.scopes[parent_scope.index()].kind == ScopeKind::Catch
-            && function.ir.binding_id_in_scope(parent_scope, name).is_some()
+            && function
+                .ir
+                .binding_id_in_scope(parent_scope, name)
+                .is_some()
         {
             return Err(Error::syntax(
                 "invalid redefinition of lexical identifier",
@@ -7798,7 +7918,9 @@ impl<'source> Parser<'source> {
         // Check for redefinition of a var/parameter binding whose declaration
         // is within this lexical scope (or parameter in body_scope).
         if let Some(record) = function.ir.binding_in_scope(function.ir.var_scope, name) {
-            if matches!(record.storage, BindingStorage::Argument(_)) && scope == function.ir.body_scope {
+            if matches!(record.storage, BindingStorage::Argument(_))
+                && scope == function.ir.body_scope
+            {
                 return Err(Error::syntax(
                     "invalid redefinition of parameter name",
                     span,
@@ -7820,13 +7942,17 @@ impl<'source> Parser<'source> {
 
         // Allocate a new local slot
         if function.locals.len() >= MAX_LOCAL_VARIABLES {
-            return Err(Error::new(ErrorKind::JsInternal, "too many local variables").with_span(span));
+            return Err(
+                Error::new(ErrorKind::JsInternal, "too many local variables").with_span(span),
+            );
         }
         let index = u16::try_from(function.locals.len())
             .map_err(|_| Error::new(ErrorKind::JsInternal, "too many local variables"))?;
         function.locals.push(name);
         function.ir.add_binding(
-            scope, scope, name,
+            scope,
+            scope,
+            name,
             BindingStorage::Local(index),
             BindingKind::Lexical { is_const },
             Some(span),
@@ -7834,7 +7960,11 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-    pub(in crate::engine::compiler) fn register_plain_identifier_parameter(&mut self, name: NameId, span: Span) -> Result<(), Error> {
+    pub(in crate::engine::compiler) fn register_plain_identifier_parameter(
+        &mut self,
+        name: NameId,
+        span: Span,
+    ) -> Result<(), Error> {
         let argument = self.append_identifier_parameter(name, span)?;
         if self.current_ir().defined_argument_count == usize::from(argument) {
             self.current_ir_mut().defined_argument_count += 1;
@@ -7851,10 +7981,14 @@ impl<'source> Parser<'source> {
     /// resolve. A later default may promote every source binding to the
     /// independent parameter environment while retaining these slots as the
     /// call-frame input ABI. (Legacy parser/parameters.rs port.)
-    pub(in crate::engine::compiler) fn append_identifier_parameter(&mut self, name: NameId, span: Span) -> Result<u16, Error> {
-        use crate::engine::compiler::model::bindings::{BindingKind, BindingStorage};
-        use crate::engine::compiler::MAX_LOCAL_VARIABLES;
+    pub(in crate::engine::compiler) fn append_identifier_parameter(
+        &mut self,
+        name: NameId,
+        span: Span,
+    ) -> Result<u16, Error> {
         use crate::engine::api::error::ErrorKind;
+        use crate::engine::compiler::MAX_LOCAL_VARIABLES;
+        use crate::engine::compiler::model::bindings::{BindingKind, BindingStorage};
         let function = self.current_ir_mut();
         if function.parameter_scope.is_some()
             && function
@@ -7888,9 +8022,12 @@ impl<'source> Parser<'source> {
 
     /// Reserve QuickJS's unnamed physical argument slot for one authored
     /// BindingPattern. (Legacy parser/parameters.rs port.)
-    pub(in crate::engine::compiler) fn append_pattern_parameter(&mut self, span: Span) -> Result<u16, Error> {
-        use crate::engine::compiler::MAX_LOCAL_VARIABLES;
+    pub(in crate::engine::compiler) fn append_pattern_parameter(
+        &mut self,
+        span: Span,
+    ) -> Result<u16, Error> {
         use crate::engine::api::error::ErrorKind;
+        use crate::engine::compiler::MAX_LOCAL_VARIABLES;
         let function = self.current_ir_mut();
         if function.parameters.len() >= MAX_LOCAL_VARIABLES {
             return Err(Error::new(ErrorKind::JsInternal, "too many arguments").with_span(span));
@@ -7907,7 +8044,9 @@ impl<'source> Parser<'source> {
     /// environment this only flips the flag; the var-scope branch of the
     /// legacy parser (FunctionRoot destructuring without any top-level
     /// default) is kept on the simplified oxc path and never reaches this.
-    pub(in crate::engine::compiler) fn activate_pattern_parameter_initialization(&mut self) -> Result<(), Error> {
+    pub(in crate::engine::compiler) fn activate_pattern_parameter_initialization(
+        &mut self,
+    ) -> Result<(), Error> {
         let function = self.current_ir_mut();
         if function.pattern_parameter_initialization {
             return Ok(());
@@ -7931,7 +8070,12 @@ impl<'source> Parser<'source> {
     /// Register one BindingPattern leaf inside the parameter environment:
     /// a parameter-scope Lexical local plus a pattern-copy record for the
     /// body migration at finish time. (Legacy port.)
-    pub(in crate::engine::compiler) fn register_pattern_parameter_binding(&mut self, name: NameId, declaration_span: Span, conflict_span: Span) -> Result<(), Error> {
+    pub(in crate::engine::compiler) fn register_pattern_parameter_binding(
+        &mut self,
+        name: NameId,
+        declaration_span: Span,
+        conflict_span: Span,
+    ) -> Result<(), Error> {
         use crate::engine::compiler::model::ir::function::IrParameterPatternBinding;
         let expected_scope = self
             .current_ir()
@@ -7969,10 +8113,14 @@ impl<'source> Parser<'source> {
 
     /// Allocate a parameter-scope Lexical local, honoring the pre-scan
     /// reservation. (Legacy port.)
-    pub(in crate::engine::compiler) fn allocate_parameter_binding_local(&mut self, name: NameId, span: Span) -> Result<u16, Error> {
-        use crate::engine::compiler::model::bindings::{BindingKind, BindingStorage};
-        use crate::engine::compiler::MAX_LOCAL_VARIABLES;
+    pub(in crate::engine::compiler) fn allocate_parameter_binding_local(
+        &mut self,
+        name: NameId,
+        span: Span,
+    ) -> Result<u16, Error> {
         use crate::engine::api::error::ErrorKind;
+        use crate::engine::compiler::MAX_LOCAL_VARIABLES;
+        use crate::engine::compiler::model::bindings::{BindingKind, BindingStorage};
         let function = self.current_ir_mut();
         let parameter_scope = function
             .parameter_scope
@@ -8012,7 +8160,11 @@ impl<'source> Parser<'source> {
 
     /// Allocate the parameter-scope local backing one argument input.
     /// (Legacy port.)
-    pub(in crate::engine::compiler) fn allocate_parameter_local(&mut self, argument: u16, span: Span) -> Result<u16, Error> {
+    pub(in crate::engine::compiler) fn allocate_parameter_local(
+        &mut self,
+        argument: u16,
+        span: Span,
+    ) -> Result<u16, Error> {
         let argument_index = usize::from(argument);
         let name = self
             .current_ir()
@@ -8038,11 +8190,15 @@ impl<'source> Parser<'source> {
     /// Create QuickJS's parentless argument scope. On the oxc path this is
     /// reached from the whole-list pre-scan before the first formal is
     /// lowered. (Legacy activate_parameter_environment_from_scan port.)
-    pub(in crate::engine::compiler) fn activate_parameter_environment_from_scan(&mut self, bound_name_count: Option<usize>, span: Span) -> Result<(), Error> {
-        use crate::engine::compiler::model::scope::{IrScope, ScopeId, ScopeKind};
-        use crate::engine::compiler::model::ir::{IrOp, SpannedIrOp};
-        use crate::engine::compiler::MAX_LOCAL_VARIABLES;
+    pub(in crate::engine::compiler) fn activate_parameter_environment_from_scan(
+        &mut self,
+        bound_name_count: Option<usize>,
+        span: Span,
+    ) -> Result<(), Error> {
         use crate::engine::api::error::ErrorKind;
+        use crate::engine::compiler::MAX_LOCAL_VARIABLES;
+        use crate::engine::compiler::model::ir::{IrOp, SpannedIrOp};
+        use crate::engine::compiler::model::scope::{IrScope, ScopeId, ScopeKind};
         if self.current_ir().parameter_scope.is_some() {
             return Ok(());
         }
@@ -8099,7 +8255,11 @@ impl<'source> Parser<'source> {
 
     /// Record the authored initializer cut of `Function.length` for one
     /// pattern formal. (Legacy finish_pattern_parameter_length port.)
-    pub(in crate::engine::compiler) fn finish_pattern_parameter_length(&mut self, argument: u16, has_initializer: bool) -> Result<(), Error> {
+    pub(in crate::engine::compiler) fn finish_pattern_parameter_length(
+        &mut self,
+        argument: u16,
+        has_initializer: bool,
+    ) -> Result<(), Error> {
         use crate::engine::code::function::metadata::ParameterDefaultSource;
         let function = self.current_ir_mut();
         if has_initializer {
@@ -8116,17 +8276,24 @@ impl<'source> Parser<'source> {
             function.defined_argument_count = function
                 .defined_argument_count
                 .checked_add(1)
-                .ok_or_else(|| Error::new(crate::engine::api::error::ErrorKind::JsInternal, "too many arguments"))?;
+                .ok_or_else(|| {
+                    Error::new(
+                        crate::engine::api::error::ErrorKind::JsInternal,
+                        "too many arguments",
+                    )
+                })?;
         }
         Ok(())
     }
 
     /// Create the var-scope body local each pattern parameter copies into.
     /// (Legacy allocate_parameter_pattern_body_bindings port.)
-    pub(in crate::engine::compiler) fn allocate_parameter_pattern_body_bindings(&mut self) -> Result<Vec<(u16, u16)>, Error> {
-        use crate::engine::compiler::model::bindings::{BindingKind, BindingStorage};
-        use crate::engine::compiler::MAX_LOCAL_VARIABLES;
+    pub(in crate::engine::compiler) fn allocate_parameter_pattern_body_bindings(
+        &mut self,
+    ) -> Result<Vec<(u16, u16)>, Error> {
         use crate::engine::api::error::ErrorKind;
+        use crate::engine::compiler::MAX_LOCAL_VARIABLES;
+        use crate::engine::compiler::model::bindings::{BindingKind, BindingStorage};
         let function = self.current_ir_mut();
         let mut copies = Vec::with_capacity(function.parameter_pattern_bindings.len());
         for binding_index in 0..function.parameter_pattern_bindings.len() {
@@ -8173,7 +8340,9 @@ impl<'source> Parser<'source> {
     /// locals, the ParameterInitializationEnd marker, then the body scope
     /// entry. (Legacy finish_identifier_parameter_environment port; the
     /// no-scope pattern branch stays unreachable on the oxc path.)
-    pub(in crate::engine::compiler) fn finish_identifier_parameter_environment(&mut self) -> Result<(), Error> {
+    pub(in crate::engine::compiler) fn finish_identifier_parameter_environment(
+        &mut self,
+    ) -> Result<(), Error> {
         use crate::engine::compiler::model::ir::{IrOp, SpannedIrOp};
         if let Some(parameter_scope) = self.current_ir().parameter_scope {
             if self.current_ir().context.current_scope != parameter_scope
@@ -8208,7 +8377,12 @@ impl<'source> Parser<'source> {
     /// Legacy parse_default_identifier_parameter: an identifier formal with
     /// a default lives in the parameter environment; both paths share one
     /// InitializeLocal of the chosen value into the parameter local.
-    fn lower_oxc_default_identifier_parameter(&mut self, name: NameId, span: Span, default: &Expression<'_>) -> Result<(), Error> {
+    fn lower_oxc_default_identifier_parameter(
+        &mut self,
+        name: NameId,
+        span: Span,
+        default: &Expression<'_>,
+    ) -> Result<(), Error> {
         use crate::engine::code::function::metadata::ParameterDefaultSource;
         let argument = self.append_identifier_parameter(name, span)?;
         self.current_ir_mut().has_simple_parameter_list = false;
@@ -8232,7 +8406,11 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-    pub(in crate::engine::compiler) fn register_rest_identifier_parameter(&mut self, name: NameId, span: Span) -> Result<(), Error> {
+    pub(in crate::engine::compiler) fn register_rest_identifier_parameter(
+        &mut self,
+        name: NameId,
+        span: Span,
+    ) -> Result<(), Error> {
         let argument = self.append_identifier_parameter(name, span)?;
         self.current_ir_mut().rest_parameter = Some(argument);
         self.current_ir_mut().has_simple_parameter_list = false;
@@ -8249,7 +8427,9 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
-    pub(in crate::engine::compiler) fn insert_generator_initial_yield(&mut self) -> Result<(), Error> {
+    pub(in crate::engine::compiler) fn insert_generator_initial_yield(
+        &mut self,
+    ) -> Result<(), Error> {
         // The caller positions this after every parameter initializer and
         // before the first body operation, which matches QuickJS placement
         // before the authored body scope.
@@ -8277,26 +8457,26 @@ impl<'source> Parser<'source> {
             // observable ordering as an authored return.
             self.emit_instruction_at(Instruction::Await, return_offset)?;
         }
-        let async_iterator_return = if self.current_ir().execution_kind
-            == BytecodeFunctionKind::AsyncGenerator
-            && self
-                .current_ir()
-                .context
-                .break_controls
-                .iter()
-                .any(|control| {
-                    matches!(
-                        control.kind,
-                        BreakControlKind::DestructuringIterator | BreakControlKind::ForOf
-                    )
-                })
-        {
-            Some(self.add_constant(IrConstant::Primitive(Value::String(
-                JsString::from_static("return"),
-            )))?)
-        } else {
-            None
-        };
+        let async_iterator_return =
+            if self.current_ir().execution_kind == BytecodeFunctionKind::AsyncGenerator
+                && self
+                    .current_ir()
+                    .context
+                    .break_controls
+                    .iter()
+                    .any(|control| {
+                        matches!(
+                            control.kind,
+                            BreakControlKind::DestructuringIterator | BreakControlKind::ForOf
+                        )
+                    })
+            {
+                Some(self.add_constant(IrConstant::Primitive(Value::String(
+                    JsString::from_static("return"),
+                )))?)
+            } else {
+                None
+            };
         // QuickJS walks the control stack inner to outer and interleaves
         // iterator closing with finally execution. Keeping that order is
         // observable when either an iterator return method or a finally body
@@ -8322,9 +8502,7 @@ impl<'source> Parser<'source> {
         for (control_index, kind, handler_depth) in unwind_controls {
             match kind {
                 BreakControlKind::DestructuringIterator | BreakControlKind::ForOf => {
-                    if handler_depth < 3
-                        || handler_depth > self.current_ir().context.stack_depth
-                    {
+                    if handler_depth < 3 || handler_depth > self.current_ir().context.stack_depth {
                         return Err(Error::internal(
                             "return unwind targeted an invalid iterator record",
                         ));
@@ -8366,9 +8544,7 @@ impl<'source> Parser<'source> {
                     }
                 }
                 BreakControlKind::ForOfAssignmentFragment => {
-                    if handler_depth < 3
-                        || handler_depth > self.current_ir().context.stack_depth
-                    {
+                    if handler_depth < 3 || handler_depth > self.current_ir().context.stack_depth {
                         return Err(Error::internal(
                             "return unwind targeted an invalid for-of assignment record",
                         ));
@@ -8423,8 +8599,6 @@ impl<'source> Parser<'source> {
             )))
         }
     }
-
-
 
     pub(in crate::engine::compiler) fn push_switch_control(
         &mut self,
@@ -8488,7 +8662,12 @@ impl<'source> Parser<'source> {
                 "destructuring iterator record is below the stack base",
             ));
         }
-        self.push_break_control(BreakControlKind::DestructuringIterator, None, record_depth, 3);
+        self.push_break_control(
+            BreakControlKind::DestructuringIterator,
+            None,
+            record_depth,
+            3,
+        );
         Ok(())
     }
 
@@ -8567,10 +8746,8 @@ impl<'source> Parser<'source> {
         entry_depth: usize,
         drop_count: usize,
     ) {
-        self.current_ir_mut()
-            .context
-            .break_controls
-            .push(crate::engine::compiler::parser::context::BreakControlContext {
+        self.current_ir_mut().context.break_controls.push(
+            crate::engine::compiler::parser::context::BreakControlContext {
                 kind,
                 label_name,
                 scope,
@@ -8579,7 +8756,8 @@ impl<'source> Parser<'source> {
                 break_jumps: Vec::new(),
                 continue_jumps: Vec::new(),
                 finally_gosubs: Vec::new(),
-            });
+            },
+        );
     }
 
     pub(in crate::engine::compiler) fn push_break_control(
@@ -8592,12 +8770,17 @@ impl<'source> Parser<'source> {
         let scope = self.current_ir().context.current_scope;
         self.push_break_control_at(kind, label_name, scope, entry_depth, drop_count);
     }
-    pub(in crate::engine::compiler) fn push_loop_control(&mut self, entry: usize, label: Option<NameId>) -> &mut crate::engine::compiler::parser::context::BreakControlContext {
+    pub(in crate::engine::compiler) fn push_loop_control(
+        &mut self,
+        _entry: usize,
+        label: Option<NameId>,
+    ) -> &mut crate::engine::compiler::parser::context::BreakControlContext {
         use crate::engine::compiler::parser::context::{BreakControlContext, BreakControlKind};
         // Consume any pending label from an enclosing LabeledStatement
-        let resolved_label = self.pending_label.take().or_else(|| {
-            label.map(|n| self.names.name(n).to_owned())
-        });
+        let resolved_label = self
+            .pending_label
+            .take()
+            .or_else(|| label.map(|n| self.names.name(n).to_owned()));
         let function = self.current_ir_mut();
         let scope = function.context.current_scope;
         let stack_depth = function.context.stack_depth;
@@ -8614,30 +8797,47 @@ impl<'source> Parser<'source> {
         function.context.break_controls.last_mut().unwrap()
     }
 
-    pub(in crate::engine::compiler) fn pop_break_control(&mut self) -> Result<crate::engine::compiler::parser::context::BreakControlContext, Error> {
+    pub(in crate::engine::compiler) fn pop_break_control(
+        &mut self,
+    ) -> Result<crate::engine::compiler::parser::context::BreakControlContext, Error> {
         let function = self.current_ir_mut();
-        function.context.break_controls.pop()
+        function
+            .context
+            .break_controls
+            .pop()
             .ok_or_else(|| Error::internal("break control stack underflow"))
     }
 
-    pub(in crate::engine::compiler) fn directive_prologue_has_use_strict(&mut self, _inherited: bool) -> Result<bool, Error> {
+    pub(in crate::engine::compiler) fn directive_prologue_has_use_strict(
+        &mut self,
+        _inherited: bool,
+    ) -> Result<bool, Error> {
         Ok(false)
     }
 
-    pub(in crate::engine::compiler) fn relex_current_with_strict(&mut self, _strict: bool) -> Result<(), Error> {
+    pub(in crate::engine::compiler) fn relex_current_with_strict(
+        &mut self,
+        _strict: bool,
+    ) -> Result<(), Error> {
         Ok(())
     }
 
     pub(in crate::engine::compiler) fn parse_script_body(&mut self) -> Result<(), Error> {
-        Err(Error::internal("parse_script_body called with OXC frontend"))
+        Err(Error::internal(
+            "parse_script_body called with OXC frontend",
+        ))
     }
 
     pub(in crate::engine::compiler) fn parse_module_body(&mut self) -> Result<(), Error> {
         // Should never be called - OXC uses parse_oxc entry
-        Err(Error::internal("parse_module_body called with OXC frontend"))
+        Err(Error::internal(
+            "parse_module_body called with OXC frontend",
+        ))
     }
 
-    pub(in crate::engine::compiler) fn current(&self) -> Result<&crate::engine::compiler::lexer::Token<'source>, Error> {
+    pub(in crate::engine::compiler) fn current(
+        &self,
+    ) -> Result<&crate::engine::compiler::lexer::Token<'source>, Error> {
         Err(Error::internal("current() called with OXC frontend"))
     }
 
@@ -8649,55 +8849,96 @@ impl<'source> Parser<'source> {
         false
     }
 
-    pub(in crate::engine::compiler) fn consume_punctuator(&mut self, _p: crate::engine::compiler::lexer::Punctuator) -> Result<(), Error> {
-        Err(Error::internal("consume_punctuator called with OXC frontend"))
+    pub(in crate::engine::compiler) fn consume_punctuator(
+        &mut self,
+        _p: crate::engine::compiler::lexer::Punctuator,
+    ) -> Result<(), Error> {
+        Err(Error::internal(
+            "consume_punctuator called with OXC frontend",
+        ))
     }
 
-    pub(in crate::engine::compiler) fn expect_punctuator(&mut self, _p: crate::engine::compiler::lexer::Punctuator) -> Result<(), Error> {
-        Err(Error::internal("expect_punctuator called with OXC frontend"))
+    pub(in crate::engine::compiler) fn expect_punctuator(
+        &mut self,
+        _p: crate::engine::compiler::lexer::Punctuator,
+    ) -> Result<(), Error> {
+        Err(Error::internal(
+            "expect_punctuator called with OXC frontend",
+        ))
     }
 
-    pub(in crate::engine::compiler) fn is_punctuator(&mut self, _p: crate::engine::compiler::lexer::Punctuator) -> bool {
+    pub(in crate::engine::compiler) fn is_punctuator(
+        &mut self,
+        _p: crate::engine::compiler::lexer::Punctuator,
+    ) -> bool {
         false
     }
 
-    pub(in crate::engine::compiler) fn consume_statement_terminator(&mut self) -> Result<(), Error> {
+    pub(in crate::engine::compiler) fn consume_statement_terminator(
+        &mut self,
+    ) -> Result<(), Error> {
         Ok(())
     }
 
-    pub(in crate::engine::compiler) fn decode_string_literal(&mut self) -> Result<std::borrow::Cow<'source, str>, Error> {
-        Err(Error::internal("decode_string_literal called with OXC frontend"))
+    pub(in crate::engine::compiler) fn decode_string_literal(
+        &mut self,
+    ) -> Result<std::borrow::Cow<'source, str>, Error> {
+        Err(Error::internal(
+            "decode_string_literal called with OXC frontend",
+        ))
     }
 
     pub(in crate::engine::compiler) fn intern_identifier(&mut self) -> Result<NameId, Error> {
-        Err(Error::internal("intern_identifier called with OXC frontend"))
+        Err(Error::internal(
+            "intern_identifier called with OXC frontend",
+        ))
     }
 
     pub(in crate::engine::compiler) fn intern_name(&mut self, text: &str) -> NameId {
         self.names.intern(text)
     }
 
-    pub(in crate::engine::compiler) fn is_unescaped_name(&self, _kw: crate::engine::compiler::lexer::Keyword) -> bool {
+    pub(in crate::engine::compiler) fn is_unescaped_name(
+        &self,
+        _kw: crate::engine::compiler::lexer::Keyword,
+    ) -> bool {
         false
     }
 
     pub(in crate::engine::compiler) fn parse_assignment_allow_in(&mut self) -> Result<(), Error> {
-        Err(Error::internal("parse_assignment_allow_in called with OXC frontend"))
+        Err(Error::internal(
+            "parse_assignment_allow_in called with OXC frontend",
+        ))
     }
 
-    pub(in crate::engine::compiler) fn parse_function_definition_header(&mut self, _kind: crate::engine::compiler::model::ir::function::FunctionKind, _name: Option<NameId>) -> Result<(), Error> {
-        Err(Error::internal("parse_function_definition_header called with OXC frontend"))
+    pub(in crate::engine::compiler) fn parse_function_definition_header(
+        &mut self,
+        _kind: crate::engine::compiler::model::ir::function::FunctionKind,
+        _name: Option<NameId>,
+    ) -> Result<(), Error> {
+        Err(Error::internal(
+            "parse_function_definition_header called with OXC frontend",
+        ))
     }
 
-    pub(in crate::engine::compiler) fn parse_function_definition_tail(&mut self) -> Result<(), Error> {
-        Err(Error::internal("parse_function_definition_tail called with OXC frontend"))
+    pub(in crate::engine::compiler) fn parse_function_definition_tail(
+        &mut self,
+    ) -> Result<(), Error> {
+        Err(Error::internal(
+            "parse_function_definition_tail called with OXC frontend",
+        ))
     }
 
     pub(in crate::engine::compiler) fn parse_statement_or_decl(&mut self) -> Result<(), Error> {
-        Err(Error::internal("parse_statement_or_decl called with OXC frontend"))
+        Err(Error::internal(
+            "parse_statement_or_decl called with OXC frontend",
+        ))
     }
 
-    pub(in crate::engine::compiler) fn probe_token(&self, _n: usize) -> Result<&crate::engine::compiler::lexer::Token<'source>, Error> {
+    pub(in crate::engine::compiler) fn probe_token(
+        &self,
+        _n: usize,
+    ) -> Result<&crate::engine::compiler::lexer::Token<'source>, Error> {
         Err(Error::internal("probe_token called with OXC frontend"))
     }
 
@@ -8712,20 +8953,23 @@ impl<'source> Parser<'source> {
     pub(in crate::engine::compiler) fn async_function_ahead(&mut self) -> Result<bool, Error> {
         Ok(false)
     }
-
 }
 
 /// `export default <expr>` names its anonymous function definitions
 /// before the assignment stores them in the `*default*` cell (QuickJS
 /// `OP_set_name` path, legacy parse_module_default_export).
 fn oxc_number_is_legacy_octal(raw: Option<&str>) -> bool {
-    let Some(raw) = raw else { return false; };
+    let Some(raw) = raw else {
+        return false;
+    };
     let bytes = raw.as_bytes();
     bytes.len() >= 2 && bytes[0] == b'0' && bytes[1].is_ascii_digit()
 }
 
 fn oxc_string_has_legacy_octal_escape(raw: Option<&str>) -> bool {
-    let Some(raw) = raw else { return false; };
+    let Some(raw) = raw else {
+        return false;
+    };
     let bytes = raw.as_bytes();
     let mut i = 1;
     while i + 1 < bytes.len() {
@@ -8801,7 +9045,6 @@ fn oxc_binary_instruction(operator: BinaryOperator) -> Option<Instruction> {
         BinaryOperator::In => Instruction::In,
     })
 }
-
 
 /// BoundNames of a formal parameter list: every BindingIdentifier leaf,
 /// recursively through object/array patterns, defaults, and the rest

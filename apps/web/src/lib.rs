@@ -78,15 +78,11 @@ pub fn evaluate(source: &str) -> JsValue {
 pub fn engine_metadata() -> JsValue {
     let object = Object::new();
     set_result_field(&object, "engine", &JsValue::from_str("tachyon"));
-    set_result_field(
-        &object,
-        "crateVersion",
-        &JsValue::from_str(TACHYON_VERSION),
-    );
+    set_result_field(&object, "crateVersion", &JsValue::from_str(TACHYON_VERSION));
     set_result_field(
         &object,
         "referenceVersion",
-        &JsValue::from_str(&format!("{REFERENCE_VERSION}")),
+        &JsValue::from_str(REFERENCE_VERSION),
     );
     set_result_field(&object, "buildCommit", &JsValue::from_str(BUILD_COMMIT));
     set_result_field(&object, "canBlock", &JsValue::from_bool(WEB_CAN_BLOCK));

@@ -1,4 +1,6 @@
 //! Own the single IR allocation during parsing and consume temporary state at finish.
+#![allow(dead_code)]
+
 use crate::engine::compiler::model::ir::function::FunctionIr;
 use crate::engine::compiler::model::ir::function::FunctionIrOptions;
 use crate::engine::compiler::model::ir::function::FunctionKind;
@@ -108,6 +110,7 @@ use crate::engine::value::PrimitiveValue as Value;
 use crate::source::SourceOffset;
 
 impl<'source> Parser<'source> {
+    #[allow(dead_code)]
     pub(in crate::engine::compiler) fn emit_value(&mut self, value: Value) -> Result<(), Error> {
         self.emit_value_with_site(value, None)
     }
@@ -368,11 +371,18 @@ impl<'source> Parser<'source> {
 mod tests {
     use super::{FunctionBuilder, FunctionParseContext, ParseContextStorage};
     use crate::engine::compiler::model::scope::ScopeId;
-    use crate::engine::compiler::parser::context::{BreakControlContext, BreakControlKind, Parser, RootCompileContext};
+    use crate::engine::compiler::parser::context::{
+        BreakControlContext, BreakControlKind, Parser, RootCompileContext,
+    };
     use crate::engine::value::JsString;
 
     fn parsed_builder() -> FunctionBuilder {
-        let mut tree = Parser::parse_oxc("0;", JsString::from_static("<finish-contract>"), RootCompileContext::Script).unwrap();
+        let mut tree = Parser::parse_oxc(
+            "0;",
+            JsString::from_static("<finish-contract>"),
+            RootCompileContext::Script,
+        )
+        .unwrap();
         let ir = tree.functions.remove(0);
         let context = FunctionParseContext::new(ir.body_scope);
         FunctionBuilder {

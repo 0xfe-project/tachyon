@@ -2,8 +2,8 @@
 //! `cargo build --release -p tachyon-core --example value_asm` and disassemble
 //! the `probe_*` symbols.
 
-use tachyon_core::{Kind, ObjectId, Value};
 use std::hint::black_box;
+use tachyon_core::{Kind, ObjectId, Value};
 
 #[inline(never)]
 pub fn probe_kind(value: Value) -> Kind {

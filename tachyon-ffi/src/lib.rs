@@ -19,6 +19,7 @@
 //! script threw (the value is `tachyon_exception`), `Failed` when the call
 //! was rejected (the text is `tachyon_error`).
 
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
 #![allow(unsafe_code)]
 
 extern crate alloc;
@@ -33,8 +34,8 @@ use safer_ffi::prelude::*;
 
 use tachyon::engine::api::core::{
     CallableRef, Context, EvalOptions, FunctionBytecodeRef, GcPolicy, InterruptHandle, JsString,
-    ModuleBytecodeRef, NativeErrorKind, ObjectRef, PromiseState, PropertyKey, Runtime, RuntimeError,
-    TypedArrayKind, Value as ApiValue, WellKnownSymbol,
+    ModuleBytecodeRef, NativeErrorKind, ObjectRef, PromiseState, PropertyKey, Runtime,
+    RuntimeError, TypedArrayKind, Value as ApiValue, WellKnownSymbol,
 };
 
 const TAG_SHIFT: u64 = 48;
@@ -139,7 +140,7 @@ impl TachyonVal {
 
     #[inline]
     fn as_int32(self) -> Option<i32> {
-        self.is_int32().then(|| self.bits as u32 as i32)
+        self.is_int32().then_some(self.bits as u32 as i32)
     }
 }
 
@@ -214,7 +215,6 @@ impl TachyonStr {
         len: 0,
     };
 }
-
 
 /// An owned byte buffer handed back to C. `tachyon_buffer_free` releases it.
 #[derive_ReprC]
@@ -310,12 +310,12 @@ impl TachyonRuntime {
     /// Puts `value` in a slot and returns its word.
     fn store(&mut self, value: ApiValue) -> TachyonVal {
         match value {
-            ApiValue::Undefined => return TachyonVal::UNDEFINED,
-            ApiValue::Null => return TachyonVal::NULL,
-            ApiValue::Bool(true) => return TachyonVal::TRUE,
-            ApiValue::Bool(false) => return TachyonVal::FALSE,
-            ApiValue::Int(number) => return TachyonVal::int32(number),
-            ApiValue::Float(number) => return TachyonVal::number(number),
+            ApiValue::Undefined => TachyonVal::UNDEFINED,
+            ApiValue::Null => TachyonVal::NULL,
+            ApiValue::Bool(true) => TachyonVal::TRUE,
+            ApiValue::Bool(false) => TachyonVal::FALSE,
+            ApiValue::Int(number) => TachyonVal::int32(number),
+            ApiValue::Float(number) => TachyonVal::number(number),
             other => {
                 let index = match self.free.pop() {
                     Some(index) => {
@@ -349,7 +349,10 @@ impl TachyonRuntime {
                 _ => ApiValue::Undefined,
             };
         }
-        match value.as_slot().and_then(|index| self.slots.get(index as usize)) {
+        match value
+            .as_slot()
+            .and_then(|index| self.slots.get(index as usize))
+        {
             Some(Some(value)) => value.clone(),
             _ => ApiValue::Undefined,
         }
@@ -380,10 +383,10 @@ pub fn tachyon_val_release(runtime: *mut ::core::ffi::c_void, value: TachyonVal)
     if let Some(index) = value.as_slot() {
         // SAFETY: the caller passes the runtime the word came from.
         let runtime = unsafe { TachyonRuntime::from_ptr(runtime) };
-        if let Some(slot) = runtime.slots.get_mut(index as usize) {
-            if slot.take().is_some() {
-                runtime.free.push(index);
-            }
+        if let Some(slot) = runtime.slots.get_mut(index as usize)
+            && slot.take().is_some()
+        {
+            runtime.free.push(index);
         }
     }
 }
@@ -403,7 +406,11 @@ pub fn tachyon_val_null() -> TachyonVal {
 /// A boolean.
 #[ffi_export]
 pub fn tachyon_val_bool(value: bool) -> TachyonVal {
-    if value { TachyonVal::TRUE } else { TachyonVal::FALSE }
+    if value {
+        TachyonVal::TRUE
+    } else {
+        TachyonVal::FALSE
+    }
 }
 
 /// An int32.
@@ -432,7 +439,10 @@ pub fn tachyon_val_type_of(runtime: *mut ::core::ffi::c_void, value: TachyonVal)
     // SAFETY: the caller passes a live runtime.
     let runtime = unsafe { TachyonRuntime::from_ptr(runtime) };
     let value = runtime.load(value);
-    let text = runtime.context.type_of(&value).unwrap_or_else(|_| String::from("undefined"));
+    let text = runtime
+        .context
+        .type_of(&value)
+        .unwrap_or_else(|_| String::from("undefined"));
     char_p::new(text)
 }
 
@@ -596,7 +606,10 @@ pub fn tachyon_heap_bytes(runtime: *mut ::core::ffi::c_void) -> usize {
 }
 /// Creates an ordinary object inheriting `%Object.prototype%`.
 #[ffi_export]
-pub fn tachyon_object_new(runtime: *mut ::core::ffi::c_void, out: *mut TachyonVal) -> TachyonStatus {
+pub fn tachyon_object_new(
+    runtime: *mut ::core::ffi::c_void,
+    out: *mut TachyonVal,
+) -> TachyonStatus {
     // SAFETY: the caller passes a live runtime and a writable out pointer.
     let runtime = unsafe { TachyonRuntime::from_ptr(runtime) };
     let out = unsafe { &mut *out };
@@ -1356,7 +1369,10 @@ pub fn tachyon_object_set_prototype(
             }
         }
     };
-    match runtime.context.set_prototype_of(&object, prototype.as_ref()) {
+    match runtime
+        .context
+        .set_prototype_of(&object, prototype.as_ref())
+    {
         Ok(changed) => {
             *out = changed;
             TachyonStatus::Ok
@@ -1881,7 +1897,10 @@ pub fn tachyon_typed_array_new(
         return TachyonStatus::Failed;
     };
     let length = has_length.then_some(length);
-    match runtime.context.new_typed_array(kind, &buffer, byte_offset, length) {
+    match runtime
+        .context
+        .new_typed_array(kind, &buffer, byte_offset, length)
+    {
         Ok(array) => {
             *out = runtime.store(ApiValue::Object(array));
             TachyonStatus::Ok
@@ -1992,7 +2011,10 @@ pub fn tachyon_disassemble(
     runtime.clear();
     *out = TachyonBuffer::empty();
     let text = source.utf8();
-    match runtime.runtime.disassemble(text.as_bytes(), &filename.utf8()) {
+    match runtime
+        .runtime
+        .disassemble(text.as_bytes(), &filename.utf8())
+    {
         Ok(text) => {
             *out = TachyonBuffer::of(text.into_bytes());
             TachyonStatus::Ok
@@ -2036,10 +2058,7 @@ pub fn tachyon_set_gc_policy(runtime: *mut ::core::ffi::c_void, policy: i32) -> 
 
 /// Whether a job is waiting in the job queue.
 #[ffi_export]
-pub fn tachyon_has_pending_job(
-    runtime: *mut ::core::ffi::c_void,
-    out: *mut bool,
-) -> TachyonStatus {
+pub fn tachyon_has_pending_job(runtime: *mut ::core::ffi::c_void, out: *mut bool) -> TachyonStatus {
     // SAFETY: the caller passes a live runtime and a writable out pointer.
     let runtime = unsafe { TachyonRuntime::from_ptr(runtime) };
     let out = unsafe { &mut *out };
@@ -2095,10 +2114,10 @@ fn typed_array_kind_of(code: i32) -> Option<TypedArrayKind> {
 #[ffi_export]
 pub fn tachyon_typed_array_element_size(kind: i32) -> usize {
     match kind {
-        0 | 1 | 2 => 1,
+        0..=2 => 1,
         3 | 4 | 7 => 2,
         5 | 6 | 8 => 4,
-        9 | 10 | 11 => 8,
+        9..=11 => 8,
         _ => 0,
     }
 }

@@ -507,6 +507,11 @@ impl ValueHeap {
         self.values.len() as u32
     }
 
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
     /// Slots sitting in free lists.
     pub fn free_slots(&self) -> usize {
         self.free_slots

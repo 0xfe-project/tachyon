@@ -200,12 +200,10 @@ pub fn with_ast<T>(
         // QuickJS's token parser reports a module-level function
         // redefinition at the second declaration's parameter list, before
         // any later syntax error can hide it.
-        if goal == ParseGoal::Module {
-            if let Some(diagnostic) =
-                module_function_redefinition(filename, source, panic_offset)
-            {
-                return Err(diagnostic);
-            }
+        if goal == ParseGoal::Module
+            && let Some(diagnostic) = module_function_redefinition(filename, source, panic_offset)
+        {
+            return Err(diagnostic);
         }
         // A with-clause "Unexpected token" loses the whole program to the
         // panic; the attribute position is recovered from the source text.
@@ -213,25 +211,23 @@ pub fn with_ast<T>(
             .errors
             .first()
             .is_some_and(|error| error.message.as_ref() == "Unexpected token")
+            && let Some(diagnostic) = remap_panic_with_clause(filename, source, panic_offset)
         {
-            if let Some(diagnostic) = remap_panic_with_clause(filename, source, panic_offset) {
-                return Err(diagnostic);
-            }
+            return Err(diagnostic);
         }
         let mut tolerated = false;
-        if let Some(first) = parsed.errors.first() {
-            if let Some(outcome) =
+        if let Some(first) = parsed.errors.first()
+            && let Some(outcome) =
                 remap_panic_async_contextual_arrow(filename, source, panic_offset, first)
-            {
-                match outcome {
-                    PanicArrow::Tolerate => {
-                        parsed
-                            .errors
-                            .retain(|error| error.message.as_ref() != "Unexpected token");
-                        tolerated = true;
-                    }
-                    PanicArrow::Diagnostic(diagnostic) => return Err(diagnostic),
+        {
+            match outcome {
+                PanicArrow::Tolerate => {
+                    parsed
+                        .errors
+                        .retain(|error| error.message.as_ref() != "Unexpected token");
+                    tolerated = true;
                 }
+                PanicArrow::Diagnostic(diagnostic) => return Err(diagnostic),
             }
         }
         if !tolerated {
@@ -394,23 +390,21 @@ fn unescape_js_ident(raw: &str) -> String {
     while i < bytes.len() {
         if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1] == b'u' {
             if i + 2 < bytes.len() && bytes[i + 2] == b'{' {
-                if let Some(close) = raw[i + 3..].find('}') {
-                    if let Ok(cp) = u32::from_str_radix(&raw[i + 3..i + 3 + close], 16) {
-                        if let Some(ch) = char::from_u32(cp) {
-                            out.push(ch);
-                            i += 4 + close;
-                            continue;
-                        }
-                    }
+                if let Some(close) = raw[i + 3..].find('}')
+                    && let Ok(cp) = u32::from_str_radix(&raw[i + 3..i + 3 + close], 16)
+                    && let Some(ch) = char::from_u32(cp)
+                {
+                    out.push(ch);
+                    i += 4 + close;
+                    continue;
                 }
-            } else if i + 6 <= bytes.len() {
-                if let Ok(cp) = u32::from_str_radix(&raw[i + 2..i + 6], 16) {
-                    if let Some(ch) = char::from_u32(cp) {
-                        out.push(ch);
-                        i += 6;
-                        continue;
-                    }
-                }
+            } else if i + 6 <= bytes.len()
+                && let Ok(cp) = u32::from_str_radix(&raw[i + 2..i + 6], 16)
+                && let Some(ch) = char::from_u32(cp)
+            {
+                out.push(ch);
+                i += 6;
+                continue;
             }
         }
         let ch = raw[i..].chars().next().unwrap();
@@ -523,7 +517,8 @@ fn classify_oxc_error(
         diagnostic.message = "malformed escape sequence in string literal".to_owned();
         return Some(diagnostic);
     }
-    if message == "Expected a semicolon or an implicit semicolon after a statement, but found none" {
+    if message == "Expected a semicolon or an implicit semicolon after a statement, but found none"
+    {
         let mut diagnostic = diagnostic(filename, source, error);
         diagnostic.message = "expecting ';'".to_owned();
         return Some(diagnostic);
@@ -540,19 +535,21 @@ fn classify_oxc_error(
     }
     if let Some(remapped) = remap_common_oxc_message(filename, source, error) {
         return Some(remapped);
-    }    if message == "Constructor can't be an async method" {
-        let mut diagnostic = diagnostic(filename, source, error);
-        diagnostic.message = "invalid method name".to_owned();
-        return Some(diagnostic);
-    }    if message == "Classes may not have a static property named 'prototype'" {
+    }
+    if message == "Constructor can't be an async method" {
         let mut diagnostic = diagnostic(filename, source, error);
         diagnostic.message = "invalid method name".to_owned();
         return Some(diagnostic);
     }
-    if message.ends_with("has already been declared") {
-        if let Some(diagnostic) = remap_duplicate_attribute_key(filename, source, nodes, error) {
-            return Some(diagnostic);
-        }
+    if message == "Classes may not have a static property named 'prototype'" {
+        let mut diagnostic = diagnostic(filename, source, error);
+        diagnostic.message = "invalid method name".to_owned();
+        return Some(diagnostic);
+    }
+    if message.ends_with("has already been declared")
+        && let Some(diagnostic) = remap_duplicate_attribute_key(filename, source, nodes, error)
+    {
+        return Some(diagnostic);
     }
     if message == "Unexpected token" {
         if let Some(diagnostic) = remap_attribute_token(filename, source, nodes, error) {
@@ -584,17 +581,19 @@ fn classify_yield_identifier(
         .labels
         .as_ref()
         .and_then(|labels| labels.first())
-        .map(|label| oxc::span::Span::new(label.offset() as u32, (label.offset() + label.len()) as u32))
+        .map(|label| {
+            oxc::span::Span::new(label.offset() as u32, (label.offset() + label.len()) as u32)
+        })
         .unwrap_or_default();
     let escaped = source
         .get(span.start as usize..)
         .is_some_and(|text| text.starts_with('\\'));
     // The function whose declared name sits at the error span, if any.
     let named = nodes.iter().find_map(|node| {
-        if let oxc::ast::ast_kind::AstKind::Function(function) = node.kind() {
-            if function.id.as_ref().is_some_and(|id| id.span == span) {
-                return Some(node.id());
-            }
+        if let oxc::ast::ast_kind::AstKind::Function(function) = node.kind()
+            && function.id.as_ref().is_some_and(|id| id.span == span)
+        {
+            return Some(node.id());
         }
         None
     });
@@ -614,9 +613,7 @@ fn classify_yield_identifier(
         };
         return Some(diagnostic);
     }
-    if let Some((arrow_node_id, async_offset)) =
-        single_async_arrow_parameter(nodes, source, span)
-    {
+    if let Some((arrow_node_id, async_offset)) = single_async_arrow_parameter(nodes, source, span) {
         let (_, yield_kw) = reference_lexical_keywords(
             nodes,
             module,
@@ -628,7 +625,8 @@ fn classify_yield_identifier(
             return None;
         }
         let mut diagnostic = diagnostic(filename, source, error);
-        diagnostic.message = async_contextual_probe_failure_message(source, async_offset).to_owned();
+        diagnostic.message =
+            async_contextual_probe_failure_message(source, async_offset).to_owned();
         return Some(diagnostic);
     }
     let error_node = nodes
@@ -672,10 +670,10 @@ fn classify_await_identifier(
         .get(span.start as usize..)
         .is_some_and(|text| text.starts_with('\\'));
     let named = nodes.iter().find_map(|node| {
-        if let AstKind::Function(function) = node.kind() {
-            if function.id.as_ref().is_some_and(|id| id.span == span) {
-                return Some(node.id());
-            }
+        if let AstKind::Function(function) = node.kind()
+            && function.id.as_ref().is_some_and(|id| id.span == span)
+        {
+            return Some(node.id());
         }
         None
     });
@@ -690,9 +688,7 @@ fn classify_await_identifier(
         }
         return Some(diagnostic(filename, source, error));
     }
-    if let Some((arrow_node_id, async_offset)) =
-        single_async_arrow_parameter(nodes, source, span)
-    {
+    if let Some((arrow_node_id, async_offset)) = single_async_arrow_parameter(nodes, source, span) {
         let (await_kw, _) = reference_lexical_keywords(
             nodes,
             module,
@@ -704,7 +700,8 @@ fn classify_await_identifier(
             return None;
         }
         let mut diagnostic = diagnostic(filename, source, error);
-        diagnostic.message = async_contextual_probe_failure_message(source, async_offset).to_owned();
+        diagnostic.message =
+            async_contextual_probe_failure_message(source, async_offset).to_owned();
         return Some(diagnostic);
     }
     let error_node = nodes
@@ -803,10 +800,12 @@ fn reference_lexical_keywords(
             }
             _ => None,
         };
-        if let Some(pos) = candidate {
-            if innermost.as_ref().is_none_or(|best| pos.length < best.length) {
-                innermost = Some(pos);
-            }
+        if let Some(pos) = candidate
+            && innermost
+                .as_ref()
+                .is_none_or(|best| pos.length < best.length)
+        {
+            innermost = Some(pos);
         }
     }
     let Some(pos) = innermost else {
@@ -908,10 +907,7 @@ fn single_async_arrow_parameter(
     None
 }
 
-fn formal_parameter_slot(
-    nodes: &oxc::semantic::AstNodes<'_>,
-    span: oxc::span::Span,
-) -> bool {
+fn formal_parameter_slot(nodes: &oxc::semantic::AstNodes<'_>, span: oxc::span::Span) -> bool {
     use oxc::ast::ast_kind::AstKind;
     let Some(error_node) = nodes.iter().find(|node| node.span() == span) else {
         return false;
@@ -931,21 +927,14 @@ fn is_word_byte(byte: u8) -> bool {
 }
 
 fn trim_source_left(source: &str, mut index: usize) -> usize {
-    while index > 0
-        && matches!(
-            source.as_bytes()[index - 1],
-            b' ' | b'\t' | b'\r' | b'\n'
-        )
-    {
+    while index > 0 && matches!(source.as_bytes()[index - 1], b' ' | b'\t' | b'\r' | b'\n') {
         index -= 1;
     }
     index
 }
 
 fn trim_source_right(source: &str, mut index: usize) -> usize {
-    while index < source.len()
-        && matches!(source.as_bytes()[index], b' ' | b'\t' | b'\r' | b'\n')
-    {
+    while index < source.len() && matches!(source.as_bytes()[index], b' ' | b'\t' | b'\r' | b'\n') {
         index += 1;
     }
     index
@@ -1125,8 +1114,7 @@ fn enclosing_function_context(
                     generator = Some(false);
                 }
             }
-            oxc::ast::ast_kind::AstKind::Class(_)
-            | oxc::ast::ast_kind::AstKind::ClassBody(_) => {
+            oxc::ast::ast_kind::AstKind::Class(_) | oxc::ast::ast_kind::AstKind::ClassBody(_) => {
                 strict = true;
             }
             oxc::ast::ast_kind::AstKind::Program(program) => {
@@ -1146,13 +1134,11 @@ fn enclosing_function_context(
 
 fn function_strict(function: &oxc::ast::ast::Function<'_>) -> bool {
     function.body.as_ref().is_some_and(|body| {
-        body
-            .directives
+        body.directives
             .iter()
             .any(|directive| directive.directive.as_str() == "use strict")
     })
 }
-
 
 /// The source token at a diagnostic's span start: an identifier-shaped word
 /// or one punctuation/character. Used to reword OXC's generic "Unexpected
@@ -1194,16 +1180,10 @@ fn remap_duplicate_attribute_key(
             oxc::ast::ast::ImportAttributeKey::Identifier(identifier) => {
                 identifier.name.as_str().to_owned()
             }
-            oxc::ast::ast::ImportAttributeKey::StringLiteral(literal) => {
-                literal.value.to_string()
-            }
+            oxc::ast::ast::ImportAttributeKey::StringLiteral(literal) => literal.value.to_string(),
         }
     }
-    let offset = error
-        .labels
-        .as_ref()?
-        .first()?
-        .offset() as u32;
+    let offset = error.labels.as_ref()?.first()?.offset() as u32;
     let attributes: Vec<&oxc::ast::ast::ImportAttribute<'_>> = nodes
         .iter()
         .filter_map(|node| {
@@ -1243,11 +1223,7 @@ fn remap_attribute_token(
     error: &oxc::diagnostics::OxcDiagnostic,
 ) -> Option<Diagnostic> {
     use oxc::ast::ast_kind::AstKind;
-    let offset = error
-        .labels
-        .as_ref()?
-        .first()?
-        .offset() as u32;
+    let offset = error.labels.as_ref()?.first()?.offset() as u32;
     let (attribute_span, key_span) = nodes.iter().find_map(|node| {
         if let AstKind::ImportAttribute(attribute) = node.kind() {
             let span = attribute.span;
@@ -1273,24 +1249,14 @@ fn remap_attribute_token(
     Some(diagnostic)
 }
 
-
-
 /// Source-level fallback for a panicked "Unexpected token" inside a
 /// `with { ... }` import attribute clause: OXC abandons the program there, so
 /// the attribute position is recovered by scanning the clause text. A bad
 /// key reports "identifier expected" at the token; a bad value reports
 /// "string expected" at the entry's key.
-fn remap_panic_with_clause(
-    filename: &str,
-    source: &str,
-    offset: usize,
-) -> Option<Diagnostic> {
+fn remap_panic_with_clause(filename: &str, source: &str, offset: usize) -> Option<Diagnostic> {
     let bytes = source.as_bytes();
-    fn skip_terminated(
-        bytes: &[u8],
-        mut index: usize,
-        quote: u8,
-    ) -> usize {
+    fn skip_terminated(bytes: &[u8], mut index: usize, quote: u8) -> usize {
         index += 1;
         while index < bytes.len() && bytes[index] != quote {
             if bytes[index] == b'\\' {
@@ -1323,8 +1289,7 @@ fn remap_panic_with_clause(
             }
             b'/' if index + 1 < bytes.len() && bytes[index + 1] == b'*' => {
                 index += 2;
-                while index + 1 < bytes.len()
-                    && !(bytes[index] == b'*' && bytes[index + 1] == b'/')
+                while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/')
                 {
                     index += 1;
                 }
@@ -1336,7 +1301,9 @@ fn remap_panic_with_clause(
         if byte.is_ascii_alphabetic() || byte == b'_' || byte == b'$' {
             let start = index;
             while index < bytes.len()
-                && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_' || bytes[index] == b'$')
+                && (bytes[index].is_ascii_alphanumeric()
+                    || bytes[index] == b'_'
+                    || bytes[index] == b'$')
             {
                 index += 1;
             }
@@ -1456,13 +1423,7 @@ fn remap_with_clause_entry(
         }
         index += 1;
     }
-    classify_with_clause_entry(
-        filename,
-        source,
-        current_start,
-        current_colon,
-        offset,
-    )
+    classify_with_clause_entry(filename, source, current_start, current_colon, offset)
 }
 
 fn classify_with_clause_entry(
@@ -1541,8 +1502,7 @@ fn module_function_redefinition(
             }
             b'/' if index + 1 < bytes.len() && bytes[index + 1] == b'*' => {
                 index += 2;
-                while index + 1 < bytes.len()
-                    && !(bytes[index] == b'*' && bytes[index + 1] == b'/')
+                while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/')
                 {
                     index += 1;
                 }
@@ -1599,11 +1559,7 @@ fn module_function_redefinition(
             _ => {}
         }
         if depth > 0 || !statement_start || !is_word(byte) {
-            if byte == b';' && depth == 0 {
-                statement_start = true;
-            } else {
-                statement_start = false;
-            }
+            statement_start = byte == b';' && depth == 0;
             index = if is_word(byte) {
                 skip_word(bytes, index)
             } else {
@@ -1687,8 +1643,7 @@ fn module_function_redefinition(
                 let (line, column) = position(source, paren);
                 return Some(Diagnostic {
                     filename: filename.to_owned(),
-                    message: "invalid redefinition of global identifier in module code"
-                        .to_owned(),
+                    message: "invalid redefinition of global identifier in module code".to_owned(),
                     span: Some(span),
                     line,
                     column,
@@ -1769,7 +1724,8 @@ fn remap_common_oxc_message(
     error: &oxc::diagnostics::OxcDiagnostic,
 ) -> Option<Diagnostic> {
     let message = error.message.as_ref();
-    if message == "Expected a semicolon or an implicit semicolon after a statement, but found none" {
+    if message == "Expected a semicolon or an implicit semicolon after a statement, but found none"
+    {
         let mut diag = diagnostic(filename, source, error);
         diag.message = "expecting ';'".to_owned();
         return Some(diag);
@@ -1829,8 +1785,18 @@ fn remap_common_oxc_message(
                 diag.message = "invalid increment/decrement operand".to_owned();
                 return Some(diag);
             }
-            if (before.ends_with("for(") || before.ends_with("for (") || before.contains("for(") || before.contains("for ("))
-                && (after.starts_with("in ") || after.starts_with("in(") || after.starts_with("in[") || after.starts_with("in{") || after.starts_with("of ") || after.starts_with("of(") || after.starts_with("of[") || after.starts_with("of{"))
+            if (before.ends_with("for(")
+                || before.ends_with("for (")
+                || before.contains("for(")
+                || before.contains("for ("))
+                && (after.starts_with("in ")
+                    || after.starts_with("in(")
+                    || after.starts_with("in[")
+                    || after.starts_with("in{")
+                    || after.starts_with("of ")
+                    || after.starts_with("of(")
+                    || after.starts_with("of[")
+                    || after.starts_with("of{"))
             {
                 diag.message = "invalid for in/of left hand-side".to_owned();
                 return Some(diag);
@@ -1844,7 +1810,9 @@ fn remap_common_oxc_message(
     {
         let mut diag = diagnostic(filename, source, error);
         if let Some(span) = diag.span {
-            let raw = source.get(span.start as usize..span.end as usize).unwrap_or("");
+            let raw = source
+                .get(span.start as usize..span.end as usize)
+                .unwrap_or("");
             if raw.contains('\\') {
                 let decoded = unescape_js_ident(raw);
                 if !decoded.is_empty() {
@@ -2071,7 +2039,6 @@ mod tests {
         assert!(error.span.is_some());
     }
 
-
     #[test]
     fn extracts_ts_primitive_array_and_typed_array_hints() {
         let source = r#"
@@ -2095,7 +2062,13 @@ mod tests {
             const bu64: BigUint64Array = new BigUint64Array(1);
             const dynVal: any = 0;
         "#;
-        let output = lower("types.ts", source, SourceKind::TypeScript, ParseGoal::Script).unwrap();
+        let output = lower(
+            "types.ts",
+            source,
+            SourceKind::TypeScript,
+            ParseGoal::Script,
+        )
+        .unwrap();
         let meta = &output.metadata;
         meta.validate(source.len()).unwrap();
 
@@ -2109,21 +2082,66 @@ mod tests {
         assert_eq!(hint("n"), Some(TsTypeHint::Number));
         assert_eq!(hint("b"), Some(TsTypeHint::Boolean));
         assert_eq!(hint("s"), Some(TsTypeHint::String));
-        assert_eq!(hint("arr1"), Some(TsTypeHint::Array(Some(Box::new(TsTypeHint::Number)))));
-        assert_eq!(hint("arr2"), Some(TsTypeHint::Array(Some(Box::new(TsTypeHint::String)))));
-        assert_eq!(hint("arr3"), Some(TsTypeHint::Array(Some(Box::new(TsTypeHint::Boolean)))));
-        assert_eq!(hint("arr4"), Some(TsTypeHint::Array(Some(Box::new(TsTypeHint::Number)))));
-        assert_eq!(hint("i8"), Some(TsTypeHint::TypedArray(TypedArrayKind::Int8)));
-        assert_eq!(hint("u8"), Some(TsTypeHint::TypedArray(TypedArrayKind::Uint8)));
-        assert_eq!(hint("u8c"), Some(TsTypeHint::TypedArray(TypedArrayKind::Uint8Clamped)));
-        assert_eq!(hint("i16"), Some(TsTypeHint::TypedArray(TypedArrayKind::Int16)));
-        assert_eq!(hint("u16"), Some(TsTypeHint::TypedArray(TypedArrayKind::Uint16)));
-        assert_eq!(hint("i32a"), Some(TsTypeHint::TypedArray(TypedArrayKind::Int32)));
-        assert_eq!(hint("u32a"), Some(TsTypeHint::TypedArray(TypedArrayKind::Uint32)));
-        assert_eq!(hint("f32a"), Some(TsTypeHint::TypedArray(TypedArrayKind::Float32)));
-        assert_eq!(hint("f64a"), Some(TsTypeHint::TypedArray(TypedArrayKind::Float64)));
-        assert_eq!(hint("bi64"), Some(TsTypeHint::TypedArray(TypedArrayKind::BigInt64)));
-        assert_eq!(hint("bu64"), Some(TsTypeHint::TypedArray(TypedArrayKind::BigUint64)));
+        assert_eq!(
+            hint("arr1"),
+            Some(TsTypeHint::Array(Some(Box::new(TsTypeHint::Number))))
+        );
+        assert_eq!(
+            hint("arr2"),
+            Some(TsTypeHint::Array(Some(Box::new(TsTypeHint::String))))
+        );
+        assert_eq!(
+            hint("arr3"),
+            Some(TsTypeHint::Array(Some(Box::new(TsTypeHint::Boolean))))
+        );
+        assert_eq!(
+            hint("arr4"),
+            Some(TsTypeHint::Array(Some(Box::new(TsTypeHint::Number))))
+        );
+        assert_eq!(
+            hint("i8"),
+            Some(TsTypeHint::TypedArray(TypedArrayKind::Int8))
+        );
+        assert_eq!(
+            hint("u8"),
+            Some(TsTypeHint::TypedArray(TypedArrayKind::Uint8))
+        );
+        assert_eq!(
+            hint("u8c"),
+            Some(TsTypeHint::TypedArray(TypedArrayKind::Uint8Clamped))
+        );
+        assert_eq!(
+            hint("i16"),
+            Some(TsTypeHint::TypedArray(TypedArrayKind::Int16))
+        );
+        assert_eq!(
+            hint("u16"),
+            Some(TsTypeHint::TypedArray(TypedArrayKind::Uint16))
+        );
+        assert_eq!(
+            hint("i32a"),
+            Some(TsTypeHint::TypedArray(TypedArrayKind::Int32))
+        );
+        assert_eq!(
+            hint("u32a"),
+            Some(TsTypeHint::TypedArray(TypedArrayKind::Uint32))
+        );
+        assert_eq!(
+            hint("f32a"),
+            Some(TsTypeHint::TypedArray(TypedArrayKind::Float32))
+        );
+        assert_eq!(
+            hint("f64a"),
+            Some(TsTypeHint::TypedArray(TypedArrayKind::Float64))
+        );
+        assert_eq!(
+            hint("bi64"),
+            Some(TsTypeHint::TypedArray(TypedArrayKind::BigInt64))
+        );
+        assert_eq!(
+            hint("bu64"),
+            Some(TsTypeHint::TypedArray(TypedArrayKind::BigUint64))
+        );
         assert_eq!(hint("dynVal"), None);
     }
 
@@ -2139,12 +2157,23 @@ mod tests {
         let meta = &output.metadata;
         meta.validate(source.len()).unwrap();
 
-        let dot_sym = meta.bindings.iter().find(|b| b.name == "dot").unwrap().symbol_id;
+        let dot_sym = meta
+            .bindings
+            .iter()
+            .find(|b| b.name == "dot")
+            .unwrap()
+            .symbol_id;
         let dot_fn = meta.function_by_symbol(dot_sym).unwrap();
         assert_eq!(dot_fn.return_type, Some(TsTypeHint::Number));
         assert_eq!(dot_fn.params.len(), 4);
-        assert_eq!(dot_fn.params[0].ts_type, Some(TsTypeHint::TypedArray(TypedArrayKind::Float64)));
-        assert_eq!(dot_fn.params[1].ts_type, Some(TsTypeHint::TypedArray(TypedArrayKind::Float64)));
+        assert_eq!(
+            dot_fn.params[0].ts_type,
+            Some(TsTypeHint::TypedArray(TypedArrayKind::Float64))
+        );
+        assert_eq!(
+            dot_fn.params[1].ts_type,
+            Some(TsTypeHint::TypedArray(TypedArrayKind::Float64))
+        );
         assert_eq!(dot_fn.params[2].ts_type, Some(TsTypeHint::Number));
         assert!(dot_fn.params[2].optional);
         assert!(!dot_fn.params[2].rest);
@@ -2160,7 +2189,12 @@ mod tests {
             Some(TsTypeHint::TypedArray(TypedArrayKind::Float64))
         );
 
-        let ready_sym = meta.bindings.iter().find(|b| b.name == "isReady").unwrap().symbol_id;
+        let ready_sym = meta
+            .bindings
+            .iter()
+            .find(|b| b.name == "isReady")
+            .unwrap()
+            .symbol_id;
         let ready_fn = meta.function_by_symbol(ready_sym).unwrap();
         assert_eq!(ready_fn.return_type, Some(TsTypeHint::Boolean));
         assert_eq!(ready_fn.params.len(), 1);
@@ -2266,14 +2300,28 @@ mod tests {
         assert_eq!(local_ty("mixed"), PrimitiveType::JsVal);
         assert_eq!(local_ty("negZero"), PrimitiveType::F64);
 
-        let compute_sym = meta.bindings.iter().find(|b| b.name == "compute").unwrap().symbol_id;
+        let compute_sym = meta
+            .bindings
+            .iter()
+            .find(|b| b.name == "compute")
+            .unwrap()
+            .symbol_id;
         assert_eq!(
-            meta.function_by_symbol(compute_sym).unwrap().inferred_return_type,
+            meta.function_by_symbol(compute_sym)
+                .unwrap()
+                .inferred_return_type,
             PrimitiveType::I32
         );
-        let widening_sym = meta.bindings.iter().find(|b| b.name == "widening").unwrap().symbol_id;
+        let widening_sym = meta
+            .bindings
+            .iter()
+            .find(|b| b.name == "widening")
+            .unwrap()
+            .symbol_id;
         assert_eq!(
-            meta.function_by_symbol(widening_sym).unwrap().inferred_return_type,
+            meta.function_by_symbol(widening_sym)
+                .unwrap()
+                .inferred_return_type,
             PrimitiveType::F64
         );
     }
@@ -2309,12 +2357,12 @@ mod tests {
                                 if let BindingPatternKind::BindingIdentifier(ident) = &d.id.kind
                                     && ident.name == "factor"
                                 {
-                                        let sym = ident.symbol_id.get().unwrap().index() as u32;
-                                        let binding = metadata.binding_by_symbol(sym).unwrap();
-                                        assert_eq!(binding.name, "factor");
-                                        assert_eq!(binding.ts_type, Some(TsTypeHint::Number));
-                                        assert_eq!(binding.known_value, Some(ConstValue::Number(42.0)));
-                                        assert_eq!(binding.local_type, PrimitiveType::I32);
+                                    let sym = ident.symbol_id.get().unwrap().index() as u32;
+                                    let binding = metadata.binding_by_symbol(sym).unwrap();
+                                    assert_eq!(binding.name, "factor");
+                                    assert_eq!(binding.ts_type, Some(TsTypeHint::Number));
+                                    assert_eq!(binding.known_value, Some(ConstValue::Number(42.0)));
+                                    assert_eq!(binding.local_type, PrimitiveType::I32);
                                     found_factor = true;
                                 }
                             }
@@ -2323,25 +2371,25 @@ mod tests {
                             if let Some(id) = &func.id
                                 && id.name == "scale"
                             {
-                                    let sym = id.symbol_id.get().unwrap().index() as u32;
-                                    let fn_meta = metadata.function_by_symbol(sym).unwrap();
-                                    assert_eq!(fn_meta.return_type, Some(TsTypeHint::Number));
-                                    assert_eq!(fn_meta.inferred_return_type, PrimitiveType::I32);
-                                    assert_eq!(fn_meta.params.len(), 2);
+                                let sym = id.symbol_id.get().unwrap().index() as u32;
+                                let fn_meta = metadata.function_by_symbol(sym).unwrap();
+                                assert_eq!(fn_meta.return_type, Some(TsTypeHint::Number));
+                                assert_eq!(fn_meta.inferred_return_type, PrimitiveType::I32);
+                                assert_eq!(fn_meta.params.len(), 2);
+                                assert_eq!(
+                                    fn_meta.params[0].ts_type,
+                                    Some(TsTypeHint::TypedArray(TypedArrayKind::Int32))
+                                );
+                                if let BindingPatternKind::BindingIdentifier(p0) =
+                                    &func.params.items[0].pattern.kind
+                                {
+                                    let p0_sym = p0.symbol_id.get().unwrap().index() as u32;
+                                    assert_eq!(fn_meta.params[0].symbol_id, Some(p0_sym));
                                     assert_eq!(
-                                        fn_meta.params[0].ts_type,
+                                        metadata.binding_by_symbol(p0_sym).unwrap().ts_type,
                                         Some(TsTypeHint::TypedArray(TypedArrayKind::Int32))
                                     );
-                                    if let BindingPatternKind::BindingIdentifier(p0) =
-                                        &func.params.items[0].pattern.kind
-                                    {
-                                        let p0_sym = p0.symbol_id.get().unwrap().index() as u32;
-                                        assert_eq!(fn_meta.params[0].symbol_id, Some(p0_sym));
-                                        assert_eq!(
-                                            metadata.binding_by_symbol(p0_sym).unwrap().ts_type,
-                                            Some(TsTypeHint::TypedArray(TypedArrayKind::Int32))
-                                        );
-                                    }
+                                }
                                 found_scale = true;
                             }
                         }

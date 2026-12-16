@@ -589,17 +589,21 @@ impl Expr {
         }
         // Cancel redundant round-trip Box/Unbox when inner expression is pure.
         if arg.fx.is_pure()
-            && let ExprKind::Convert { op: inner_op, arg: inner } = &arg.kind {
-                let cancels = matches!(
-                    (op, *inner_op),
-                    (ConvertOp::UnboxI32, ConvertOp::BoxI32)
-                        | (ConvertOp::UnboxF64, ConvertOp::BoxF64)
-                        | (ConvertOp::UnboxBool, ConvertOp::BoxBool)
-                );
-                if cancels {
-                    return (**inner).clone();
-                }
+            && let ExprKind::Convert {
+                op: inner_op,
+                arg: inner,
+            } = &arg.kind
+        {
+            let cancels = matches!(
+                (op, *inner_op),
+                (ConvertOp::UnboxI32, ConvertOp::BoxI32)
+                    | (ConvertOp::UnboxF64, ConvertOp::BoxF64)
+                    | (ConvertOp::UnboxBool, ConvertOp::BoxBool)
+            );
+            if cancels {
+                return (**inner).clone();
             }
+        }
         let ty = op.result_type();
         let fx = arg.fx;
         Self {
@@ -1215,9 +1219,7 @@ fn fold_unary(op: UnOp, result_ty: ValType, arg: &Expr) -> Option<Expr> {
         return None;
     };
     match (op, result_ty, lit) {
-        (UnOp::Neg, ValType::I32, ConstLit::I32(x)) if x != i32::MIN => {
-            Some(Expr::const_i32(-x))
-        }
+        (UnOp::Neg, ValType::I32, ConstLit::I32(x)) if x != i32::MIN => Some(Expr::const_i32(-x)),
         (UnOp::Neg, ValType::F64, ConstLit::F64(x)) => Some(Expr::const_f64(-x)),
         (UnOp::BitNot, ValType::I32, ConstLit::I32(x)) => Some(Expr::const_i32(!x)),
         (UnOp::BitNot, ValType::U32, ConstLit::U32(x)) => Some(Expr::const_u32(!x)),
@@ -1228,9 +1230,13 @@ fn fold_unary(op: UnOp, result_ty: ValType, arg: &Expr) -> Option<Expr> {
         (UnOp::Ceil, ValType::F64, ConstLit::F64(x)) => Some(Expr::const_f64(x.ceil())),
         (UnOp::Trunc, ValType::F64, ConstLit::F64(x)) => Some(Expr::const_f64(x.trunc())),
         (UnOp::Round, ValType::F64, ConstLit::F64(x)) => {
-            let r = if x.is_nan() || x.is_infinite() || x == 0.0 || x.abs() >= 4_503_599_627_370_496.0 {
+            let r = if x.is_nan()
+                || x.is_infinite()
+                || x == 0.0
+                || x.abs() >= 4_503_599_627_370_496.0
+            {
                 x
-            } else if x < 0.0 && x >= -0.5 {
+            } else if (-0.5..0.0).contains(&x) {
                 -0.0
             } else if x > 0.0 && x < 0.5 {
                 0.0

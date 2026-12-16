@@ -9,10 +9,13 @@
 //! token advance also samples the native stack, which protects productions
 //! that carry no weight of their own.
 
+#![allow(dead_code)]
+
 use std::cell::Cell;
 
 /// Logical parser budget. A frame of weight `w` nests `PARSER_STACK_BUDGET / w`
 /// times before the parser reports `SyntaxError: stack overflow`.
+#[allow(dead_code)]
 const PARSER_STACK_BUDGET: u64 = 1 << 32;
 
 /// Maximum native-stack reserve kept below the deepest token-edge check. A
@@ -91,6 +94,7 @@ thread_local! {
 
 /// Marginal logical cost of one recursive grammar edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub(super) enum ParserStackFrame {
     Parenthesized,
     ArrayLiteral,
@@ -120,6 +124,7 @@ impl ParserStackFrame {
     /// Each weight is `PARSER_STACK_BUDGET / (depth - 1)` for the depth at
     /// which a QuickJS 2026-06-04 reference build first throws when the form
     /// nests inside `eval`; the unit test below lists those depths.
+    #[allow(dead_code)]
     const fn weight(self) -> u64 {
         match self {
             Self::Parenthesized => 5_990_191,
@@ -273,6 +278,7 @@ pub(crate) fn available_stack() -> (usize, bool) {
 pub(crate) struct ParserStackOverflow;
 
 pub(crate) struct ParserStackGuard {
+    #[allow(dead_code)]
     logical: u64,
     floor: usize,
     reserve: usize,
@@ -305,6 +311,7 @@ impl ParserStackGuard {
         }
     }
 
+    #[allow(dead_code)]
     pub(super) fn enter(&mut self, frame: ParserStackFrame) -> Result<u64, ParserStackOverflow> {
         self.check_physical()?;
         let weight = frame.weight();
@@ -467,9 +474,12 @@ mod tests {
             .name("parser-physical-backstop".to_owned())
             .stack_size(2 * 1024 * 1024)
             .spawn(move || {
-                let error =
-                    Parser::parse_oxc(&source, JsString::from_static("<parser-physical-backstop>"), RootCompileContext::Script)
-                        .expect_err("deep source must reach the parser stack guard");
+                let error = Parser::parse_oxc(
+                    &source,
+                    JsString::from_static("<parser-physical-backstop>"),
+                    RootCompileContext::Script,
+                )
+                .expect_err("deep source must reach the parser stack guard");
                 assert_eq!(error.kind(), crate::engine::api::error::ErrorKind::Syntax);
                 assert_eq!(error.message(), "stack overflow");
             })

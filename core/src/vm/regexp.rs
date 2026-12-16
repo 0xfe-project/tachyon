@@ -295,8 +295,9 @@ mod tests {
         let program =
             tachyon_regexp::compile(&pattern.encode_utf16().collect::<Vec<_>>(), &[]).unwrap();
         assert!(program.group_names().is_none());
-        let inline_bytes = size_of::<Option<(super::RegExpRecord, tachyon_regexp::CompiledRegExp)>>()
-            + core::mem::size_of_val(program.instructions());
+        let inline_bytes =
+            size_of::<Option<(super::RegExpRecord, tachyon_regexp::CompiledRegExp)>>()
+                + core::mem::size_of_val(program.instructions());
         assert_eq!(
             super::program_bytes(&program),
             inline_bytes + payload_bytes,
@@ -323,7 +324,8 @@ mod tests {
     fn program_bytes_includes_repeat_descriptors_and_search_literals() {
         assert_owned_payload_bytes(
             "[aceg]+",
-            size_of::<tachyon_regexp::ClassRepeat>() + 4 * size_of::<tachyon_regexp::CharacterRange>(),
+            size_of::<tachyon_regexp::ClassRepeat>()
+                + 4 * size_of::<tachyon_regexp::CharacterRange>(),
         );
         let pattern: Vec<u16> = "abcdef".encode_utf16().collect();
         let program = tachyon_regexp::compile(&pattern, &[]).unwrap();

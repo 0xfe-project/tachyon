@@ -2,9 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use tachyon::engine::api::core::{
-    EvalOptions, Host, CliHelpers, Runtime, RuntimeOptions, Stream,
-};
+use tachyon::engine::api::core::{CliHelpers, EvalOptions, Host, Runtime, RuntimeOptions, Stream};
 use tachyon_aot::{
     CBackend, CBackendConfig, NativeBuildConfig, ParseGoal, SourceKind, compile_source_to_native,
     compile_with_backend, lower_source,
@@ -83,11 +81,7 @@ fn run_interpreter(source: &str, source_kind: SourceKind) -> (bool, String) {
     (ok, out)
 }
 
-fn run_native_aot(
-    case_name: &str,
-    source: &str,
-    source_kind: SourceKind,
-) -> (bool, String) {
+fn run_native_aot(case_name: &str, source: &str, source_kind: SourceKind) -> (bool, String) {
     let root = workspace_root();
     let lib = ensure_tachyon_abi_staticlib();
     let mut cfg = NativeBuildConfig::for_workspace(&root, false);
@@ -103,7 +97,11 @@ fn run_native_aot(
     let _ = std::fs::create_dir_all(&out_dir);
     let exe = out_dir.join(format!(
         "{case_name}_{}",
-        if cfg!(feature = "gc-stress") { "stress" } else { "norm" }
+        if cfg!(feature = "gc-stress") {
+            "stress"
+        } else {
+            "norm"
+        }
     ));
 
     let artifact = compile_source_to_native(
@@ -339,56 +337,87 @@ fn diff_hybrid_fallback_and_gc_disabled_baseline() {
         console.log("hybrid", b.get(), compute(100));
     "#;
     assert_diff("hybrid_fallback", src, SourceKind::TypeScript);
-
 }
 
 #[test]
 fn diff_method_chain() {
-    assert_diff("method_chain", r#"function source() { console.log(1); return [1,2,3]; }
-console.log(source().filter(x=>x>1).map(x=>x*2).reduce((a,b)=>a+b,0));"#, SourceKind::JavaScript);
+    assert_diff(
+        "method_chain",
+        r#"function source() { console.log(1); return [1,2,3]; }
+console.log(source().filter(x=>x>1).map(x=>x*2).reduce((a,b)=>a+b,0));"#,
+        SourceKind::JavaScript,
+    );
 }
 
 #[test]
 fn diff_method_order() {
-    assert_diff("method_order", r#"function source() { console.log(1); return { reduce: (cb, init) => cb(init, 4) }; }
+    assert_diff(
+        "method_order",
+        r#"function source() { console.log(1); return { reduce: (cb, init) => cb(init, 4) }; }
 function arg() { console.log(2); return 3; }
-console.log(source().reduce((a,b)=>a+b,arg()));"#, SourceKind::JavaScript);
+console.log(source().reduce((a,b)=>a+b,arg()));"#,
+        SourceKind::JavaScript,
+    );
 }
 
 #[test]
 fn diff_method_err() {
-    assert_diff("method_err", r#"function source() { console.log(1); return [1,2]; }
-source().map(x=>{console.log(x);throw 42;}).slice(0);"#, SourceKind::JavaScript);
+    assert_diff(
+        "method_err",
+        r#"function source() { console.log(1); return [1,2]; }
+source().map(x=>{console.log(x);throw 42;}).slice(0);"#,
+        SourceKind::JavaScript,
+    );
 }
 
 #[test]
 fn diff_fast_lookup() {
-    assert_diff("fast_lookup", r#"function source() { console.log(1); let obj = {}; Object.defineProperty(obj, "reduce", {get: () => { console.log(2); return (f, a) => f(a, 5); }}); return obj; }
+    assert_diff(
+        "fast_lookup",
+        r#"function source() { console.log(1); let obj = {}; Object.defineProperty(obj, "reduce", {get: () => { console.log(2); return (f, a) => f(a, 5); }}); return obj; }
 function init() { console.log(3); return 4; }
-console.log(source().reduce((x,y)=>x+y, init()));"#, SourceKind::JavaScript);
+console.log(source().reduce((x,y)=>x+y, init()));"#,
+        SourceKind::JavaScript,
+    );
 }
 
 #[test]
 fn diff_fast_catch() {
-    assert_diff("fast_catch", r#"try { [1,2].map(x=>{ throw x; }); } catch(e) { console.log(e); }
-console.log([1,2].reduce((x,y)=>x+y,0));"#, SourceKind::JavaScript);
+    assert_diff(
+        "fast_catch",
+        r#"try { [1,2].map(x=>{ throw x; }); } catch(e) { console.log(e); }
+console.log([1,2].reduce((x,y)=>x+y,0));"#,
+        SourceKind::JavaScript,
+    );
 }
 
 #[test]
 fn diff_fast_strings() {
-    assert_diff("fast_strings", r#"console.log(-2147483648 + "", "" + -0, 1.25 + "", 2147483648 + "", "😀".length, [1,2].length, ({length:42}).length);"#, SourceKind::JavaScript);
+    assert_diff(
+        "fast_strings",
+        r#"console.log(-2147483648 + "", "" + -0, 1.25 + "", 2147483648 + "", "😀".length, [1,2].length, ({length:42}).length);"#,
+        SourceKind::JavaScript,
+    );
 }
 
 #[test]
 fn diff_fast_dense() {
-    assert_diff("fast_dense", r#"let a = [1,2,3]; let b = [2,3,4]; let k = 3;
+    assert_diff(
+        "fast_dense",
+        r#"let a = [1,2,3]; let b = [2,3,4]; let k = 3;
 for(let i=0;i<3;i++) a[i] = a[i] + k*b[i];
-console.log(a[0],a[1],a[2]);"#, SourceKind::JavaScript);
+console.log(a[0],a[1],a[2]);"#,
+        SourceKind::JavaScript,
+    );
 }
 
 #[test]
 fn diff_fast_cache() {
-    assert_diff("fast_cache", r#"function make(n) { return x => n+x; }
+    assert_diff(
+        "fast_cache",
+        r#"function make(n) { return x => n+x; }
 let f = make(8);
-for (let i=0;i<20;i++) { let a = [f(i),make(i)(2)]; console.log(a[0],a[1]); }"#, SourceKind::JavaScript);
+for (let i=0;i<20;i++) { let a = [f(i),make(i)(2)]; console.log(a[0],a[1]); }"#,
+        SourceKind::JavaScript,
+    );
 }

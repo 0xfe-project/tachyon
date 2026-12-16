@@ -16,9 +16,8 @@ pub use driver::{
     NativeBuildArtifact, NativeBuildConfig, NativeBuildError, compile_source_to_native,
 };
 pub use ir::{
-    AbiSymbolId, BinOp, ConstLit, ConvertOp, Effects, Expr, ExprKind, FX, FuncId, LabelId,
-    LocalId, PropKey, SafepointId, ShapeDescId, Stmt, StmtKind, StringId, SwitchCase, UnOp,
-    ValType,
+    AbiSymbolId, BinOp, ConstLit, ConvertOp, Effects, Expr, ExprKind, FX, FuncId, LabelId, LocalId,
+    PropKey, SafepointId, ShapeDescId, Stmt, StmtKind, StringId, SwitchCase, UnOp, ValType,
 };
 pub use lower::{lower_program, lower_source};
 pub use module::{

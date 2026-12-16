@@ -12,10 +12,8 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let id = NEXT_FIXTURE_ID.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "tachyon-rust-only-{}-{id}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("tachyon-rust-only-{}-{id}", std::process::id()));
         if root.exists() {
             fs::remove_dir_all(&root).expect("remove stale rust-only fixture");
         }

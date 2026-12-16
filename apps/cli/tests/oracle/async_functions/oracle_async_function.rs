@@ -1,7 +1,7 @@
 use crate::runtime_observation::host_runtime_context;
 use crate::runtime_observation::{drain, eval, integer, text};
-use tachyon::engine::api::core::Value;
 use std::process::Command;
+use tachyon::engine::api::core::Value;
 
 #[test]
 fn function_expression_await_names_match_pinned_reference_token_context() {
@@ -52,9 +52,7 @@ outer().then(async function(values) {
         let output = Command::new(env!("CARGO_BIN_EXE_tachyon"))
             .args(["-e", source])
             .output()
-            .unwrap_or_else(|error| {
-                panic!("run tachyon rejection probe {source:?}: {error}")
-            });
+            .unwrap_or_else(|error| panic!("run tachyon rejection probe {source:?}: {error}"));
         assert!(
             !output.status.success(),
             "tachyon accepted declaration/expression edge {source:?}"

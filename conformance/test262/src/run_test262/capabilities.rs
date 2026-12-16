@@ -247,7 +247,7 @@ mod tests {
 
     use super::{
         AUDITED_NEGATIVE_TESTS_SECTION, EXECUTION_SECTION, FEATURES_SECTION,
-        HOST_AGENT_TESTS_SECTION, TachyonProfile, SECTION_ORDER,
+        HOST_AGENT_TESTS_SECTION, SECTION_ORDER, TachyonProfile,
     };
 
     const DATA_PROFILE: &str = "\
@@ -389,7 +389,8 @@ test/built-ins/Atomics/wait/good-views.js
 
     #[test]
     fn feature_gaps_are_fail_closed_deduplicated_and_sorted() {
-        let profile = TachyonProfile::parse("[features]\nknown\n[audited-negative-tests]\n").unwrap();
+        let profile =
+            TachyonProfile::parse("[features]\nknown\n[audited-negative-tests]\n").unwrap();
         let classification = profile
             .classify(
                 Path::new("test/language/positive.js"),

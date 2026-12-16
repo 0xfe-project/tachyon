@@ -201,7 +201,8 @@ impl ModuleScope<'_> {
                 },
                 _,
             )) => {
-                let Value::Object(function) = self.hold(tachyon_core::Value::object(function)) else {
+                let Value::Object(function) = self.hold(tachyon_core::Value::object(function))
+                else {
                     unreachable!("a module function is an object");
                 };
                 Ok(CompiledModule {
@@ -386,9 +387,9 @@ pub(crate) fn load_shim(
             &module.import_meta,
         )),
         ModuleSource::Synthetic { exports } => Ok(synthetic_source(&mut scope, &exports)),
-        ModuleSource::Json(text) => {
-            Ok(tachyon_core::vm::module::ModuleSource::Json(json_text(&text)))
-        }
+        ModuleSource::Json(text) => Ok(tachyon_core::vm::module::ModuleSource::Json(json_text(
+            &text,
+        ))),
         ModuleSource::Json5(text) => Ok(tachyon_core::vm::module::ModuleSource::Json5(json_text(
             &text,
         ))),
@@ -411,7 +412,10 @@ fn synthetic_source(
 
 /// A JSON module's bytes as QuickJS's byte-level parser reads them.
 fn json_text(bytes: &[u8]) -> tachyon_core::vm::module::JsonText {
-    tachyon_core::vm::module::JsonText::from_bytes(bytes, crate::engine::value::decode_reference_utf8)
+    tachyon_core::vm::module::JsonText::from_bytes(
+        bytes,
+        crate::engine::value::decode_reference_utf8,
+    )
 }
 
 fn compiled_source(

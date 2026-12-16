@@ -34,11 +34,11 @@
 //!   target/debug/deps/main_thread_stack_probe-<hash> native 1 6000
 //! ```
 
-use tachyon::engine::api::core::{Runtime, RuntimeError, Value};
-use tachyon_host::SystemHost;
 use std::hint::black_box;
 use std::process::{Command, ExitCode, ExitStatus};
 use std::time::{Duration, Instant};
+use tachyon::engine::api::core::{Runtime, RuntimeError, Value};
+use tachyon_host::SystemHost;
 
 const CHILD_ENV: &str = "CLI_TACHYON_MAIN_THREAD_STACK_PROBE_CHILD";
 const PARSE_DEPTH: usize = 6000;

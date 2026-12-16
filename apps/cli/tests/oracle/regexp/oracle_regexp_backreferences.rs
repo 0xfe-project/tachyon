@@ -2,10 +2,10 @@ use crate::runtime_completion_oracle::compile;
 use crate::runtime_completion_oracle::observe_rust_result as observe_rust;
 use crate::runtime_observation::utf16;
 use crate::support::regexp_probe_oracle::{MatchProbe, run_match_probes};
-use tachyon_regexp::{CompileErrorKind, execute};
-use tachyon::engine::api::core::JsString;
 use std::ffi::OsStr;
 use std::fmt::Write as _;
+use tachyon::engine::api::core::JsString;
+use tachyon_regexp::{CompileErrorKind, execute};
 
 #[derive(Debug)]
 struct MatchCase {
@@ -32,13 +32,18 @@ fn regexp_backreferences_match_pinned_reference() {
                 case.label
             )
         });
-        let result = execute(&tachyon_regexp::ScratchCache::new(), &program, &case.input, 0)
-            .unwrap_or_else(|error| {
-                panic!(
-                    "Rust RegExp execution failed at case {index} ({}): {error}",
-                    case.label
-                )
-            });
+        let result = execute(
+            &tachyon_regexp::ScratchCache::new(),
+            &program,
+            &case.input,
+            0,
+        )
+        .unwrap_or_else(|error| {
+            panic!(
+                "Rust RegExp execution failed at case {index} ({}): {error}",
+                case.label
+            )
+        });
         let rust_observation = observe_rust(result.as_ref(), &case.input);
         assert_eq!(
             rust_observation, *oracle_observation,

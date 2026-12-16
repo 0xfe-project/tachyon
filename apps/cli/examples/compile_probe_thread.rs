@@ -1,9 +1,9 @@
 //! `compile_probe` on a thread with a declared 512 MiB stack, so the
 //! parser's stack guard holds under valgrind (callgrind, dhat). The measured
 //! interval and the output line are the same.
+use std::{env, fs, thread, time::Instant};
 use tachyon::engine::api::{core::Runtime, declare_thread_stack};
 use tachyon_host::SystemHost;
-use std::{env, fs, thread, time::Instant};
 
 const STACK_SIZE: usize = 512 << 20;
 

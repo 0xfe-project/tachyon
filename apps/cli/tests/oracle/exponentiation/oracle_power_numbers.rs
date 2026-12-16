@@ -1,9 +1,9 @@
 use crate::runtime_observation::host_runtime_context;
-use tachyon::engine::api::core::{Value, number_to_string};
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::process::Command;
+use tachyon::engine::api::core::{Value, number_to_string};
 
 #[derive(Debug)]
 struct PowerCase {
@@ -274,8 +274,8 @@ for (var __qjo_index = 0; __qjo_index < __qjo_cases.length; __qjo_index++) {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    let stdout =
-        String::from_utf8(output.stdout).expect("REFERENCE_ORACLE power batch emitted non-UTF-8 output");
+    let stdout = String::from_utf8(output.stdout)
+        .expect("REFERENCE_ORACLE power batch emitted non-UTF-8 output");
     let lines = stdout.lines().collect::<Vec<_>>();
     assert_eq!(
         lines.len(),

@@ -398,9 +398,10 @@ fn validator_rejects_each_malformation() {
     assert_eq!(
         {
             let published = [unit_returning()];
-            tachyon_core::bytecode::validate::validate(&unpublished, &|id: tachyon_core::CodeUnitId| {
-                published.get(id.index() as usize)
-            })
+            tachyon_core::bytecode::validate::validate(
+                &unpublished,
+                &|id: tachyon_core::CodeUnitId| published.get(id.index() as usize),
+            )
         },
         Ok(())
     );
@@ -409,9 +410,10 @@ fn validator_rejects_each_malformation() {
     assert_eq!(
         {
             let published = [capturing.clone()];
-            tachyon_core::bytecode::validate::validate(&unpublished, &|id: tachyon_core::CodeUnitId| {
-                published.get(id.index() as usize)
-            })
+            tachyon_core::bytecode::validate::validate(
+                &unpublished,
+                &|id: tachyon_core::CodeUnitId| published.get(id.index() as usize),
+            )
         }
         .map_err(|e| e.kind),
         Err(E::ChildCapture(1)),
@@ -421,9 +423,10 @@ fn validator_rejects_each_malformation() {
     assert_eq!(
         {
             let published = [capturing];
-            tachyon_core::bytecode::validate::validate(&unpublished, &|id: tachyon_core::CodeUnitId| {
-                published.get(id.index() as usize)
-            })
+            tachyon_core::bytecode::validate::validate(
+                &unpublished,
+                &|id: tachyon_core::CodeUnitId| published.get(id.index() as usize),
+            )
         }
         .map_err(|e| e.kind),
         Err(E::ChildCapture(0)),

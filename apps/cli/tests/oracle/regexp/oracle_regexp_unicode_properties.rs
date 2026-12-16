@@ -3,9 +3,9 @@ use crate::runtime_completion_oracle::compile;
 use crate::runtime_completion_oracle::observe_rust_result;
 use crate::runtime_observation::utf16;
 use crate::support::regexp_probe_oracle::{MatchProbe, run_compile_probes, run_match_probes};
-use tachyon_regexp::{CompileErrorKind, execute};
-use tachyon::engine::api::core::JsString;
 use std::ffi::OsStr;
+use tachyon::engine::api::core::JsString;
+use tachyon_regexp::{CompileErrorKind, execute};
 
 // Differential lock for pinned QuickJS 2026-06-04 Unicode property escapes.
 //
@@ -546,7 +546,12 @@ fn observe_rust_match(case: &MatchCase) -> String {
             );
         }
     };
-    match execute(&tachyon_regexp::ScratchCache::new(), &program, &case.input, 0) {
+    match execute(
+        &tachyon_regexp::ScratchCache::new(),
+        &program,
+        &case.input,
+        0,
+    ) {
         Ok(result) => observe_rust_result(result.as_ref(), &case.input),
         Err(error) => format!("ExecError|{error}"),
     }

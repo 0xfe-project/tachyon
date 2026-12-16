@@ -322,7 +322,10 @@ impl Heap {
 
     /// If `object` is a direct AOT closure, returns its C entry function and optional env object.
     #[inline]
-    pub fn aot_closure_parts(&self, object: ObjectId) -> Option<(crate::aot::AotEntryFn, Option<ObjectId>)> {
+    pub fn aot_closure_parts(
+        &self,
+        object: ObjectId,
+    ) -> Option<(crate::aot::AotEntryFn, Option<ObjectId>)> {
         let header = self.objects.get(object.0);
         if header.kind != ObjectKind::Function {
             return None;
@@ -341,9 +344,13 @@ impl Heap {
         }
     }
 
-    pub fn resolve_aot_closure(&mut self, object: ObjectId) -> Option<(crate::aot::AotEntryFn, Option<ObjectId>)> {
+    pub fn resolve_aot_closure(
+        &mut self,
+        object: ObjectId,
+    ) -> Option<(crate::aot::AotEntryFn, Option<ObjectId>)> {
         let (entry, env) = self.aot_closure_parts(object)?;
-        self.aot_view.cache_closure(object.index(), env.map_or(u32::MAX, ObjectId::index), entry);
+        self.aot_view
+            .cache_closure(object.index(), env.map_or(u32::MAX, ObjectId::index), entry);
         Some((entry, env))
     }
 

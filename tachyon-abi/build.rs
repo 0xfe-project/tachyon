@@ -27,7 +27,10 @@ fn main() {
         .arg(&obj)
         .status()
         .expect("failed to invoke C compiler for csrc/aot_kernels.c");
-    assert!(status.success(), "C compilation of csrc/aot_kernels.c failed");
+    assert!(
+        status.success(),
+        "C compilation of csrc/aot_kernels.c failed"
+    );
 
     // Link the test C kernels ONLY into test binaries, never into libtachyon_abi.a.
     println!("cargo:rustc-link-arg-tests={}", obj.display());

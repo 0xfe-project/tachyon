@@ -7,27 +7,29 @@
 //! lowering in `parser/oxc.rs` drives these helpers; no token walking
 //! happens here.
 
+#![allow(dead_code)]
+
 use crate::engine::api::error::Error;
 use crate::engine::api::error::ErrorKind;
 use crate::engine::api::error::NativeErrorMessage;
 use crate::engine::code::function::UnlinkedFunction;
+use crate::engine::compiler::lexer::Span;
 use crate::engine::compiler::model::bindings::BindingKind;
 use crate::engine::compiler::model::bindings::BindingStorage;
 use crate::engine::compiler::model::ir::function::FunctionKind;
 use crate::engine::compiler::model::ir::function::FunctionTree;
 use crate::engine::compiler::model::scope::ScopeId;
 use crate::engine::compiler::names::NameId;
-use crate::engine::compiler::lexer::Span;
 use crate::engine::compiler::parser::context::ModuleDeclarationExport;
 use crate::engine::compiler::parser::context::Parser;
 use crate::engine::value::JsString;
 use tachyon_core::FxHashMap;
 
 use crate::engine::code::module::{
-    MODULE_DEFAULT_BINDING_NAME, MODULE_IMPORT_META_BINDING_NAME, ModuleExport, ModuleExportTarget,
-    ModuleImport, ModuleImportAttributes, ModuleImportCollision, ModuleImportCollisionDeclaration,
-    ModuleImportName, ModuleLinkInitializer, ModuleLinkInitializerValue, ModuleRequest,
-    ModuleStarExport, UnlinkedModule, UnlinkedModuleTables,
+    MODULE_IMPORT_META_BINDING_NAME, ModuleExport, ModuleExportTarget, ModuleImport,
+    ModuleImportCollision, ModuleImportCollisionDeclaration, ModuleImportName,
+    ModuleLinkInitializer, ModuleLinkInitializerValue, ModuleRequest, ModuleStarExport,
+    UnlinkedModule, UnlinkedModuleTables,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -88,6 +90,7 @@ pub(super) struct IrModule {
 }
 
 impl IrModule {
+    #[allow(dead_code)]
     pub(super) fn new() -> Self {
         Self::default()
     }

@@ -11,7 +11,7 @@ use tachyon_core::{Intrinsic, NativeCx, RootMark};
 use super::RuntimeError;
 use super::buffer::{TypedArrayKind, TypedArrayView};
 use super::compile::{ScriptCompileError, compile_script, syntax_location};
-use super::context::{Context, EvalOptions, FunctionBytecodeRef, ModuleBytecodeRef, CliHelpers};
+use super::context::{CliHelpers, Context, EvalOptions, FunctionBytecodeRef, ModuleBytecodeRef};
 use super::function::{FunctionOptions, HostFunction, Raw, Scope, host_body};
 use super::promise::PromiseCapability;
 use super::property::{
@@ -235,7 +235,10 @@ impl View<'_> {
         }
     }
 
-    pub(crate) fn complete_with<T>(&mut self, result: Result<T, tachyon_core::Throw>) -> JsResult<T> {
+    pub(crate) fn complete_with<T>(
+        &mut self,
+        result: Result<T, tachyon_core::Throw>,
+    ) -> JsResult<T> {
         result.map_err(|thrown| self.thrown(thrown))
     }
 

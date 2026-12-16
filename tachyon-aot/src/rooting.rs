@@ -69,11 +69,18 @@ fn assign_safepoints_stmt(stmt: &mut Stmt, abi_may_gc: &[bool], next_id: &mut u3
         | StmtKind::AssignUpvalue { value: e, .. } => {
             assign_safepoints_expr(e, abi_may_gc, next_id);
         }
-        StmtKind::AssignGlobal { value, safepoint, .. } => {
+        StmtKind::AssignGlobal {
+            value, safepoint, ..
+        } => {
             assign_safepoints_expr(value, abi_may_gc, next_id);
             *safepoint = Some(alloc_sp(next_id));
         }
-        StmtKind::PropSet { object, key, value, safepoint } => {
+        StmtKind::PropSet {
+            object,
+            key,
+            value,
+            safepoint,
+        } => {
             assign_safepoints_expr(object, abi_may_gc, next_id);
             if let PropKey::Computed(k) = key {
                 assign_safepoints_expr(k, abi_may_gc, next_id);
@@ -81,7 +88,13 @@ fn assign_safepoints_stmt(stmt: &mut Stmt, abi_may_gc: &[bool], next_id: &mut u3
             assign_safepoints_expr(value, abi_may_gc, next_id);
             *safepoint = Some(alloc_sp(next_id));
         }
-        StmtKind::ElemSet { container, index, value, typed, safepoint } => {
+        StmtKind::ElemSet {
+            container,
+            index,
+            value,
+            typed,
+            safepoint,
+        } => {
             assign_safepoints_expr(container, abi_may_gc, next_id);
             assign_safepoints_expr(index, abi_may_gc, next_id);
             assign_safepoints_expr(value, abi_may_gc, next_id);
@@ -92,14 +105,20 @@ fn assign_safepoints_stmt(stmt: &mut Stmt, abi_may_gc: &[bool], next_id: &mut u3
             }
         }
         StmtKind::Block { body, .. } => assign_safepoints_stmts(body, abi_may_gc, next_id),
-        StmtKind::If { cond, then_body, else_body } => {
+        StmtKind::If {
+            cond,
+            then_body,
+            else_body,
+        } => {
             assign_safepoints_expr(cond, abi_may_gc, next_id);
             assign_safepoints_stmts(then_body, abi_may_gc, next_id);
             if let Some(eb) = else_body {
                 assign_safepoints_stmts(eb, abi_may_gc, next_id);
             }
         }
-        StmtKind::Loop { cond, update, body, .. } => {
+        StmtKind::Loop {
+            cond, update, body, ..
+        } => {
             if let Some(c) = cond {
                 assign_safepoints_expr(c, abi_may_gc, next_id);
             }
@@ -108,7 +127,12 @@ fn assign_safepoints_stmt(stmt: &mut Stmt, abi_may_gc: &[bool], next_id: &mut u3
                 assign_safepoints_stmts(u, abi_may_gc, next_id);
             }
         }
-        StmtKind::Switch { subject, cases, default_body, .. } => {
+        StmtKind::Switch {
+            subject,
+            cases,
+            default_body,
+            ..
+        } => {
             assign_safepoints_expr(subject, abi_may_gc, next_id);
             for case in cases {
                 assign_safepoints_expr(&mut case.test, abi_may_gc, next_id);
@@ -124,7 +148,12 @@ fn assign_safepoints_stmt(stmt: &mut Stmt, abi_may_gc: &[bool], next_id: &mut u3
                 assign_safepoints_expr(v, abi_may_gc, next_id);
             }
         }
-        StmtKind::Try { try_body, catch_body, finally_body, .. } => {
+        StmtKind::Try {
+            try_body,
+            catch_body,
+            finally_body,
+            ..
+        } => {
             assign_safepoints_stmts(try_body, abi_may_gc, next_id);
             if let Some(cb) = catch_body {
                 assign_safepoints_stmts(cb, abi_may_gc, next_id);
@@ -147,7 +176,12 @@ fn assign_safepoints_expr(expr: &mut Expr, abi_may_gc: &[bool], next_id: &mut u3
         | ExprKind::GlobalGet { .. }
         | ExprKind::UpvalueGet { .. }
         | ExprKind::This => {}
-        ExprKind::Binary { op, lhs, rhs, safepoint } => {
+        ExprKind::Binary {
+            op,
+            lhs,
+            rhs,
+            safepoint,
+        } => {
             assign_safepoints_expr(lhs, abi_may_gc, next_id);
             assign_safepoints_expr(rhs, abi_may_gc, next_id);
             *safepoint = if op.may_call() {
@@ -167,18 +201,27 @@ fn assign_safepoints_expr(expr: &mut Expr, abi_may_gc: &[bool], next_id: &mut u3
         ExprKind::Convert { arg, .. } | ExprKind::LenGet { container: arg } => {
             assign_safepoints_expr(arg, abi_may_gc, next_id);
         }
-        ExprKind::Select { cond, then_expr, else_expr } => {
+        ExprKind::Select {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
             assign_safepoints_expr(cond, abi_may_gc, next_id);
             assign_safepoints_expr(then_expr, abi_may_gc, next_id);
             assign_safepoints_expr(else_expr, abi_may_gc, next_id);
         }
-        ExprKind::NewObj { values, safepoint, .. } => {
+        ExprKind::NewObj {
+            values, safepoint, ..
+        } => {
             for v in values {
                 assign_safepoints_expr(v, abi_may_gc, next_id);
             }
             *safepoint = Some(alloc_sp(next_id));
         }
-        ExprKind::NewArray { elements, safepoint } => {
+        ExprKind::NewArray {
+            elements,
+            safepoint,
+        } => {
             for e in elements {
                 assign_safepoints_expr(e, abi_may_gc, next_id);
             }
@@ -188,14 +231,23 @@ fn assign_safepoints_expr(expr: &mut Expr, abi_may_gc: &[bool], next_id: &mut u3
             assign_safepoints_expr(arg, abi_may_gc, next_id);
             *safepoint = Some(alloc_sp(next_id));
         }
-        ExprKind::PropGet { object, key, safepoint } => {
+        ExprKind::PropGet {
+            object,
+            key,
+            safepoint,
+        } => {
             assign_safepoints_expr(object, abi_may_gc, next_id);
             if let PropKey::Computed(k) = key {
                 assign_safepoints_expr(k, abi_may_gc, next_id);
             }
             *safepoint = Some(alloc_sp(next_id));
         }
-        ExprKind::ElemGet { container, index, typed, safepoint } => {
+        ExprKind::ElemGet {
+            container,
+            index,
+            typed,
+            safepoint,
+        } => {
             assign_safepoints_expr(container, abi_may_gc, next_id);
             assign_safepoints_expr(index, abi_may_gc, next_id);
             *safepoint = if typed.is_none() {
@@ -204,13 +256,21 @@ fn assign_safepoints_expr(expr: &mut Expr, abi_may_gc: &[bool], next_id: &mut u3
                 None
             };
         }
-        ExprKind::CallDirect { args, safepoint, .. } => {
+        ExprKind::CallDirect {
+            args, safepoint, ..
+        } => {
             for a in args {
                 assign_safepoints_expr(a, abi_may_gc, next_id);
             }
             *safepoint = Some(alloc_sp(next_id));
         }
-        ExprKind::CallDynamic { callee, this_arg, args, safepoint, .. } => {
+        ExprKind::CallDynamic {
+            callee,
+            this_arg,
+            args,
+            safepoint,
+            ..
+        } => {
             // A member call carries a copy of the receiver as this_arg. Give
             // both uses the same safepoints; the backend evaluates it once.
             let shared = matches!((&callee.kind, this_arg.as_deref()),
@@ -226,7 +286,11 @@ fn assign_safepoints_expr(expr: &mut Expr, abi_may_gc: &[bool], next_id: &mut u3
             }
             *safepoint = Some(alloc_sp(next_id));
         }
-        ExprKind::CallAbi { symbol, args, safepoint } => {
+        ExprKind::CallAbi {
+            symbol,
+            args,
+            safepoint,
+        } => {
             for a in args {
                 assign_safepoints_expr(a, abi_may_gc, next_id);
             }
@@ -237,7 +301,11 @@ fn assign_safepoints_expr(expr: &mut Expr, abi_may_gc: &[bool], next_id: &mut u3
                 None
             };
         }
-        ExprKind::MakeClosure { captures, safepoint, .. } => {
+        ExprKind::MakeClosure {
+            captures,
+            safepoint,
+            ..
+        } => {
             for c in captures {
                 assign_safepoints_expr(c, abi_may_gc, next_id);
             }
@@ -254,9 +322,10 @@ fn record_sp(
     live_at_sp: &mut [BTreeSet<LocalId>],
 ) {
     if let Some(id) = sp
-        && let Some(slot) = live_at_sp.get_mut(id.0 as usize) {
-            slot.extend(live.iter().copied());
-        }
+        && let Some(slot) = live_at_sp.get_mut(id.0 as usize)
+    {
+        slot.extend(live.iter().copied());
+    }
 }
 
 fn analyze_stmts_backward(
@@ -284,14 +353,21 @@ fn analyze_stmt_backward(
             live.remove(local);
             analyze_expr_backward(value, locals_jsval, live, live_at_sp);
         }
-        StmtKind::AssignGlobal { value, safepoint, .. } => {
+        StmtKind::AssignGlobal {
+            value, safepoint, ..
+        } => {
             record_sp(*safepoint, live, live_at_sp);
             analyze_expr_backward(value, locals_jsval, live, live_at_sp);
         }
         StmtKind::AssignUpvalue { value, .. } => {
             analyze_expr_backward(value, locals_jsval, live, live_at_sp);
         }
-        StmtKind::PropSet { object, key, value, safepoint } => {
+        StmtKind::PropSet {
+            object,
+            key,
+            value,
+            safepoint,
+        } => {
             record_sp(*safepoint, live, live_at_sp);
             analyze_expr_backward(value, locals_jsval, live, live_at_sp);
             if let PropKey::Computed(k) = key {
@@ -299,7 +375,13 @@ fn analyze_stmt_backward(
             }
             analyze_expr_backward(object, locals_jsval, live, live_at_sp);
         }
-        StmtKind::ElemSet { container, index, value, safepoint, .. } => {
+        StmtKind::ElemSet {
+            container,
+            index,
+            value,
+            safepoint,
+            ..
+        } => {
             record_sp(*safepoint, live, live_at_sp);
             analyze_expr_backward(value, locals_jsval, live, live_at_sp);
             analyze_expr_backward(index, locals_jsval, live, live_at_sp);
@@ -308,7 +390,11 @@ fn analyze_stmt_backward(
         StmtKind::Block { body, .. } => {
             analyze_stmts_backward(body, locals_jsval, live, live_at_sp);
         }
-        StmtKind::If { cond, then_body, else_body } => {
+        StmtKind::If {
+            cond,
+            then_body,
+            else_body,
+        } => {
             let mut then_live = live.clone();
             analyze_stmts_backward(then_body, locals_jsval, &mut then_live, live_at_sp);
             let mut else_live = live.clone();
@@ -320,7 +406,9 @@ fn analyze_stmt_backward(
             live.extend(else_live);
             analyze_expr_backward(cond, locals_jsval, live, live_at_sp);
         }
-        StmtKind::Loop { cond, update, body, .. } => {
+        StmtKind::Loop {
+            cond, update, body, ..
+        } => {
             let after_loop = live.clone();
             let mut header_live = after_loop.clone();
             loop {
@@ -341,7 +429,12 @@ fn analyze_stmt_backward(
             }
             *live = header_live;
         }
-        StmtKind::Switch { subject, cases, default_body, .. } => {
+        StmtKind::Switch {
+            subject,
+            cases,
+            default_body,
+            ..
+        } => {
             let after_switch = live.clone();
             let mut merged = after_switch.clone();
             if let Some(def) = default_body {
@@ -367,7 +460,12 @@ fn analyze_stmt_backward(
                 analyze_expr_backward(v, locals_jsval, live, live_at_sp);
             }
         }
-        StmtKind::Try { try_body, catch_local, catch_body, finally_body } => {
+        StmtKind::Try {
+            try_body,
+            catch_local,
+            catch_body,
+            finally_body,
+        } => {
             if let Some(fb) = finally_body {
                 analyze_stmts_backward(fb, locals_jsval, live, live_at_sp);
             }
@@ -406,7 +504,12 @@ fn analyze_expr_backward(
                 live.insert(*id);
             }
         }
-        ExprKind::Binary { lhs, rhs, safepoint, .. } => {
+        ExprKind::Binary {
+            lhs,
+            rhs,
+            safepoint,
+            ..
+        } => {
             record_sp(*safepoint, live, live_at_sp);
             analyze_expr_backward(rhs, locals_jsval, live, live_at_sp);
             analyze_expr_backward(lhs, locals_jsval, live, live_at_sp);
@@ -418,7 +521,11 @@ fn analyze_expr_backward(
         ExprKind::Convert { arg, .. } | ExprKind::LenGet { container: arg } => {
             analyze_expr_backward(arg, locals_jsval, live, live_at_sp);
         }
-        ExprKind::Select { cond, then_expr, else_expr } => {
+        ExprKind::Select {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
             let mut then_live = live.clone();
             analyze_expr_backward(then_expr, locals_jsval, &mut then_live, live_at_sp);
             let mut else_live = live.clone();
@@ -428,13 +535,18 @@ fn analyze_expr_backward(
             live.extend(else_live);
             analyze_expr_backward(cond, locals_jsval, live, live_at_sp);
         }
-        ExprKind::NewObj { values, safepoint, .. } => {
+        ExprKind::NewObj {
+            values, safepoint, ..
+        } => {
             record_sp(*safepoint, live, live_at_sp);
             for v in values.iter().rev() {
                 analyze_expr_backward(v, locals_jsval, live, live_at_sp);
             }
         }
-        ExprKind::NewArray { elements, safepoint } => {
+        ExprKind::NewArray {
+            elements,
+            safepoint,
+        } => {
             record_sp(*safepoint, live, live_at_sp);
             for e in elements.iter().rev() {
                 analyze_expr_backward(e, locals_jsval, live, live_at_sp);
@@ -444,25 +556,42 @@ fn analyze_expr_backward(
             record_sp(*safepoint, live, live_at_sp);
             analyze_expr_backward(arg, locals_jsval, live, live_at_sp);
         }
-        ExprKind::PropGet { object, key, safepoint } => {
+        ExprKind::PropGet {
+            object,
+            key,
+            safepoint,
+        } => {
             record_sp(*safepoint, live, live_at_sp);
             if let PropKey::Computed(k) = key {
                 analyze_expr_backward(k, locals_jsval, live, live_at_sp);
             }
             analyze_expr_backward(object, locals_jsval, live, live_at_sp);
         }
-        ExprKind::ElemGet { container, index, safepoint, .. } => {
+        ExprKind::ElemGet {
+            container,
+            index,
+            safepoint,
+            ..
+        } => {
             record_sp(*safepoint, live, live_at_sp);
             analyze_expr_backward(index, locals_jsval, live, live_at_sp);
             analyze_expr_backward(container, locals_jsval, live, live_at_sp);
         }
-        ExprKind::CallDirect { args, safepoint, .. } => {
+        ExprKind::CallDirect {
+            args, safepoint, ..
+        } => {
             record_sp(*safepoint, live, live_at_sp);
             for a in args.iter().rev() {
                 analyze_expr_backward(a, locals_jsval, live, live_at_sp);
             }
         }
-        ExprKind::CallDynamic { callee, this_arg, args, safepoint, .. } => {
+        ExprKind::CallDynamic {
+            callee,
+            this_arg,
+            args,
+            safepoint,
+            ..
+        } => {
             record_sp(*safepoint, live, live_at_sp);
             for a in args.iter().rev() {
                 analyze_expr_backward(a, locals_jsval, live, live_at_sp);
@@ -472,13 +601,19 @@ fn analyze_expr_backward(
             }
             analyze_expr_backward(callee, locals_jsval, live, live_at_sp);
         }
-        ExprKind::CallAbi { args, safepoint, .. } => {
+        ExprKind::CallAbi {
+            args, safepoint, ..
+        } => {
             record_sp(*safepoint, live, live_at_sp);
             for a in args.iter().rev() {
                 analyze_expr_backward(a, locals_jsval, live, live_at_sp);
             }
         }
-        ExprKind::MakeClosure { captures, safepoint, .. } => {
+        ExprKind::MakeClosure {
+            captures,
+            safepoint,
+            ..
+        } => {
             record_sp(*safepoint, live, live_at_sp);
             for c in captures.iter().rev() {
                 analyze_expr_backward(c, locals_jsval, live, live_at_sp);

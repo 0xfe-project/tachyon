@@ -107,10 +107,7 @@ for (var i = 0; i < inputs.length; i++) print(bits(parseFloat(inputs[i])));
     );
     // Keep the generated corpus out of argv: Linux CI has a substantially
     // smaller ARG_MAX than macOS.
-    let path = std::env::temp_dir().join(format!(
-        "tachyon-number-parse-{}.js",
-        std::process::id()
-    ));
+    let path = std::env::temp_dir().join(format!("tachyon-number-parse-{}.js", std::process::id()));
     std::fs::write(&path, &source).expect("write the Number parser script");
     let run = |engine: &std::ffi::OsStr| {
         let output = Command::new(engine)

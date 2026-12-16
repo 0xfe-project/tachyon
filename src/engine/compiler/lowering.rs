@@ -47,9 +47,9 @@ use crate::engine::value::PrimitiveValue as Value;
 use crate::source::SourceLocator;
 use crate::source::SourceOffset;
 use crate::source::text::SourceText;
+use std::ops::Range;
 #[cfg(test)]
 use tachyon_core::FxHashMap;
-use std::ops::Range;
 
 #[derive(Debug, Default)]
 struct ScopeLifecycle {
@@ -741,7 +741,9 @@ fn map_instruction_nodes(
                 break;
             }
         }
-        let matched = active.peek().map(|&Reverse((_, node_idx, _))| nodes[node_idx].id);
+        let matched = active
+            .peek()
+            .map(|&Reverse((_, node_idx, _))| nodes[node_idx].id);
         last_offset = Some(offset);
         last_node = matched;
         result[instr_idx] = matched;

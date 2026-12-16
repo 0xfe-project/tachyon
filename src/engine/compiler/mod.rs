@@ -12,8 +12,8 @@
 //! diagnostic on the current token. Directive-prologue probes clone and seek
 //! the lexer, then the committed stream is rescanned under its strict context.
 
-mod module;
 pub mod lexer;
+mod module;
 mod options;
 pub use options::{CompileOptions, DEFAULT_EVAL_FILENAME, EvalCompileContext};
 mod model;
@@ -34,13 +34,10 @@ use pseudo_binding::NEW_TARGET_LOCAL_NAME;
 use model::bindings::BindingKind;
 #[cfg(test)]
 use model::bindings::BindingStorage;
-use model::ir::{IrConstant, IrOp};
+use model::ir::IrOp;
 
 #[cfg(test)]
 use model::scope::{IrScope, ScopeId, ScopeKind};
-
-#[cfg(test)]
-use parser::builder::FunctionBuilder;
 
 mod resolution;
 #[cfg(test)]
@@ -93,7 +90,11 @@ use pseudo_binding::{ACTIVE_FUNCTION_LOCAL_NAME, THIS_LOCAL_NAME};
 /// grammar which has not yet reached the feature-parity implementation path.
 #[cfg(test)]
 pub fn compile_script(source: &str) -> Result<DetachedBytecode<Value>, Error> {
-    let mut tree = Parser::parse_oxc(source, JsString::from_static(DEFAULT_EVAL_FILENAME), parser::context::RootCompileContext::Script)?;
+    let mut tree = Parser::parse_oxc(
+        source,
+        JsString::from_static(DEFAULT_EVAL_FILENAME),
+        parser::context::RootCompileContext::Script,
+    )?;
     resolve_identifiers(&mut tree)?;
     if let Some(error) = tree.pending_unsupported.take() {
         return Err(error);

@@ -204,7 +204,9 @@ fn no_unhandled_rejection_flag_silences_the_report_and_exit_failure() {
 #[test]
 fn no_unhandled_rejection_flag_matches_reference_oracle() {
     let Some(oracle) = std::env::var_os("REFERENCE_ORACLE") else {
-        eprintln!("SKIP --no-unhandled-rejection differential: set REFERENCE_ORACLE to upstream qjs");
+        eprintln!(
+            "SKIP --no-unhandled-rejection differential: set REFERENCE_ORACLE to upstream qjs"
+        );
         return;
     };
     let source = "Promise.reject(new Error(\"ignored\"));";

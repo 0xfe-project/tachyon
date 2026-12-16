@@ -1,5 +1,7 @@
 //! Lexical-name validation and source diagnostics, preserving first-error order.
 
+#![allow(dead_code)]
+
 use crate::engine::api::error::Error;
 use crate::engine::api::error::ErrorKind;
 use crate::engine::api::error::NativeErrorMessage;
@@ -14,6 +16,7 @@ use crate::engine::value::JsStringError;
 use crate::source::SourceOffset;
 
 #[derive(Clone, Copy)]
+#[allow(dead_code)]
 pub(in crate::engine::compiler) enum IdentifierContext {
     Reference,
     Variable,
@@ -22,6 +25,7 @@ pub(in crate::engine::compiler) enum IdentifierContext {
 }
 
 impl<'source> Parser<'source> {
+    #[allow(dead_code)]
     pub(in crate::engine::compiler) fn validate_identifier(
         &self,
         identifier: &Identifier<'source>,
@@ -32,10 +36,7 @@ impl<'source> Parser<'source> {
         self.validate_identifier_reservation(identifier, span, strict, context)?;
         if strict
             && !matches!(context, IdentifierContext::Reference)
-            && matches!(
-                self.identifier_text(identifier).as_ref(),
-                "eval" | "arguments"
-            )
+            && matches!(self.identifier_text(identifier), "eval" | "arguments")
         {
             let message = match context {
                 IdentifierContext::Variable => "invalid variable name in strict mode",
@@ -59,7 +60,7 @@ impl<'source> Parser<'source> {
             let text = self.identifier_text(identifier);
             return Err(syntax_atom_error(
                 "'",
-                &text,
+                text,
                 "' is a reserved identifier",
                 span,
             )?);
@@ -74,7 +75,7 @@ impl<'source> Parser<'source> {
                     let text = self.identifier_text(identifier);
                     return Err(syntax_atom_error(
                         "'",
-                        &text,
+                        text,
                         "' is a reserved identifier",
                         span,
                     )?);
@@ -89,6 +90,7 @@ impl<'source> Parser<'source> {
     }
 }
 
+#[allow(dead_code)]
 pub(in crate::engine::compiler) fn syntax_atom_error(
     prefix: &str,
     atom: &str,
@@ -98,6 +100,7 @@ pub(in crate::engine::compiler) fn syntax_atom_error(
     Ok(syntax_atom_error_without_span(prefix, atom, suffix)?.with_span(span))
 }
 
+#[allow(dead_code)]
 pub(in crate::engine::compiler) fn syntax_atom_error_without_span(
     prefix: &str,
     atom: &str,
@@ -111,6 +114,7 @@ pub(in crate::engine::compiler) fn syntax_atom_error_without_span(
     Ok(Error::from_native_message(ErrorKind::Syntax, message))
 }
 
+#[allow(dead_code)]
 pub(in crate::engine::compiler) const fn strict_reserved_identifier(keyword: Keyword) -> bool {
     matches!(
         keyword,

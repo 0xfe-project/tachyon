@@ -1,12 +1,12 @@
 use crate::runtime_observation::host_runtime_context;
 use crate::runtime_observation::string_units;
 use crate::runtime_oracle::eval_object;
+use std::ffi::OsStr;
+use std::process::Command;
 use tachyon::engine::api::core::{
     CompleteOrdinaryPropertyDescriptor, Context, DescriptorField, ObjectRef,
     OrdinaryPropertyDescriptor, Runtime, Value, number_to_string,
 };
-use std::ffi::OsStr;
-use std::process::Command;
 
 // This target deliberately describes the complete first Array vertical slice,
 // rather than the parser-only boundary which exists today.  Keep the cases

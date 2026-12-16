@@ -1,7 +1,7 @@
 use crate::runtime_observation::host_runtime_context;
-use tachyon::engine::api::core::{EvalOptions, RuntimeError, Value};
 use std::ffi::OsStr;
 use std::process::Command;
+use tachyon::engine::api::core::{EvalOptions, RuntimeError, Value};
 
 const EXPRESSIONS: &[&str] = &[
     "parseInt()",

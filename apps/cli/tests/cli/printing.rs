@@ -630,7 +630,11 @@ fn tachyon_host_stdout_matches_reference_oracle() {
         CLI_PRINT_VALUE_COMPREHENSIVE_SOURCE,
         description,
     );
-    assert_eq!(tachyon.status.code(), reference.status.code(), "{description}");
+    assert_eq!(
+        tachyon.status.code(),
+        reference.status.code(),
+        "{description}"
+    );
     assert_eq!(tachyon.stdout, reference.stdout, "{description}");
     assert_eq!(tachyon.stderr, reference.stderr, "{description}");
 
@@ -646,7 +650,11 @@ fn tachyon_host_stdout_matches_reference_oracle() {
         CLI_ROPE_LEAF_BOUNDARY_SOURCE,
         description,
     );
-    assert_eq!(tachyon.status.code(), reference.status.code(), "{description}");
+    assert_eq!(
+        tachyon.status.code(),
+        reference.status.code(),
+        "{description}"
+    );
     assert_eq!(tachyon.stdout, reference.stdout, "{description}");
     assert_eq!(tachyon.stderr, reference.stderr, "{description}");
 }
@@ -675,7 +683,12 @@ fn primitive_exception_dump_matches_reference_oracle() {
             "(function named(){ 'use strict'; return named++; })()",
         ),
     ] {
-        let rust = run_cli(env!("CARGO_BIN_EXE_tachyon").as_ref(), &[], source, description);
+        let rust = run_cli(
+            env!("CARGO_BIN_EXE_tachyon").as_ref(),
+            &[],
+            source,
+            description,
+        );
         let reference = run_cli(&oracle, &[], source, description);
         assert_eq!(rust.status.code(), reference.status.code(), "{description}");
         assert_eq!(rust.stdout, reference.stdout, "{description}");

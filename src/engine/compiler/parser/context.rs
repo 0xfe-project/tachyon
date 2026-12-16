@@ -1,6 +1,6 @@
 //! Temporary state discarded when a function builder finishes.
 
-use std::cell::RefCell;
+#![allow(dead_code)]
 
 use crate::engine::compiler::model::scope::ScopeId;
 
@@ -62,6 +62,7 @@ pub(in crate::engine::compiler) enum StatementCompletion {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub(in crate::engine::compiler) enum StatementPosition {
     ProgramBody,
     FunctionBody,
@@ -77,6 +78,7 @@ pub(in crate::engine::compiler) enum StatementPosition {
 }
 
 impl StatementPosition {
+    #[allow(dead_code)]
     pub(in crate::engine::compiler) const fn allows_other_declaration(self) -> bool {
         matches!(
             self,
@@ -93,6 +95,7 @@ impl StatementPosition {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub(in crate::engine::compiler) enum MemberReference {
     Field {
         key: u32,
@@ -115,6 +118,7 @@ pub(in crate::engine::compiler) enum MemberReference {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub(in crate::engine::compiler) struct IdentifierReference {
     pub(in crate::engine::compiler) name: NameId,
     pub(in crate::engine::compiler) span: Span,
@@ -123,6 +127,7 @@ pub(in crate::engine::compiler) struct IdentifierReference {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub(in crate::engine::compiler) enum LogicalAssignment {
     And,
     Or,
@@ -134,6 +139,7 @@ pub(in crate::engine::compiler) enum LogicalAssignment {
 /// the updated value as the left operand, while ordinary unary expressions
 /// such as `-x ** 2` are early errors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub(in crate::engine::compiler) enum PowerMode {
     Allowed,
     Forbidden,
@@ -146,10 +152,12 @@ pub(in crate::engine::compiler) enum PowerMode {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::engine::compiler) enum InMode {
     Allow,
+    #[allow(dead_code)]
     Disallow,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub(in crate::engine::compiler) enum ForHeadDelimiter {
     Parenthesis,
     Bracket,
@@ -158,12 +166,14 @@ pub(in crate::engine::compiler) enum ForHeadDelimiter {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub(in crate::engine::compiler) enum ForIterationKind {
     In,
     Of,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub(in crate::engine::compiler) enum ForAssignmentDeclaration {
     Assignment,
     Var,
@@ -171,6 +181,7 @@ pub(in crate::engine::compiler) enum ForAssignmentDeclaration {
 }
 
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub(in crate::engine::compiler) struct ForAssignmentTargetInfo {
     pub(in crate::engine::compiler) declaration: ForAssignmentDeclaration,
     pub(in crate::engine::compiler) var_initializer: Option<IdentifierReference>,
@@ -238,6 +249,7 @@ pub(in crate::engine::compiler) struct BreakControlContext {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
 pub(in crate::engine::compiler) struct PreparedScopedFunction {
     pub(in crate::engine::compiler) binding: BindingId,
     pub(in crate::engine::compiler) create_annex_binding: bool,
@@ -245,6 +257,7 @@ pub(in crate::engine::compiler) struct PreparedScopedFunction {
 
 #[derive(Clone, Copy, Debug)]
 pub(in crate::engine::compiler) enum AnonymousFunctionDefinition {
+    #[allow(dead_code)]
     Function,
     Class {
         owner: FunctionId,
@@ -267,6 +280,7 @@ pub(in crate::engine::compiler) struct Parser<'source> {
     /// Sole name-interning authority. Every authored or synthetic compiler name
     /// is interned here once; resolution/lowering only read it back.
     pub(in crate::engine::compiler) names: NameTable,
+    #[allow(dead_code)]
     pub(in crate::engine::compiler) token: Token<'source>,
     /// Context of the current token, which can differ from the context selected
     /// for future scans (notably an async arrow's already-read parameter).
@@ -301,8 +315,14 @@ pub(in crate::engine::compiler) struct Parser<'source> {
     /// Block-scoped function declarations seen so far, keyed by
     /// (function, scope, name) with their non-ordinary flag. Drives the
     /// Annex B.3.2 duplicate rule for non-var-scope declarations.
-    pub(in crate::engine::compiler) annex_b_scoped_declarations:
-        std::collections::HashMap<(usize, crate::engine::compiler::model::scope::ScopeId, NameId), bool>,
+    pub(in crate::engine::compiler) annex_b_scoped_declarations: std::collections::HashMap<
+        (
+            usize,
+            crate::engine::compiler::model::scope::ScopeId,
+            NameId,
+        ),
+        bool,
+    >,
     /// Lazily constructed source coordinate index for O(1) OXC span lookups.
     pub(in crate::engine::compiler) source_index:
         std::cell::OnceCell<crate::source::coordinates::SourceIndex<'source>>,

@@ -1,8 +1,8 @@
+use std::fmt::Write as _;
 use tachyon::engine::api::core::JsString;
 use tachyon::engine::api::core::RuntimeError;
 use tachyon::engine::api::core::number_to_string;
 use tachyon::engine::api::core::{CallableRef, Context, ObjectRef, Runtime, Value};
-use std::fmt::Write as _;
 
 /// Create a runtime with the system host services and one fresh context.
 /// Destructure it as `let (runtime, mut context)` so the context still drops

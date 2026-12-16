@@ -14,7 +14,9 @@ mod reference_oracle_contract {
     fn oracle() -> Option<std::ffi::OsString> {
         let oracle = std::env::var_os("REFERENCE_ORACLE");
         if oracle.is_none() {
-            eprintln!("SKIP QuickJS oracle helper regressions: set REFERENCE_ORACLE to upstream qjs");
+            eprintln!(
+                "SKIP QuickJS oracle helper regressions: set REFERENCE_ORACLE to upstream qjs"
+            );
         }
         oracle
     }

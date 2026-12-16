@@ -27,10 +27,8 @@ struct ModuleFixture {
 impl ModuleFixture {
     fn new() -> Self {
         let id = NEXT_MODULE_FIXTURE_ID.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "tachyon-cli-module-{}-{id}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("tachyon-cli-module-{}-{id}", std::process::id()));
         if root.exists() {
             fs::remove_dir_all(&root).expect("remove stale CLI module fixture");
         }

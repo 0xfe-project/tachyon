@@ -98,7 +98,14 @@ fn main() -> ExitCode {
     cfg.keep_c_path = emit_c_path;
 
     let out_exe = output.unwrap_or_else(|| input_path.with_extension("out"));
-    match compile_source_to_native(&filename, &source, source_kind, ParseGoal::Script, &out_exe, &cfg) {
+    match compile_source_to_native(
+        &filename,
+        &source,
+        source_kind,
+        ParseGoal::Script,
+        &out_exe,
+        &cfg,
+    ) {
         Ok(art) => {
             eprintln!(
                 "Compiled {} -> {} (compiled={}, fallback={}, hybrid={})",

@@ -1,13 +1,13 @@
 use crate::runtime_observation::host_runtime;
-use tachyon::engine::api::core::{
-    JsString, ModuleImportAttributes, ModuleLoader, ModuleScope, ModuleSource, NativeErrorKind,
-    PromiseState, Value,
-};
 use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::rc::Rc;
+use tachyon::engine::api::core::{
+    JsString, ModuleImportAttributes, ModuleLoader, ModuleScope, ModuleSource, NativeErrorKind,
+    PromiseState, Value,
+};
 
 const MODULE_GLOBAL_SHADOW_TRANSCRIPT: &str =
     include_str!("../fixtures/expected/module-global-shadow/quickjs-2026-06-04.txt");
@@ -146,8 +146,11 @@ fn dynamic_import_accepts_modules_compiled_through_the_loader_scope() {
 #[test]
 fn module_global_binding_survives_nested_and_sibling_lexical_shadowing() {
     let fixture = module_global_shadow_fixture_dir();
-    let tachyon =
-        run_module_global_shadow_file(env!("CARGO_BIN_EXE_tachyon").as_ref(), &fixture, "entry.mjs");
+    let tachyon = run_module_global_shadow_file(
+        env!("CARGO_BIN_EXE_tachyon").as_ref(),
+        &fixture,
+        "entry.mjs",
+    );
     assert_module_global_shadow_success("tachyon", "entry.mjs", &tachyon);
     assert_eq!(
         String::from_utf8_lossy(&tachyon.stdout),
@@ -156,8 +159,11 @@ fn module_global_binding_survives_nested_and_sibling_lexical_shadowing() {
     );
 
     for invalid in ["same-scope.mjs", "overlapping-scope.mjs"] {
-        let rejected =
-            run_module_global_shadow_file(env!("CARGO_BIN_EXE_tachyon").as_ref(), &fixture, invalid);
+        let rejected = run_module_global_shadow_file(
+            env!("CARGO_BIN_EXE_tachyon").as_ref(),
+            &fixture,
+            invalid,
+        );
         assert_module_global_shadow_rejection("tachyon", invalid, &rejected);
     }
 

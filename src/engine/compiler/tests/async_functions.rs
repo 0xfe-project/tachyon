@@ -13,7 +13,12 @@ fn ordinary_async_functions_publish_async_kind_and_await_bytecode() {
         });
         { async function blockLocal() { return 42; } }
     "#;
-    let tree = Parser::parse_oxc(source, JsString::from_static("<async-kind-test>"), RootCompileContext::Script).unwrap();
+    let tree = Parser::parse_oxc(
+        source,
+        JsString::from_static("<async-kind-test>"),
+        RootCompileContext::Script,
+    )
+    .unwrap();
     let async_functions = tree
         .functions
         .iter()
@@ -75,7 +80,8 @@ fn async_object_methods_publish_method_grammar_async_execution_and_full_source_r
     );
     let tree = Parser::parse_oxc(
         source,
-        JsString::from_static("<async-object-method-kind-test>"), RootCompileContext::Script
+        JsString::from_static("<async-object-method-kind-test>"),
+        RootCompileContext::Script,
     )
     .unwrap();
     let methods = tree
@@ -157,7 +163,8 @@ fn async_generator_object_methods_compose_method_grammar_with_the_async_driver()
     );
     let tree = Parser::parse_oxc(
         source,
-        JsString::from_static("<async-generator-object-method-kind-test>"), RootCompileContext::Script
+        JsString::from_static("<async-generator-object-method-kind-test>"),
+        RootCompileContext::Script,
     )
     .unwrap();
     let methods = tree
@@ -259,7 +266,8 @@ fn async_generator_yield_star_uses_typed_async_iterator_and_await_protocol() {
     let source = "async function* delegate() { yield* source; }";
     let tree = Parser::parse_oxc(
         source,
-        JsString::from_static("<async-generator-yield-star-lowering-test>"), RootCompileContext::Script
+        JsString::from_static("<async-generator-yield-star-lowering-test>"),
+        RootCompileContext::Script,
     )
     .unwrap();
     let function = tree
@@ -367,7 +375,8 @@ fn async_class_methods_reuse_method_publication_and_preserve_full_source_ranges(
     );
     let tree = Parser::parse_oxc(
         source,
-        JsString::from_static("<async-class-method-kind-test>"), RootCompileContext::Script
+        JsString::from_static("<async-class-method-kind-test>"),
+        RootCompileContext::Script,
     )
     .unwrap();
     let methods = tree
@@ -452,7 +461,8 @@ fn async_generator_class_methods_compose_method_grammar_with_the_async_driver() 
     );
     let tree = Parser::parse_oxc(
         source,
-        JsString::from_static("<async-generator-class-method-kind-test>"), RootCompileContext::Script
+        JsString::from_static("<async-generator-class-method-kind-test>"),
+        RootCompileContext::Script,
     )
     .unwrap();
     let methods = tree
@@ -689,7 +699,12 @@ fn async_arrows_publish_arrow_grammar_async_execution_and_full_source_ranges() {
         "const first = async value => await value;\n",
         "const second = async (value) => { return await value; };",
     );
-    let tree = Parser::parse_oxc(source, JsString::from_static("<async-arrow-kind-test>"), RootCompileContext::Script).unwrap();
+    let tree = Parser::parse_oxc(
+        source,
+        JsString::from_static("<async-arrow-kind-test>"),
+        RootCompileContext::Script,
+    )
+    .unwrap();
     let arrows = tree
         .functions
         .iter()
@@ -770,7 +785,8 @@ fn async_arrow_lexical_context_matches_reference_token_timing() {
 
     let newline_tree = Parser::parse_oxc(
         "async\nvalue => value",
-        JsString::from_static("<async-arrow-newline-test>"), RootCompileContext::Script
+        JsString::from_static("<async-arrow-newline-test>"),
+        RootCompileContext::Script,
     )
     .unwrap();
     let newline_arrow = newline_tree

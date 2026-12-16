@@ -7,7 +7,12 @@ use tachyon_aot::{
 #[test]
 fn ir_build_time_constant_folding() {
     assert_eq!(
-        Expr::binary(BinOp::Add, ValType::I32, Expr::const_i32(10), Expr::const_i32(32)),
+        Expr::binary(
+            BinOp::Add,
+            ValType::I32,
+            Expr::const_i32(10),
+            Expr::const_i32(32)
+        ),
         Expr::const_i32(42)
     );
     assert_eq!(
@@ -20,20 +25,40 @@ fn ir_build_time_constant_folding() {
         Expr::const_i32(0b0110)
     );
     assert_eq!(
-        Expr::binary(BinOp::Shl, ValType::I32, Expr::const_i32(1), Expr::const_i32(5)),
+        Expr::binary(
+            BinOp::Shl,
+            ValType::I32,
+            Expr::const_i32(1),
+            Expr::const_i32(5)
+        ),
         Expr::const_i32(32)
     );
     assert_eq!(
-        Expr::binary(BinOp::Lt, ValType::I32, Expr::const_i32(3), Expr::const_i32(7)),
+        Expr::binary(
+            BinOp::Lt,
+            ValType::I32,
+            Expr::const_i32(3),
+            Expr::const_i32(7)
+        ),
         Expr::const_i32(1)
     );
 
     // i32 div-by-zero must NOT fold
-    let div0 = Expr::binary(BinOp::Div, ValType::I32, Expr::const_i32(1), Expr::const_i32(0));
+    let div0 = Expr::binary(
+        BinOp::Div,
+        ValType::I32,
+        Expr::const_i32(1),
+        Expr::const_i32(0),
+    );
     assert!(matches!(div0.kind, ExprKind::Binary { op: BinOp::Div, .. }));
 
     assert_eq!(
-        Expr::binary(BinOp::Mul, ValType::F64, Expr::const_f64(2.5), Expr::const_f64(4.0)),
+        Expr::binary(
+            BinOp::Mul,
+            ValType::F64,
+            Expr::const_f64(2.5),
+            Expr::const_f64(4.0)
+        ),
         Expr::const_f64(10.0)
     );
     assert_eq!(
@@ -50,11 +75,17 @@ fn ir_build_time_constant_folding() {
         Expr::const_f64(7.0)
     );
     let loc = Expr::local(LocalId(0), ValType::I32);
-    let roundtrip =
-        Expr::convert(ConvertOp::UnboxI32, Expr::convert(ConvertOp::BoxI32, loc.clone()));
+    let roundtrip = Expr::convert(
+        ConvertOp::UnboxI32,
+        Expr::convert(ConvertOp::BoxI32, loc.clone()),
+    );
     assert_eq!(roundtrip, loc);
 
-    let folded_sel = Expr::select(Expr::const_bool(true), Expr::const_i32(1), Expr::const_i32(2));
+    let folded_sel = Expr::select(
+        Expr::const_bool(true),
+        Expr::const_i32(1),
+        Expr::const_i32(2),
+    );
     assert_eq!(folded_sel, Expr::const_i32(1));
     let effectful_else = Expr::global_get(tachyon_aot::StringId(0));
     let kept_sel = Expr::select(Expr::const_bool(true), Expr::const_i32(1), effectful_else);
@@ -142,7 +173,10 @@ fn new_obj_keys_synthesis_and_shape_dedup() {
             )
         })
         .count();
-    assert_eq!(new_obj_count, 2, "expected 2 synthesized NewObj(keys) nodes");
+    assert_eq!(
+        new_obj_count, 2,
+        "expected 2 synthesized NewObj(keys) nodes"
+    );
 }
 
 #[test]
@@ -200,8 +234,13 @@ fn safepoint_rooting_across_loops_and_try_catch() {
             }
         }
     "#;
-    let module = lower_source("loop_try.js", src, SourceKind::JavaScript, ParseGoal::Script)
-        .expect("lower_source failed");
+    let module = lower_source(
+        "loop_try.js",
+        src,
+        SourceKind::JavaScript,
+        ParseGoal::Script,
+    )
+    .expect("lower_source failed");
     module.validate().expect("validation failed");
 
     let f = module
@@ -215,7 +254,10 @@ fn safepoint_rooting_across_loops_and_try_catch() {
     };
     assert!(safepoints.len() >= 3);
     assert!(
-        safepoints.iter().skip(1).any(|sp| sp.live_jsvals.contains(&acc_id)),
+        safepoints
+            .iter()
+            .skip(1)
+            .any(|sp| sp.live_jsvals.contains(&acc_id)),
         "acc must be rooted across loop and try safepoints"
     );
 }
@@ -292,10 +334,22 @@ fn unsupported_features_mark_fallback_without_breaking_siblings() {
             .unwrap()
     };
     assert!(find("okAdd").is_compiled());
-    assert_eq!(find("asyncFn").fallback_reason(), Some(&FallbackReason::AsyncFunction));
-    assert_eq!(find("genFn").fallback_reason(), Some(&FallbackReason::GeneratorFunction));
-    assert_eq!(find("evalFn").fallback_reason(), Some(&FallbackReason::DirectEval));
-    assert_eq!(find("withFn").fallback_reason(), Some(&FallbackReason::WithStatement));
+    assert_eq!(
+        find("asyncFn").fallback_reason(),
+        Some(&FallbackReason::AsyncFunction)
+    );
+    assert_eq!(
+        find("genFn").fallback_reason(),
+        Some(&FallbackReason::GeneratorFunction)
+    );
+    assert_eq!(
+        find("evalFn").fallback_reason(),
+        Some(&FallbackReason::DirectEval)
+    );
+    assert_eq!(
+        find("withFn").fallback_reason(),
+        Some(&FallbackReason::WithStatement)
+    );
 }
 
 struct MockCountBackend;
@@ -373,7 +427,11 @@ fn aot_backend_trait_end_to_end_and_validation() {
         ParseGoal::Script,
     )
     .unwrap();
-    let f = broken.functions.iter_mut().find(|f| f.name.as_deref() == Some("f")).unwrap();
+    let f = broken
+        .functions
+        .iter_mut()
+        .find(|f| f.name.as_deref() == Some("f"))
+        .unwrap();
     let x_id = f.locals.iter().find(|l| l.name == "x").unwrap().id;
     if let FunctionLowering::Compiled { safepoints, .. } = &mut f.lowering {
         safepoints.push(SafepointRootPlan {

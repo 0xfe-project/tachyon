@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::TryReserveError;
@@ -1724,6 +1726,7 @@ impl PrimitiveValue {
     /// Symbol conversion throws, an extended-limit BigInt can fail the pinned
     /// QuickJS decimal-conversion allocation guard, and object conversion must
     /// be routed through a context so `ToPrimitive` can execute user code.
+    #[allow(dead_code)]
     pub fn to_js_string(&self) -> Result<JsString, Error> {
         let text = match self {
             Self::Int(value) => value.to_string(),

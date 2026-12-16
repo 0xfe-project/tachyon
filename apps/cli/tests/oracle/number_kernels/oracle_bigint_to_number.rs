@@ -1,6 +1,6 @@
-use tachyon::engine::api::core::{JsBigInt, number_to_string};
 use std::ffi::OsStr;
 use std::process::Command;
+use tachyon::engine::api::core::{JsBigInt, number_to_string};
 
 #[test]
 fn bigint_to_number_matches_pinned_reference() {

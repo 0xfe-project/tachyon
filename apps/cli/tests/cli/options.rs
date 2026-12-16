@@ -4,7 +4,10 @@ use super::*;
 fn version_names_tachyon() {
     let output = tachyon().arg("--version").output().unwrap();
     assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains(concat!("Tachyon ", env!("CARGO_PKG_VERSION"))));
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains(concat!("Tachyon ", env!("CARGO_PKG_VERSION")))
+    );
 }
 
 #[test]

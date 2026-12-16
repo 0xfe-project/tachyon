@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use super::{EvalOptions, CliHelpers, Runtime, RuntimeError, RuntimeOptions, Value};
+use super::{CliHelpers, EvalOptions, Runtime, RuntimeError, RuntimeOptions, Value};
 use crate::engine::compiler::CompileOptions;
 use crate::engine::compiler::register::run_tests::{corpus, run_on_core};
 
@@ -23,7 +23,9 @@ fn run_api(source: &str) -> String {
     let output = Rc::default();
     let runtime = Runtime::with_host(Capture(Rc::clone(&output)), RuntimeOptions::default());
     let context = runtime.context();
-    context.install_tachyon_helpers(&CliHelpers::default()).unwrap();
+    context
+        .install_tachyon_helpers(&CliHelpers::default())
+        .unwrap();
     let mut result = context.eval(source).map(drop);
     if result.is_ok() {
         result = runtime.run_jobs();

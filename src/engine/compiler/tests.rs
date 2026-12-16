@@ -7,8 +7,6 @@ use crate::engine::compiler::model::ir::function::FunctionKind;
 use crate::engine::compiler::model::ir::function::FunctionSourceInfo;
 use crate::engine::compiler::model::ir::function::SuperCapabilities;
 use crate::engine::compiler::names::NameTable;
-use crate::engine::compiler::parser::context::InMode;
-use crate::engine::compiler::parser::context::ModuleDeclarationExport;
 use crate::engine::compiler::parser::context::Parser;
 use crate::engine::compiler::parser::context::RootCompileContext;
 use crate::engine::test_support::test_context;
@@ -27,23 +25,20 @@ use crate::engine::code::function::metadata::{
     ClassInitializerKind, ClosureSource, ClosureVariable, ClosureVariableKind, ClosureVariableName,
     ConstructorKind, EvalBindingSource, EvalCallerProfile, EvalCallerVariableTarget, EvalKind,
     EvalRootBinding, EvalScopeKind, EvalVariableEnvironment, FunctionKind as BytecodeFunctionKind,
-    ParameterDefaultSource,
 };
 use crate::engine::code::module::{
     ModuleExportTarget, ModuleImportAttributes, ModuleImportCollisionDeclaration, ModuleImportName,
 };
-use crate::engine::compiler::lexer::{LexError, LexErrorKind, Lexer, Position, Span};
+use crate::engine::compiler::lexer::{Position, Span};
 use crate::engine::value::JsString;
 use crate::engine::value::bigint::JsBigInt;
-use crate::source::text::SourceText;
 
 use super::{
     ACTIVE_FUNCTION_LOCAL_NAME, BindingKind, BindingStorage, EVAL_VARIABLE_OBJECT_LOCAL_NAME,
     EvalCompileContext, HOME_OBJECT_LOCAL_NAME, MAX_BYTECODE_STACK, MAX_CALL_ARGUMENTS,
     MAX_LOCAL_VARIABLES, NEW_TARGET_LOCAL_NAME, ScopeId, ScopeKind, SourceOffset, THIS_LOCAL_NAME,
     WITH_OBJECT_LOCAL_NAME, compile_script, compile_unlinked_eval_with_filename,
-    compile_unlinked_module_bytes_with_name, compile_unlinked_module_with_filename,
-    compile_unlinked_script, compile_unlinked_script_source_with_filename,
+    compile_unlinked_module_with_filename, compile_unlinked_script,
     compile_unlinked_script_with_filename, ensure_closure_variable, lower_unlinked_tree,
     resolve_identifiers, validate_source_length,
 };
@@ -184,4 +179,3 @@ fn transformed_sidecar_does_not_fake_original_instruction_offsets() {
     assert!(metadata.transformed);
     assert!(metadata.instruction_nodes.is_empty());
 }
-

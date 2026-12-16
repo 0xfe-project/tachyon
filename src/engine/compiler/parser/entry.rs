@@ -1,23 +1,24 @@
 //! Root compilation and consuming parser completion.
 
+#![allow(dead_code)]
+
 use crate::engine::api::error::Error;
 use crate::engine::code::function::metadata::EvalCallerProfile;
 use crate::engine::code::function::metadata::EvalCallerVariableTarget;
 use crate::engine::code::function::metadata::EvalKind;
 use crate::engine::code::function::metadata::EvalRootBinding;
 use crate::engine::code::function::metadata::FunctionKind as BytecodeFunctionKind;
-use crate::engine::compiler::EvalCompileContext;
 
 use crate::engine::compiler::lexer::LexContext;
 use crate::engine::compiler::lexer::Lexer;
 use crate::engine::compiler::lexer::LexerOptions;
+use crate::engine::compiler::model::ir::IrOp;
+use crate::engine::compiler::model::ir::SpannedIrOp;
 use crate::engine::compiler::model::ir::function::FunctionIrOptions;
 use crate::engine::compiler::model::ir::function::FunctionKind;
 use crate::engine::compiler::model::ir::function::FunctionSourceInfo;
 use crate::engine::compiler::model::ir::function::FunctionTree;
 use crate::engine::compiler::model::ir::function::SuperCapabilities;
-use crate::engine::compiler::model::ir::IrOp;
-use crate::engine::compiler::model::ir::SpannedIrOp;
 use crate::engine::compiler::module;
 use crate::engine::compiler::names::NameTable;
 use crate::engine::compiler::parser::builder::FunctionBuilder;
@@ -32,6 +33,7 @@ use crate::source::SourceOffset;
 use crate::source::text::SourceText;
 
 impl<'source> Parser<'source> {
+    #[allow(dead_code)]
     pub(in crate::engine::compiler) fn parse_root(
         source: &'source str,
         source_text: Option<&'source SourceText>,

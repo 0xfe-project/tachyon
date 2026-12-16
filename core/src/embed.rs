@@ -281,7 +281,10 @@ impl<'a> NativeCx<'a> {
     }
 
     /// [`Runtime::install_tachyon_helpers`].
-    pub fn install_tachyon_helpers(&mut self, script_args: Option<&[String]>) -> Result<(), HeapError> {
+    pub fn install_tachyon_helpers(
+        &mut self,
+        script_args: Option<&[String]>,
+    ) -> Result<(), HeapError> {
         self.installing(|cx| crate::builtins::install_tachyon_helpers(cx, script_args))
     }
 
@@ -568,14 +571,12 @@ impl NativeCx<'_> {
         )?;
         let mark = self.heap.roots().mark();
         self.heap.roots().push(Value::object(record));
-        let res = (|| {
-            let prototype = self.realm.intrinsic(crate::Intrinsic::FunctionPrototype);
-            self.heap.alloc_native_closure(
-                Some(prototype),
-                crate::builtins::Native::HostFunction.index(),
-                Some(record),
-            )
-        })();
+        let prototype = self.realm.intrinsic(crate::Intrinsic::FunctionPrototype);
+        let res = self.heap.alloc_native_closure(
+            Some(prototype),
+            crate::builtins::Native::HostFunction.index(),
+            Some(record),
+        );
         self.heap.roots().truncate(mark);
         res
     }
@@ -591,14 +592,13 @@ impl NativeCx<'_> {
                 && self.heap.object_kind(fn_id) == ObjectKind::Function
                 && self.heap.function_record(fn_id).native
                     == crate::builtins::Native::StringCharCodeAt.index()
+                && let Some(pos) = index.as_int32()
             {
-                if let Some(pos) = index.as_int32() {
-                    let repr = self.heap.string(sid).repr();
-                    if pos < 0 || (pos as usize) >= repr.len() {
-                        return Ok(Value::number(f64::NAN));
-                    }
-                    return Ok(Value::int32(i32::from(repr.unit(pos as usize))));
+                let repr = self.heap.string(sid).repr();
+                if pos < 0 || (pos as usize) >= repr.len() {
+                    return Ok(Value::number(f64::NAN));
                 }
+                return Ok(Value::int32(i32::from(repr.unit(pos as usize))));
             }
         }
         let mark = self.heap.roots().mark();
@@ -623,10 +623,22 @@ impl NativeCx<'_> {
             return None;
         }
         let (name_id, expected_native) = match method {
-            0 => (self.realm.names.filter, crate::builtins::Native::ArrayFilter.index()),
-            1 => (self.realm.names.map, crate::builtins::Native::ArrayMap.index()),
-            2 => (self.realm.names.reduce, crate::builtins::Native::ArrayReduce.index()),
-            3 => (self.realm.names.for_each, crate::builtins::Native::ArrayForEach.index()),
+            0 => (
+                self.realm.names.filter,
+                crate::builtins::Native::ArrayFilter.index(),
+            ),
+            1 => (
+                self.realm.names.map,
+                crate::builtins::Native::ArrayMap.index(),
+            ),
+            2 => (
+                self.realm.names.reduce,
+                crate::builtins::Native::ArrayReduce.index(),
+            ),
+            3 => (
+                self.realm.names.for_each,
+                crate::builtins::Native::ArrayForEach.index(),
+            ),
             _ => return None,
         };
         let key = crate::runtime::Names::key(name_id);
@@ -669,7 +681,8 @@ impl NativeCx<'_> {
                     && self.heap.function_record(push_fn).native
                         == crate::builtins::Native::ArrayPush.index()
                 {
-                    if !self.heap.is_dictionary(obj_id) && self.heap.shape(header.shape).width == 0 {
+                    if !self.heap.is_dictionary(obj_id) && self.heap.shape(header.shape).width == 0
+                    {
                         self.heap.set_array_push_cache(
                             header.shape.index(),
                             array_proto.index(),
@@ -1124,7 +1137,13 @@ impl NativeCx<'_> {
     }
 
     /// `receiver[key] = value` with full JS property-key conversion.
-    pub fn set_computed(&mut self, receiver: Value, key: Value, value: Value, strict: bool) -> Result<(), Throw> {
+    pub fn set_computed(
+        &mut self,
+        receiver: Value,
+        key: Value,
+        value: Value,
+        strict: bool,
+    ) -> Result<(), Throw> {
         let prop_key = ops::to_property_key(&mut self.cx(), key)?;
         crate::vm::property::set(&mut self.cx(), receiver, prop_key, value, strict)
     }

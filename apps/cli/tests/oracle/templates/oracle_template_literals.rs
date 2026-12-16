@@ -1,12 +1,12 @@
 use crate::runtime_completion_oracle::ORACLE_NORMALIZER;
 use crate::runtime_observation::host_runtime_context;
 use crate::runtime_observation::normalize_rust_value_units as normalize_rust_value;
+use std::ffi::OsStr;
+use std::process::Command;
 use tachyon::engine::api::core::{
     AccessorValue, Context, DescriptorField, JsString, OrdinaryPropertyDescriptor, Runtime,
     RuntimeError, Value,
 };
-use std::ffi::OsStr;
-use std::process::Command;
 
 #[test]
 fn template_concat_lookup_order_matches_pinned_reference() {

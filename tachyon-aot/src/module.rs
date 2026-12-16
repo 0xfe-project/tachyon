@@ -2,7 +2,9 @@
 
 use std::fmt;
 
-use crate::ir::{AbiSymbolId, Effects, FuncId, LocalId, SafepointId, ShapeDescId, Stmt, StringId, ValType};
+use crate::ir::{
+    AbiSymbolId, Effects, FuncId, LocalId, SafepointId, ShapeDescId, Stmt, StringId, ValType,
+};
 
 /// Local variable or parameter declaration inside an `AotFunction`.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -228,7 +230,13 @@ impl AotModule {
             ),
             (
                 "tachyon_call",
-                &[ValType::Ptr, ValType::JsVal, ValType::JsVal, ValType::Ptr, ValType::U32],
+                &[
+                    ValType::Ptr,
+                    ValType::JsVal,
+                    ValType::JsVal,
+                    ValType::Ptr,
+                    ValType::U32,
+                ],
                 ValType::JsVal,
                 Effects::CALL,
                 true,
@@ -289,7 +297,12 @@ impl AotModule {
     }
 
     pub fn intern_string(&mut self, value: &str) -> StringId {
-        if let Some((idx, _)) = self.strings.iter().enumerate().find(|(_, s)| s.as_str() == value) {
+        if let Some((idx, _)) = self
+            .strings
+            .iter()
+            .enumerate()
+            .find(|(_, s)| s.as_str() == value)
+        {
             return StringId(idx as u32);
         }
         let id = StringId(self.strings.len() as u32);
@@ -331,17 +344,21 @@ impl AotModule {
 
     #[must_use]
     pub fn abi_symbol_by_name(&self, name: &str) -> Option<AbiSymbolId> {
-        self.abi_symbols.iter().find(|s| s.name == name).map(|s| s.id)
+        self.abi_symbols
+            .iter()
+            .find(|s| s.name == name)
+            .map(|s| s.id)
     }
 
     /// Validate pool indices, local declarations, shape keys, and safepoint root plans.
     pub fn validate(&self) -> Result<(), ValidationError> {
         if let Some(entry) = self.entry_function
-            && entry.0 as usize >= self.functions.len() {
-                return Err(ValidationError {
-                    message: format!("entry function {:?} out of bounds", entry),
-                });
-            }
+            && entry.0 as usize >= self.functions.len()
+        {
+            return Err(ValidationError {
+                message: format!("entry function {:?} out of bounds", entry),
+            });
+        }
         for (i, shape) in self.shapes.iter().enumerate() {
             if shape.id.0 as usize != i {
                 return Err(ValidationError {

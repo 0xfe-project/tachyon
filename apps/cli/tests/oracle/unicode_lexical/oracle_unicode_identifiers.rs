@@ -1,9 +1,9 @@
 use super::reference_syntax_diagnostic_oracle::observe_cmdline_syntax_error as oracle_diagnostic_observation;
 use crate::runtime_observation::host_runtime_context;
-use tachyon::engine::api::core::{RuntimeError, Value};
-use tachyon::engine::api::testing::{Lexer, TokenKind};
 use std::ffi::OsStr;
 use std::process::Command;
+use tachyon::engine::api::core::{RuntimeError, Value};
+use tachyon::engine::api::testing::{Lexer, TokenKind};
 
 #[test]
 fn unicode_identifier_execution_matches_pinned_reference() {

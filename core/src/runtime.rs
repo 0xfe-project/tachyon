@@ -611,7 +611,10 @@ impl Runtime {
 
     /// Defines `tachyon`'s helpers as QuickJS's `js_std_add_helpers` does:
     /// `console`, `scriptArgs` when given, `print`.
-    pub fn install_tachyon_helpers(&mut self, script_args: Option<&[String]>) -> Result<(), HeapError> {
+    pub fn install_tachyon_helpers(
+        &mut self,
+        script_args: Option<&[String]>,
+    ) -> Result<(), HeapError> {
         self.native_cx().install_tachyon_helpers(script_args)
     }
 
@@ -731,7 +734,10 @@ impl Runtime {
         if record.bytecode == crate::heap::object::NONE {
             return None;
         }
-        Some(self.heap.bytecode_unit(crate::value::BytecodeId(record.bytecode)))
+        Some(
+            self.heap
+                .bytecode_unit(crate::value::BytecodeId(record.bytecode)),
+        )
     }
 
     /// A function object for the published unit `root`, with a bytecode

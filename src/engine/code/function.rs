@@ -189,6 +189,7 @@ pub struct UnlinkedFunction {
     metadata: FunctionMetadata,
     parameter_environment: Option<ParameterEnvironmentLayout>,
     func_name: Option<crate::engine::value::JsString>,
+    #[allow(dead_code)]
     argument_definitions: Vec<UnlinkedVariableDefinition>,
     local_definitions: Vec<UnlinkedVariableDefinition>,
     closure_variables: Vec<ClosureVariable>,
@@ -421,7 +422,7 @@ impl UnlinkedFunction {
     }
 
     #[must_use]
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     pub fn argument_definitions(&self) -> &[UnlinkedVariableDefinition] {
         &self.argument_definitions
     }

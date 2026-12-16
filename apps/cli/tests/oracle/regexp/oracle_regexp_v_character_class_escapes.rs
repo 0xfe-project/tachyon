@@ -1,10 +1,10 @@
 use crate::oracle_cases::ExpectedMatchCase as MatchCase;
 use crate::runtime_completion_oracle::compile;
 use crate::runtime_observation::from_char_code_source as js_utf16;
-use tachyon_regexp::{CompileErrorKind, execute};
-use tachyon::engine::api::core::JsString;
 use std::ffi::OsStr;
 use std::fmt::Write as _;
+use tachyon::engine::api::core::JsString;
+use tachyon_regexp::{CompileErrorKind, execute};
 
 // Differential lock for pinned QuickJS 2026-06-04 Unicode Sets parsing,
 // string/range algebra, and execution ordering.

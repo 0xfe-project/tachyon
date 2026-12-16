@@ -5,6 +5,7 @@
 //! raw 64-bit NaN-boxed `tachyon_core::Value` bit patterns.
 
 #![allow(unsafe_code)]
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 extern crate alloc;
 
@@ -14,15 +15,15 @@ use core::ffi::c_void;
 use core::slice;
 
 use tachyon_core::shape::PropertyFlags;
-use tachyon_core::{AotCx, AotEntry, AotStatus, CmpOp, ObjectId, PropertyKey, RootMark, Value};
+use tachyon_core::{AotCx, AotEntry, AotStatus, CmpOp, PropertyKey, RootMark, Value};
 
 #[inline]
 fn key_from_str(cx: &mut AotCx<'_>, s: &str) -> Result<PropertyKey, tachyon_core::HeapError> {
     let units: Vec<u16> = s.encode_utf16().collect();
     cx.native_mut().key_from_units(&units)
 }
-use tachyon::engine::api::core::{EvalOptions, CliHelpers, Runtime};
 use safer_ffi::prelude::*;
+use tachyon::engine::api::core::{CliHelpers, EvalOptions, Runtime};
 
 /// Status returned by `tachyon_abi_v1` runtime helpers and AOT entry points.
 #[derive_ReprC]
@@ -338,7 +339,10 @@ pub extern "C" fn tachyon_new_object_lit(
         let key_slice = unsafe { slice::from_raw_parts(keys, count) };
         let val_slice = unsafe { slice::from_raw_parts(values, count) };
         for i in 0..count {
-            entries.push((unsafe { key_slice[i].as_str() }, Value::from_bits(val_slice[i])));
+            entries.push((
+                unsafe { key_slice[i].as_str() },
+                Value::from_bits(val_slice[i]),
+            ));
         }
     }
     match cx.native_mut().new_object_literal(&entries) {
@@ -376,23 +380,21 @@ pub extern "C" fn tachyon_new_object_lit_cached(
         let sh = unsafe { *cached_shape };
         let ep = unsafe { *cached_epoch };
         if sh != u32::MAX && ep != 0 {
-            match cx
-                .native_mut()
-                .heap_mut()
-                .alloc_object_with_cached_shape(tachyon_core::ShapeId::from_index(sh), ep, val_slice)
-            {
+            match cx.native_mut().heap_mut().alloc_object_with_cached_shape(
+                tachyon_core::ShapeId::from_index(sh),
+                ep,
+                val_slice,
+            ) {
                 Ok(Some(obj)) => {
                     if !out_val.is_null() {
                         unsafe { *out_val = Value::object(obj).bits() };
                     }
                     return TachyonAbiStatus::Ok;
                 }
-                Ok(None) => {
-                    unsafe {
-                        *cached_shape = u32::MAX;
-                        *cached_epoch = 0;
-                    }
-                }
+                Ok(None) => unsafe {
+                    *cached_shape = u32::MAX;
+                    *cached_epoch = 0;
+                },
                 Err(_) => {
                     cx.set_exception(Value::UNDEFINED);
                     return TachyonAbiStatus::Threw;
@@ -415,7 +417,9 @@ pub extern "C" fn tachyon_new_object_lit_cached(
     match cx.native_mut().new_object_literal(&entries) {
         Ok(obj) => {
             if !has_proto && !cached_shape.is_null() && !cached_epoch.is_null() {
-                let proto = cx.native().intrinsic(tachyon_core::Intrinsic::ObjectPrototype);
+                let proto = cx
+                    .native()
+                    .intrinsic(tachyon_core::Intrinsic::ObjectPrototype);
                 let heap = cx.native().heap();
                 let hdr = heap.header(obj);
                 let shape = hdr.shape;
@@ -507,13 +511,22 @@ pub extern "C" fn tachyon_prop_ic_get(
     // Primitive strings and genuine arrays have an own, non-configurable length.
     if key_str == "length" {
         let heap = cx.native().heap();
-        let len = obj_val.as_string().map(|id| heap.string_len(id) as u32).or_else(|| {
-            obj_val.as_object().filter(|&id| heap.object_kind(id) == tachyon_core::ObjectKind::Array)
-                .map(|id| heap.array_length(id))
-        });
+        let len = obj_val
+            .as_string()
+            .map(|id| heap.string_len(id) as u32)
+            .or_else(|| {
+                obj_val
+                    .as_object()
+                    .filter(|&id| heap.object_kind(id) == tachyon_core::ObjectKind::Array)
+                    .map(|id| heap.array_length(id))
+            });
         if let Some(len) = len {
-            if !out_shape.is_null() { unsafe { *out_shape = u32::MAX }; }
-            if !out_val.is_null() { unsafe { *out_val = Value::number(f64::from(len)).bits() }; }
+            if !out_shape.is_null() {
+                unsafe { *out_shape = u32::MAX };
+            }
+            if !out_val.is_null() {
+                unsafe { *out_val = Value::number(f64::from(len)).bits() };
+            }
             return TachyonAbiStatus::Ok;
         }
     }
@@ -602,7 +615,10 @@ pub extern "C" fn tachyon_prop_ic_set(
             && flags.has(PropertyFlags::WRITABLE)
             && !flags.has(PropertyFlags::ACCESSOR)
             && !flags.has(PropertyFlags::AUTOINIT)
-            && cx.native_mut().heap_mut().set_object_slot(obj_id, slot, val)
+            && cx
+                .native_mut()
+                .heap_mut()
+                .set_object_slot(obj_id, slot, val)
         {
             let shape = cx.native().heap().object_shape(obj_id).index();
             if !out_shape.is_null() {
@@ -938,7 +954,9 @@ pub extern "C" fn tachyon_new_array_sized(
     out_val: *mut u64,
 ) -> TachyonAbiStatus {
     let cx = unsafe { cx_mut(cx) };
-    let proto = cx.native().intrinsic(tachyon_core::Intrinsic::ArrayPrototype);
+    let proto = cx
+        .native()
+        .intrinsic(tachyon_core::Intrinsic::ArrayPrototype);
     match cx.native_mut().heap_mut().alloc_array(Some(proto), len) {
         Ok(arr) => {
             if len > 0 {
@@ -1144,7 +1162,11 @@ pub extern "C" fn tachyon_upvalue_get(cx: *const c_void, slot: u32) -> u64 {
     let Some(env) = cx.env() else {
         return Value::UNDEFINED.bits();
     };
-    cx.native().heap().object_slot(env, slot).unwrap_or(Value::UNDEFINED).bits()
+    cx.native()
+        .heap()
+        .object_slot(env, slot)
+        .unwrap_or(Value::UNDEFINED)
+        .bits()
 }
 
 /// Writes `value` into captured upvalue `slot` of the current AOT closure environment.
@@ -1154,7 +1176,10 @@ pub extern "C" fn tachyon_upvalue_set(cx: *mut c_void, slot: u32, value: u64) {
     let Some(env) = cx.env() else {
         return;
     };
-    let _ = cx.native_mut().heap_mut().set_object_slot(env, slot, Value::from_bits(value));
+    let _ = cx
+        .native_mut()
+        .heap_mut()
+        .set_object_slot(env, slot, Value::from_bits(value));
 }
 
 // ---- Calls & Constructors ----
@@ -1174,15 +1199,7 @@ pub extern "C" fn tachyon_call(
         && let Some((entry_fn, env_obj)) = cx.native_mut().heap_mut().resolve_aot_closure(obj_id)
     {
         let prev_env = cx.set_env(env_obj);
-        let st = unsafe {
-            entry_fn(
-                (cx as *mut AotCx<'_>).cast(),
-                this_val,
-                args,
-                argc,
-                out_val,
-            )
-        };
+        let st = unsafe { entry_fn((cx as *mut AotCx<'_>).cast(), this_val, args, argc, out_val) };
         cx.set_env(prev_env);
         return TachyonAbiStatus::from(st);
     }
@@ -1202,10 +1219,11 @@ pub extern "C" fn tachyon_call(
             &heap_buf
         }
     };
-    match cx
-        .native_mut()
-        .call(Value::from_bits(callee), Value::from_bits(this_val), arg_slice)
-    {
+    match cx.native_mut().call(
+        Value::from_bits(callee),
+        Value::from_bits(this_val),
+        arg_slice,
+    ) {
         Ok(val) => {
             if !out_val.is_null() {
                 unsafe { *out_val = val.bits() };
@@ -1274,7 +1292,9 @@ pub extern "C" fn tachyon_add(
     // Exact decimal integers need neither ToPrimitive nor a second string for concat.
     let left = Value::from_bits(lhs);
     let right = Value::from_bits(rhs);
-    if let Some((number, empty)) = left.as_f64().zip(right.as_string())
+    if let Some((number, empty)) = left
+        .as_f64()
+        .zip(right.as_string())
         .or_else(|| right.as_f64().zip(left.as_string()))
         && cx.native().heap().string_len(empty) == 0
         && f64::from(number as i32) == number
@@ -1286,13 +1306,20 @@ pub extern "C" fn tachyon_add(
             pos -= 1;
             digits[pos] += (n % 10) as u8;
             n /= 10;
-            if n == 0 { break; }
+            if n == 0 {
+                break;
+            }
         }
-        if number < 0.0 { pos -= 1; digits[pos] = b'-'; }
+        if number < 0.0 {
+            pos -= 1;
+            digits[pos] = b'-';
+        }
         let text = core::str::from_utf8(&digits[pos..]).expect("decimal ASCII");
         return match cx.native_mut().new_string(text) {
             Ok(v) => {
-                if !out_val.is_null() { unsafe { *out_val = v.bits() }; }
+                if !out_val.is_null() {
+                    unsafe { *out_val = v.bits() };
+                }
                 TachyonAbiStatus::Ok
             }
             Err(_) => {
@@ -1433,7 +1460,6 @@ pub extern "C" fn tachyon_to_number(
 
 // ---- Standalone Native Runtime & Hybrid Interpreter <-> AOT Bootstrap ----
 
-
 fn api_value_to_bits(rt: &Runtime, val: &tachyon::engine::api::core::Value) -> u64 {
     use tachyon::engine::api::core::Value as ApiVal;
     match val {
@@ -1477,6 +1503,115 @@ pub extern "C" fn tachyon_rt_new(gc_stress_interval: u32) -> *mut c_void {
 pub extern "C" fn tachyon_rt_free(rt_ptr: *mut c_void) {
     if !rt_ptr.is_null() {
         unsafe { drop(Box::from_raw(rt_ptr.cast::<StandaloneRuntime>())) };
+    }
+}
+
+/// Writes `print`/`console` output to the process streams; the AOT runtime's
+/// host over `tachyon_core` directly.
+struct StdHost;
+
+impl tachyon_core::host::Host for StdHost {
+    fn write(&mut self, stream: tachyon_core::host::Stream, text: &[u8]) {
+        use std::io::Write;
+        match stream {
+            tachyon_core::host::Stream::Stdout => {
+                let _ = std::io::stdout().write_all(text);
+            }
+            tachyon_core::host::Stream::Stderr => {
+                let _ = std::io::stderr().write_all(text);
+            }
+        }
+    }
+
+    fn now_ms(&mut self) -> f64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64() * 1000.0)
+    }
+
+    fn performance_now_ms(&mut self) -> f64 {
+        self.now_ms()
+    }
+
+    fn random_seed(&mut self) -> u64 {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        RandomState::new().build_hasher().finish()
+    }
+}
+
+/// The AOT-only runtime: `tachyon_core` with no compiler attached. A program
+/// with no fallback functions links only this runtime, so the linker drops
+/// the front end, the compiler and the interpreter support modules.
+struct SlimRuntime {
+    core: tachyon_core::Runtime,
+}
+
+/// Creates an AOT-only runtime for a compiled native executable.
+#[ffi_export]
+pub extern "C" fn tachyon_rt_new_aot(host_ptr: *mut c_void) -> *mut c_void {
+    let _ = host_ptr;
+    let Ok(mut core) = tachyon_core::Runtime::with_host(
+        tachyon_core::RuntimeOptions::default(),
+        Box::new(StdHost),
+    ) else {
+        return core::ptr::null_mut();
+    };
+    let _ = core.install_tachyon_helpers(None);
+    Box::into_raw(Box::new(SlimRuntime { core })).cast()
+}
+
+/// Destroys a runtime created by `tachyon_rt_new_aot`.
+#[ffi_export]
+pub extern "C" fn tachyon_rt_free_aot(rt_ptr: *mut c_void) {
+    if !rt_ptr.is_null() {
+        unsafe { drop(Box::from_raw(rt_ptr.cast::<SlimRuntime>())) };
+    }
+}
+
+/// Runs a compiled AOT entry point inside an AOT-only runtime.
+#[ffi_export]
+pub extern "C" fn tachyon_rt_run_aot_entry(
+    rt_ptr: *mut c_void,
+    entry: *const c_void,
+    out_val: *mut u64,
+) -> i32 {
+    if rt_ptr.is_null() || entry.is_null() {
+        return 1;
+    }
+    let holder = unsafe { &mut *rt_ptr.cast::<SlimRuntime>() };
+    let entry_fn: tachyon_core::AotEntryFn = unsafe { core::mem::transmute(entry) };
+    let global = Value::object(holder.core.global_object());
+    let mut out_bits = Value::UNDEFINED.bits();
+    let (status, exc) = {
+        let mut aot_cx = AotCx::new(holder.core.native_cx());
+        let st = unsafe {
+            entry_fn(
+                (&mut aot_cx as *mut AotCx<'_>).cast(),
+                global.bits(),
+                core::ptr::null(),
+                0,
+                &mut out_bits,
+            )
+        };
+        (st, aot_cx.take_exception())
+    };
+    let _ = holder.core.run_jobs();
+    match status {
+        AotStatus::Ok => {
+            if !out_val.is_null() {
+                unsafe { *out_val = out_bits };
+            }
+            0
+        }
+        AotStatus::Threw => {
+            let msg = exc
+                .and_then(|v| holder.core.display(v).ok())
+                .unwrap_or_else(|| "<exception>".into());
+            eprintln!("Uncaught {msg}");
+            1
+        }
+        AotStatus::Fallback => 1,
     }
 }
 
@@ -1623,9 +1758,7 @@ pub extern "C" fn tachyon_rt_eval_interp(
 #[test]
 fn generate_c_header() -> std::io::Result<()> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("include/tachyon_abi_v1.h");
-    ::safer_ffi::headers::builder()
-        .to_file(&path)?
-        .generate()?;
+    ::safer_ffi::headers::builder().to_file(&path)?.generate()?;
     let text = std::fs::read_to_string(&path)?;
     let helper = r#"
 /* Value constants matching tachyon_core::value::Value bit patterns. */
@@ -1851,11 +1984,19 @@ typedef TachyonAbiStatus_t (*tachyon_aot_entry_fn)(
 "#;
     let end_marker = "#ifdef __cplusplus";
     let patched = if let Some(at) = text.rfind(end_marker) {
-        format!("{}{}
-{}", &text[..at], helper, &text[at..])
+        format!(
+            "{}{}
+{}",
+            &text[..at],
+            helper,
+            &text[at..]
+        )
     } else {
-        format!("{}{}
-", text, helper)
+        format!(
+            "{}{}
+",
+            text, helper
+        )
     };
     std::fs::write(&path, patched)?;
     Ok(())

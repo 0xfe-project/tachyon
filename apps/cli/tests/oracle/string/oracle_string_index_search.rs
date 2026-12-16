@@ -5,9 +5,7 @@ use crate::object_graph_observation::{
     eval_source_callable as eval_callable, intrinsic_prototype,
 };
 use crate::runtime_observation::{pending_exception_object as exception_object, property_callable};
-use tachyon::engine::api::core::{
-    Context, JsString, ObjectRef, Runtime, RuntimeError, Value,
-};
+use tachyon::engine::api::core::{Context, JsString, ObjectRef, Runtime, RuntimeError, Value};
 
 // Pins the adjacent `indexOf`/`lastIndexOf` String.prototype slice to QuickJS
 // 2026-06-04. The complete constructor table is now published, while these

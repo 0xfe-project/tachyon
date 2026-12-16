@@ -3,12 +3,15 @@
 //! Insertion preserves unresolved parser sentinels; a complete entry prefix
 //! must have fully resolved targets. Source sites travel with each operation.
 
+#![allow(dead_code)]
+
 use crate::engine::api::error::{Error, ErrorKind};
 use crate::engine::code::bytecode::Instruction;
 use crate::engine::compiler::model::ir::function::FunctionIr;
 use crate::engine::compiler::model::ir::{IrOp, SpannedIrOp};
 use std::ops::Range;
 
+#[allow(dead_code)]
 pub(super) fn relocate_ir_fragment(
     operations: &mut [SpannedIrOp],
     old_range: Range<usize>,

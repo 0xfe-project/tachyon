@@ -21,7 +21,8 @@ object.method().next().then(function (result) {
     );
     assert_eq!(String::from_utf8_lossy(&tachyon.stdout), "42\n");
 
-    let oracle = require_pinned_reference_oracle!("async-generator object-method smoke oracle check");
+    let oracle =
+        require_pinned_reference_oracle!("async-generator object-method smoke oracle check");
     let reference = run(&oracle, SOURCE);
     assert!(
         reference.status.success(),

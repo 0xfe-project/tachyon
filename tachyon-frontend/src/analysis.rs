@@ -6,8 +6,8 @@ use crate::metadata::{
     TsTypeHint, TypedArrayKind,
 };
 use oxc::ast::ast::{
-    ArrowFunctionExpression, AssignmentOperator, AssignmentTarget, BinaryOperator,
-    BindingPattern, BindingPatternKind, Expression, FormalParameters, Function, LogicalOperator,
+    ArrowFunctionExpression, AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern,
+    BindingPatternKind, Expression, FormalParameters, Function, LogicalOperator,
     SimpleAssignmentTarget, Statement, TSLiteral, TSType, TSTypeName, TSTypeOperatorOperator,
     UnaryOperator, VariableDeclarationKind, VariableDeclarator,
 };
@@ -112,7 +112,9 @@ pub(crate) fn analyze_program(
         let eval_taints_binding = if is_const {
             scope_idx < scope_has_own_direct_eval.len() && scope_has_own_direct_eval[scope_idx]
         } else {
-            scoping.scope_flags(scope_id).contains(ScopeFlags::DirectEval)
+            scoping
+                .scope_flags(scope_id)
+                .contains(ScopeFlags::DirectEval)
         };
         if (scope_idx < scope_has_with.len() && scope_has_with[scope_idx]) || eval_taints_binding {
             forced_jsval[idx] = true;
@@ -152,11 +154,23 @@ pub(crate) fn analyze_program(
                 );
             }
             AstKind::Function(func) => {
-                let rec = collect_function_record(node_id, func, bindings, &mut forced_jsval, &fn_bound_symbol);
+                let rec = collect_function_record(
+                    node_id,
+                    func,
+                    bindings,
+                    &mut forced_jsval,
+                    &fn_bound_symbol,
+                );
                 functions.push(rec);
             }
             AstKind::ArrowFunctionExpression(arrow) => {
-                let rec = collect_arrow_record(node_id, arrow, bindings, &mut forced_jsval, &fn_bound_symbol);
+                let rec = collect_arrow_record(
+                    node_id,
+                    arrow,
+                    bindings,
+                    &mut forced_jsval,
+                    &fn_bound_symbol,
+                );
                 functions.push(rec);
             }
             AstKind::AssignmentExpression(assign) => {
@@ -226,18 +240,16 @@ pub(crate) fn analyze_program(
                         changed = true;
                     }
                 }
-                WriteSite::Assign { symbol_id, op, expr } => {
+                WriteSite::Assign {
+                    symbol_id,
+                    op,
+                    expr,
+                } => {
                     let idx = *symbol_id;
                     if local_types[idx] == Some(PrimitiveType::JsVal) {
                         continue;
                     }
-                    let rhs = infer_expr_type(
-                        expr,
-                        scoping,
-                        &local_types,
-                        &const_values,
-                        0,
-                    );
+                    let rhs = infer_expr_type(expr, scoping, &local_types, &const_values, 0);
                     let next = assignment_result_type(*op, local_types[idx], rhs);
                     if join_slot(&mut local_types[idx], next) {
                         changed = true;
@@ -313,9 +325,12 @@ fn handle_variable_declarator<'a>(
                         _ => {}
                     }
                     let scope_idx = scoping.symbol_scope_id(sym).index();
-                    let in_dynamic = scope_idx < scope_is_dynamic.len() && scope_is_dynamic[scope_idx];
+                    let in_dynamic =
+                        scope_idx < scope_is_dynamic.len() && scope_is_dynamic[scope_idx];
                     if decl.kind == VariableDeclarationKind::Const
-                        && scoping.symbol_flags(sym).contains(SymbolFlags::ConstVariable)
+                        && scoping
+                            .symbol_flags(sym)
+                            .contains(SymbolFlags::ConstVariable)
                         && !scoping.symbol_is_mutated(sym)
                         && !in_dynamic
                     {
@@ -404,10 +419,20 @@ fn extract_formal_params(
 ) -> Vec<ParamTypeMetadata> {
     let mut out = Vec::with_capacity(params.items.len() + usize::from(params.rest.is_some()));
     for item in &params.items {
-        out.push(extract_param_pattern(&item.pattern, false, bindings, forced_jsval));
+        out.push(extract_param_pattern(
+            &item.pattern,
+            false,
+            bindings,
+            forced_jsval,
+        ));
     }
     if let Some(rest) = &params.rest {
-        out.push(extract_param_pattern(&rest.argument, true, bindings, forced_jsval));
+        out.push(extract_param_pattern(
+            &rest.argument,
+            true,
+            bindings,
+            forced_jsval,
+        ));
     }
     out
 }
@@ -639,10 +664,7 @@ fn resolve_ident_symbol(
     scoping: &Scoping,
 ) -> Option<usize> {
     let ref_id = ident.reference_id.get()?;
-    scoping
-        .get_reference(ref_id)
-        .symbol_id()
-        .map(|s| s.index())
+    scoping.get_reference(ref_id).symbol_id().map(|s| s.index())
 }
 
 /// Extract a lightweight TypeScript type hint from an OXC `TSType`.
@@ -669,9 +691,7 @@ pub(crate) fn extract_ts_type_hint(ty: &TSType<'_>) -> Option<TsTypeHint> {
                 Some(TsTypeHint::Number)
             }
             TSLiteral::BooleanLiteral(_) => Some(TsTypeHint::Boolean),
-            TSLiteral::StringLiteral(_) | TSLiteral::TemplateLiteral(_) => {
-                Some(TsTypeHint::String)
-            }
+            TSLiteral::StringLiteral(_) | TSLiteral::TemplateLiteral(_) => Some(TsTypeHint::String),
             TSLiteral::BigIntLiteral(_) => Some(TsTypeHint::BigInt),
         },
         TSType::TSTypeReference(reference) => {
@@ -1098,7 +1118,14 @@ fn const_value_to_string(val: &ConstValue) -> Option<String> {
             if n.is_nan() {
                 Some("NaN".to_owned())
             } else if n.is_infinite() {
-                Some(if n.is_sign_negative() { "-Infinity" } else { "Infinity" }.to_owned())
+                Some(
+                    if n.is_sign_negative() {
+                        "-Infinity"
+                    } else {
+                        "Infinity"
+                    }
+                    .to_owned(),
+                )
             } else if *n == 0.0 {
                 Some("0".to_owned())
             } else if n.fract() == 0.0 && n.abs() <= 9_007_199_254_740_991.0 {
@@ -1179,9 +1206,10 @@ fn assignment_result_type(
         | AssignmentOperator::Exponential
         | AssignmentOperator::ShiftRightZeroFill => PrimitiveType::F64,
         AssignmentOperator::Addition => match (lhs, rhs) {
-            (Some(PrimitiveType::I32 | PrimitiveType::F64), PrimitiveType::I32 | PrimitiveType::F64) => {
-                PrimitiveType::F64
-            }
+            (
+                Some(PrimitiveType::I32 | PrimitiveType::F64),
+                PrimitiveType::I32 | PrimitiveType::F64,
+            ) => PrimitiveType::F64,
             _ => PrimitiveType::JsVal,
         },
         AssignmentOperator::LogicalAnd
@@ -1264,20 +1292,9 @@ fn infer_expr_type(
             | BinaryOperator::Remainder
             | BinaryOperator::Exponential => PrimitiveType::F64,
             BinaryOperator::Addition => {
-                let lhs = infer_expr_type(
-                    &bin.left,
-                    scoping,
-                    local_types,
-                    const_values,
-                    depth + 1,
-                );
-                let rhs = infer_expr_type(
-                    &bin.right,
-                    scoping,
-                    local_types,
-                    const_values,
-                    depth + 1,
-                );
+                let lhs = infer_expr_type(&bin.left, scoping, local_types, const_values, depth + 1);
+                let rhs =
+                    infer_expr_type(&bin.right, scoping, local_types, const_values, depth + 1);
                 match (lhs, rhs) {
                     (
                         PrimitiveType::I32 | PrimitiveType::F64,
@@ -1305,26 +1322,13 @@ fn infer_expr_type(
             );
             a.join(b)
         }
-        Expression::SequenceExpression(seq) => seq.expressions.last().map_or(
-            PrimitiveType::JsVal,
-            |last| {
-                infer_expr_type(
-                    last,
-                    scoping,
-                    local_types,
-                    const_values,
-                    depth + 1,
-                )
-            },
-        ),
+        Expression::SequenceExpression(seq) => {
+            seq.expressions.last().map_or(PrimitiveType::JsVal, |last| {
+                infer_expr_type(last, scoping, local_types, const_values, depth + 1)
+            })
+        }
         Expression::AssignmentExpression(assign) => {
-            let rhs = infer_expr_type(
-                &assign.right,
-                scoping,
-                local_types,
-                const_values,
-                depth + 1,
-            );
+            let rhs = infer_expr_type(&assign.right, scoping, local_types, const_values, depth + 1);
             let lhs = match &assign.left {
                 AssignmentTarget::AssignmentTargetIdentifier(ident) => {
                     resolve_ident_symbol(ident, scoping)
@@ -1351,13 +1355,7 @@ fn infer_function_return_type(
     };
     if is_expression_arrow {
         if let Some(Statement::ExpressionStatement(expr_stmt)) = stmts.first() {
-            return infer_expr_type(
-                &expr_stmt.expression,
-                scoping,
-                local_types,
-                const_values,
-                0,
-            );
+            return infer_expr_type(&expr_stmt.expression, scoping, local_types, const_values, 0);
         }
         return PrimitiveType::JsVal;
     }
@@ -1365,14 +1363,7 @@ fn infer_function_return_type(
     let mut acc: Option<PrimitiveType> = None;
     let mut always_returns = false;
     for stmt in stmts {
-        collect_returns_in_stmt(
-            stmt,
-            scoping,
-            local_types,
-            const_values,
-            &mut acc,
-            0,
-        );
+        collect_returns_in_stmt(stmt, scoping, local_types, const_values, &mut acc, 0);
         if stmt_definitely_returns(stmt) {
             always_returns = true;
         }
@@ -1418,14 +1409,7 @@ fn collect_returns_in_stmt(
         }
         Statement::BlockStatement(block) => {
             for s in &block.body {
-                collect_returns_in_stmt(
-                    s,
-                    scoping,
-                    local_types,
-                    const_values,
-                            acc,
-                    depth + 1,
-                );
+                collect_returns_in_stmt(s, scoping, local_types, const_values, acc, depth + 1);
             }
         }
         Statement::IfStatement(if_stmt) => {
@@ -1434,115 +1418,50 @@ fn collect_returns_in_stmt(
                 scoping,
                 local_types,
                 const_values,
-                    acc,
+                acc,
                 depth + 1,
             );
             if let Some(alt) = &if_stmt.alternate {
-                collect_returns_in_stmt(
-                    alt,
-                    scoping,
-                    local_types,
-                    const_values,
-                            acc,
-                    depth + 1,
-                );
+                collect_returns_in_stmt(alt, scoping, local_types, const_values, acc, depth + 1);
             }
         }
-        Statement::ForStatement(s) => collect_returns_in_stmt(
-            &s.body,
-            scoping,
-            local_types,
-            const_values,
-            acc,
-            depth + 1,
-        ),
-        Statement::ForInStatement(s) => collect_returns_in_stmt(
-            &s.body,
-            scoping,
-            local_types,
-            const_values,
-            acc,
-            depth + 1,
-        ),
-        Statement::ForOfStatement(s) => collect_returns_in_stmt(
-            &s.body,
-            scoping,
-            local_types,
-            const_values,
-            acc,
-            depth + 1,
-        ),
-        Statement::WhileStatement(s) => collect_returns_in_stmt(
-            &s.body,
-            scoping,
-            local_types,
-            const_values,
-            acc,
-            depth + 1,
-        ),
-        Statement::DoWhileStatement(s) => collect_returns_in_stmt(
-            &s.body,
-            scoping,
-            local_types,
-            const_values,
-            acc,
-            depth + 1,
-        ),
+        Statement::ForStatement(s) => {
+            collect_returns_in_stmt(&s.body, scoping, local_types, const_values, acc, depth + 1)
+        }
+        Statement::ForInStatement(s) => {
+            collect_returns_in_stmt(&s.body, scoping, local_types, const_values, acc, depth + 1)
+        }
+        Statement::ForOfStatement(s) => {
+            collect_returns_in_stmt(&s.body, scoping, local_types, const_values, acc, depth + 1)
+        }
+        Statement::WhileStatement(s) => {
+            collect_returns_in_stmt(&s.body, scoping, local_types, const_values, acc, depth + 1)
+        }
+        Statement::DoWhileStatement(s) => {
+            collect_returns_in_stmt(&s.body, scoping, local_types, const_values, acc, depth + 1)
+        }
         Statement::SwitchStatement(s) => {
             for case in &s.cases {
                 for cs in &case.consequent {
-                    collect_returns_in_stmt(
-                        cs,
-                        scoping,
-                        local_types,
-                        const_values,
-                                    acc,
-                        depth + 1,
-                    );
+                    collect_returns_in_stmt(cs, scoping, local_types, const_values, acc, depth + 1);
                 }
             }
         }
-        Statement::LabeledStatement(s) => collect_returns_in_stmt(
-            &s.body,
-            scoping,
-            local_types,
-            const_values,
-            acc,
-            depth + 1,
-        ),
+        Statement::LabeledStatement(s) => {
+            collect_returns_in_stmt(&s.body, scoping, local_types, const_values, acc, depth + 1)
+        }
         Statement::TryStatement(s) => {
             for bs in &s.block.body {
-                collect_returns_in_stmt(
-                    bs,
-                    scoping,
-                    local_types,
-                    const_values,
-                            acc,
-                    depth + 1,
-                );
+                collect_returns_in_stmt(bs, scoping, local_types, const_values, acc, depth + 1);
             }
             if let Some(handler) = &s.handler {
                 for hs in &handler.body.body {
-                    collect_returns_in_stmt(
-                        hs,
-                        scoping,
-                        local_types,
-                        const_values,
-                                    acc,
-                        depth + 1,
-                    );
+                    collect_returns_in_stmt(hs, scoping, local_types, const_values, acc, depth + 1);
                 }
             }
             if let Some(finalizer) = &s.finalizer {
                 for fs in &finalizer.body {
-                    collect_returns_in_stmt(
-                        fs,
-                        scoping,
-                        local_types,
-                        const_values,
-                                    acc,
-                        depth + 1,
-                    );
+                    collect_returns_in_stmt(fs, scoping, local_types, const_values, acc, depth + 1);
                 }
             }
         }

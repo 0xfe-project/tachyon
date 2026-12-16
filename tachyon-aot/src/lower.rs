@@ -14,13 +14,13 @@ use oxc::ast::ast::{
     UnaryOperator, UpdateOperator, VariableDeclaration, VariableDeclarationKind,
 };
 use tachyon_frontend::{
-    BindingMetadata, ConstValue, Diagnostic, ParseGoal, PrimitiveType, SourceKind,
-    TachyonMetadata, TsTypeHint, TypedArrayKind,
+    BindingMetadata, ConstValue, Diagnostic, ParseGoal, PrimitiveType, SourceKind, TachyonMetadata,
+    TsTypeHint, TypedArrayKind,
 };
 
 use crate::ir::{
-    BinOp, ConvertOp, Expr, ExprKind, FuncId, LabelId, LocalId, PropKey, Stmt, StmtKind, SwitchCase,
-    UnOp, ValType,
+    BinOp, ConvertOp, Expr, ExprKind, FuncId, LabelId, LocalId, PropKey, Stmt, StmtKind,
+    SwitchCase, UnOp, ValType,
 };
 use crate::module::{
     AotFunction, AotModule, FallbackReason, FunctionLowering, LocalDecl, UpvalueDecl,
@@ -101,27 +101,40 @@ fn collect_closure_targets_stmt(stmt: &Stmt, out: &mut Vec<FuncId>) {
         | StmtKind::AssignUpvalue { value: expr, .. }
         | StmtKind::Return { value: Some(expr) }
         | StmtKind::Throw { value: expr, .. } => collect_closure_targets_expr(expr, out),
-        StmtKind::PropSet { object, key, value, .. } => {
+        StmtKind::PropSet {
+            object, key, value, ..
+        } => {
             collect_closure_targets_expr(object, out);
             if let PropKey::Computed(k) = key {
                 collect_closure_targets_expr(k, out);
             }
             collect_closure_targets_expr(value, out);
         }
-        StmtKind::ElemSet { container, index, value, .. } => {
+        StmtKind::ElemSet {
+            container,
+            index,
+            value,
+            ..
+        } => {
             collect_closure_targets_expr(container, out);
             collect_closure_targets_expr(index, out);
             collect_closure_targets_expr(value, out);
         }
         StmtKind::Block { body, .. } => collect_closure_targets_stmts(body, out),
-        StmtKind::If { cond, then_body, else_body } => {
+        StmtKind::If {
+            cond,
+            then_body,
+            else_body,
+        } => {
             collect_closure_targets_expr(cond, out);
             collect_closure_targets_stmts(then_body, out);
             if let Some(else_body) = else_body {
                 collect_closure_targets_stmts(else_body, out);
             }
         }
-        StmtKind::Loop { cond, update, body, .. } => {
+        StmtKind::Loop {
+            cond, update, body, ..
+        } => {
             if let Some(cond) = cond {
                 collect_closure_targets_expr(cond, out);
             }
@@ -130,7 +143,12 @@ fn collect_closure_targets_stmt(stmt: &Stmt, out: &mut Vec<FuncId>) {
             }
             collect_closure_targets_stmts(body, out);
         }
-        StmtKind::Switch { subject, cases, default_body, .. } => {
+        StmtKind::Switch {
+            subject,
+            cases,
+            default_body,
+            ..
+        } => {
             collect_closure_targets_expr(subject, out);
             for case in cases {
                 collect_closure_targets_expr(&case.test, out);
@@ -140,7 +158,12 @@ fn collect_closure_targets_stmt(stmt: &Stmt, out: &mut Vec<FuncId>) {
                 collect_closure_targets_stmts(default_body, out);
             }
         }
-        StmtKind::Try { try_body, catch_body, finally_body, .. } => {
+        StmtKind::Try {
+            try_body,
+            catch_body,
+            finally_body,
+            ..
+        } => {
             collect_closure_targets_stmts(try_body, out);
             if let Some(catch_body) = catch_body {
                 collect_closure_targets_stmts(catch_body, out);
@@ -168,7 +191,11 @@ fn collect_closure_targets_expr(expr: &Expr, out: &mut Vec<FuncId>) {
         | ExprKind::Convert { arg, .. }
         | ExprKind::NewTypedArray { arg, .. }
         | ExprKind::LenGet { container: arg } => collect_closure_targets_expr(arg, out),
-        ExprKind::Select { cond, then_expr, else_expr } => {
+        ExprKind::Select {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
             collect_closure_targets_expr(cond, out);
             collect_closure_targets_expr(then_expr, out);
             collect_closure_targets_expr(else_expr, out);
@@ -189,7 +216,9 @@ fn collect_closure_targets_expr(expr: &Expr, out: &mut Vec<FuncId>) {
                 collect_closure_targets_expr(k, out);
             }
         }
-        ExprKind::ElemGet { container, index, .. } => {
+        ExprKind::ElemGet {
+            container, index, ..
+        } => {
             collect_closure_targets_expr(container, out);
             collect_closure_targets_expr(index, out);
         }
@@ -198,7 +227,12 @@ fn collect_closure_targets_expr(expr: &Expr, out: &mut Vec<FuncId>) {
                 collect_closure_targets_expr(a, out);
             }
         }
-        ExprKind::CallDynamic { callee, this_arg, args, .. } => {
+        ExprKind::CallDynamic {
+            callee,
+            this_arg,
+            args,
+            ..
+        } => {
             collect_closure_targets_expr(callee, out);
             if let Some(t) = this_arg {
                 collect_closure_targets_expr(t, out);
@@ -249,10 +283,14 @@ impl<'a> BindingIndex<'a> {
         sym_id: Option<u32>,
     ) -> Option<&'a BindingMetadata> {
         if let Some(id) = sym_id
-            && let Some(b) = self.by_symbol.get(&id) {
-                return Some(*b);
-            }
-        if let Some(b) = self.by_name_span.get(&(name.to_owned(), span.start, span.end)) {
+            && let Some(b) = self.by_symbol.get(&id)
+        {
+            return Some(*b);
+        }
+        if let Some(b) = self
+            .by_name_span
+            .get(&(name.to_owned(), span.start, span.end))
+        {
             return Some(*b);
         }
         self.by_name_unique.get(name).and_then(|opt| *opt)
@@ -304,13 +342,15 @@ impl<'a> ModuleLowerer<'a> {
         let mut hoisted_names: Vec<(String, FuncId)> = Vec::new();
         for stmt in &program.body {
             if let Statement::FunctionDeclaration(func) = stmt
-                && let Some(id_ident) = &func.id {
-                    let ret_ty = self.infer_func_return_type(func.span);
-                    let fid = self.alloc_func_slot(Some(id_ident.name.to_string()), ret_ty);
-                    self.named_funcs.insert(id_ident.name.to_string(), (fid, ret_ty));
-                    hoisted_names.push((id_ident.name.to_string(), fid));
-                    hoisted.push((fid, func));
-                }
+                && let Some(id_ident) = &func.id
+            {
+                let ret_ty = self.infer_func_return_type(func.span);
+                let fid = self.alloc_func_slot(Some(id_ident.name.to_string()), ret_ty);
+                self.named_funcs
+                    .insert(id_ident.name.to_string(), (fid, ret_ty));
+                hoisted_names.push((id_ident.name.to_string(), fid));
+                hoisted.push((fid, func));
+            }
         }
 
         for (fid, func) in hoisted {
@@ -371,13 +411,15 @@ impl<'a> ModuleLowerer<'a> {
 
     fn infer_func_return_type(&self, span: oxc::span::Span) -> ValType {
         for node in &self.metadata.nodes {
-            if node.span.start == span.start && node.span.end == span.end
-                && let Some(fmeta) = self.metadata.function_by_node(node.id) {
-                    if let Some(hint) = &fmeta.return_type {
-                        return ts_hint_to_val_type(hint);
-                    }
-                    return primitive_to_val_type(fmeta.inferred_return_type);
+            if node.span.start == span.start
+                && node.span.end == span.end
+                && let Some(fmeta) = self.metadata.function_by_node(node.id)
+            {
+                if let Some(hint) = &fmeta.return_type {
+                    return ts_hint_to_val_type(hint);
                 }
+                return primitive_to_val_type(fmeta.inferred_return_type);
+            }
         }
         ValType::JsVal
     }
@@ -873,12 +915,12 @@ impl FnLowerer {
                 }
             }
             Statement::WithStatement(_) => Err(FallbackReason::WithStatement),
-            Statement::ForInStatement(_) => Err(FallbackReason::UnsupportedSyntax(
-                "for..in loop".to_owned(),
-            )),
-            Statement::ForOfStatement(_) => Err(FallbackReason::UnsupportedSyntax(
-                "for..of loop".to_owned(),
-            )),
+            Statement::ForInStatement(_) => {
+                Err(FallbackReason::UnsupportedSyntax("for..in loop".to_owned()))
+            }
+            Statement::ForOfStatement(_) => {
+                Err(FallbackReason::UnsupportedSyntax("for..of loop".to_owned()))
+            }
             Statement::ClassDeclaration(_) => Err(FallbackReason::UnsupportedSyntax(
                 "class declaration".to_owned(),
             )),
@@ -913,9 +955,11 @@ impl FnLowerer {
 
             if meta.is_none()
                 && let Some(ie) = &init_expr
-                    && decl.kind == VariableDeclarationKind::Const && ie.ty.is_numeric() {
-                        ty = ie.ty;
-                    }
+                && decl.kind == VariableDeclarationKind::Const
+                && ie.ty.is_numeric()
+            {
+                ty = ie.ty;
+            }
 
             if self.shared_globals.contains(&name) {
                 let sid = m.module.intern_string(&name);
@@ -928,7 +972,8 @@ impl FnLowerer {
             }
             let local_id = match self.local_by_name.get(&name) {
                 Some(&existing) => {
-                    if self.locals[existing.0 as usize].ty == ValType::JsVal && ty != ValType::JsVal {
+                    if self.locals[existing.0 as usize].ty == ValType::JsVal && ty != ValType::JsVal
+                    {
                         self.locals[existing.0 as usize].ty = ty;
                     }
                     existing
@@ -938,9 +983,10 @@ impl FnLowerer {
 
             if let Some(bm) = meta {
                 if !bm.mutated
-                    && let Some(cv) = &bm.known_value {
-                        self.const_values.insert(name.clone(), cv.clone());
-                    }
+                    && let Some(cv) = &bm.known_value
+                {
+                    self.const_values.insert(name.clone(), cv.clone());
+                }
                 if let Some(TsTypeHint::TypedArray(kind)) = &bm.ts_type {
                     self.typed_arrays.insert(local_id, *kind);
                 } else if matches!(bm.ts_type, Some(TsTypeHint::Array(_))) {
@@ -1133,11 +1179,11 @@ impl FnLowerer {
                 let prop_name = mem.property.name.as_str();
                 if prop_name == "length"
                     && let crate::ir::ExprKind::Local(lid) = obj.kind
-                        && (self.typed_arrays.contains_key(&lid)
-                            || self.known_arrays.contains_key(&lid))
-                        {
-                            return Ok(Expr::len_get(obj));
-                        }
+                    && (self.typed_arrays.contains_key(&lid)
+                        || self.known_arrays.contains_key(&lid))
+                {
+                    return Ok(Expr::len_get(obj));
+                }
                 let key_id = m.module.intern_string(prop_name);
                 Ok(Expr::prop_get(
                     coerce_expr(obj, ValType::JsVal),
@@ -1157,7 +1203,11 @@ impl FnLowerer {
                     } else {
                         coerce_expr(idx, ValType::I32)
                     };
-                    Ok(Expr::elem_get(coerce_expr(obj, ValType::JsVal), idx_e, typed))
+                    Ok(Expr::elem_get(
+                        coerce_expr(obj, ValType::JsVal),
+                        idx_e,
+                        typed,
+                    ))
                 } else {
                     Ok(Expr::prop_get(
                         coerce_expr(obj, ValType::JsVal),
@@ -1219,7 +1269,11 @@ impl FnLowerer {
                 };
                 let l = coerce_expr(lhs, ValType::I32);
                 let r = coerce_expr(rhs, ValType::I32);
-                let ty = if op == BinOp::UShr { ValType::U32 } else { ValType::I32 };
+                let ty = if op == BinOp::UShr {
+                    ValType::U32
+                } else {
+                    ValType::I32
+                };
                 Ok(Expr::binary(op, ty, l, r))
             }
             BinaryOperator::Addition => {
@@ -1354,7 +1408,9 @@ impl FnLowerer {
                 Ok(Expr::unary(UnOp::Neg, ValType::F64, f))
             }
             UnaryOperator::UnaryPlus => Ok(to_f64_expr(arg)),
-            UnaryOperator::LogicalNot => Ok(as_bool_expr(Expr::unary(UnOp::Not, ValType::I32, arg))),
+            UnaryOperator::LogicalNot => {
+                Ok(as_bool_expr(Expr::unary(UnOp::Not, ValType::I32, arg)))
+            }
             UnaryOperator::BitwiseNot => {
                 let i = coerce_expr(arg, ValType::I32);
                 Ok(Expr::unary(UnOp::BitNot, ValType::I32, i))
@@ -1423,9 +1479,11 @@ impl FnLowerer {
                 let combined = apply_compound_assign(a.operator, cur, rhs)?;
                 Ok(coerce_expr(combined, ty))
             }
-            AssignmentTarget::StaticMemberExpression(_) => Err(FallbackReason::UnsupportedExpression(
-                "member assignment in expression position".to_owned(),
-            )),
+            AssignmentTarget::StaticMemberExpression(_) => {
+                Err(FallbackReason::UnsupportedExpression(
+                    "member assignment in expression position".to_owned(),
+                ))
+            }
             _ => Err(FallbackReason::UnsupportedExpression(
                 "destructured assignment".to_owned(),
             )),
@@ -1438,9 +1496,10 @@ impl FnLowerer {
         call: &oxc::ast::ast::CallExpression<'_>,
     ) -> Result<Expr, FallbackReason> {
         if let Expression::Identifier(ident) = &call.callee
-            && ident.name == "eval" {
-                return Err(FallbackReason::DirectEval);
-            }
+            && ident.name == "eval"
+        {
+            return Err(FallbackReason::DirectEval);
+        }
         let mut args = Vec::with_capacity(call.arguments.len());
         for arg in &call.arguments {
             match arg {
@@ -1461,9 +1520,10 @@ impl FnLowerer {
         }
         if let Expression::Identifier(ident) = &call.callee
             && !self.local_by_name.contains_key(ident.name.as_str())
-                && let Some(&(fid, ret_ty)) = m.named_funcs.get(ident.name.as_str()) {
-                    return Ok(Expr::call_direct(fid, args, ret_ty));
-                }
+            && let Some(&(fid, ret_ty)) = m.named_funcs.get(ident.name.as_str())
+        {
+            return Ok(Expr::call_direct(fid, args, ret_ty));
+        }
         if let Expression::StaticMemberExpression(mem) = &call.callee
             && let Expression::Identifier(obj_id) = &mem.object
             && obj_id.name == "Math"
@@ -1505,9 +1565,15 @@ impl FnLowerer {
                 };
                 (callee, Some(obj_box))
             }
-            other => (coerce_expr(self.lower_expr(m, other)?, ValType::JsVal), None),
+            other => (
+                coerce_expr(self.lower_expr(m, other)?, ValType::JsVal),
+                None,
+            ),
         };
-        let boxed_args = args.into_iter().map(|a| coerce_expr(a, ValType::JsVal)).collect();
+        let boxed_args = args
+            .into_iter()
+            .map(|a| coerce_expr(a, ValType::JsVal))
+            .collect();
         Ok(Expr::call_dynamic(callee, this_arg, boxed_args, false))
     }
 
@@ -1526,12 +1592,19 @@ impl FnLowerer {
             args.push(self.lower_expr(m, e)?);
         }
         if let Expression::Identifier(ident) = &new_expr.callee
-            && let Some(ta_kind) = typed_array_ctor(ident.name.as_str()) {
-                let arg = args.into_iter().next().unwrap_or_else(|| Expr::const_i32(0));
-                return Ok(Expr::new_typed_array(ta_kind, arg));
-            }
+            && let Some(ta_kind) = typed_array_ctor(ident.name.as_str())
+        {
+            let arg = args
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| Expr::const_i32(0));
+            return Ok(Expr::new_typed_array(ta_kind, arg));
+        }
         let callee = coerce_expr(self.lower_expr(m, &new_expr.callee)?, ValType::JsVal);
-        let boxed_args = args.into_iter().map(|a| coerce_expr(a, ValType::JsVal)).collect();
+        let boxed_args = args
+            .into_iter()
+            .map(|a| coerce_expr(a, ValType::JsVal))
+            .collect();
         Ok(Expr::call_dynamic(callee, None, boxed_args, true))
     }
 
@@ -1650,14 +1723,21 @@ impl FnLowerer {
                 ValType::U32 => Expr::const_u32(1),
                 _ => Expr::const_f64(1.0),
             };
-            let updated =
-                Expr::binary(op, num_ty, coerce_expr(Expr::upvalue_get(slot, ty), num_ty), one);
+            let updated = Expr::binary(
+                op,
+                num_ty,
+                coerce_expr(Expr::upvalue_get(slot, ty), num_ty),
+                one,
+            );
             return Ok(Stmt::assign_upvalue(slot, coerce_expr(updated, ty)));
         }
         let sid = m.module.intern_string(name);
         let cur = to_f64_expr(Expr::global_get(sid));
         let updated = Expr::binary(op, ValType::F64, cur, Expr::const_f64(1.0));
-        Ok(Stmt::assign_global(sid, coerce_expr(updated, ValType::JsVal)))
+        Ok(Stmt::assign_global(
+            sid,
+            coerce_expr(updated, ValType::JsVal),
+        ))
     }
 }
 
@@ -1718,7 +1798,12 @@ fn apply_compound_assign(
             coerce_expr(cur, ValType::I32),
             coerce_expr(rhs, ValType::I32),
         )),
-        BinOp::Sub | BinOp::Mul if both_i32 => Ok(Expr::binary(bin_op, ValType::F64, to_f64_expr(cur), to_f64_expr(rhs))),
+        BinOp::Sub | BinOp::Mul if both_i32 => Ok(Expr::binary(
+            bin_op,
+            ValType::F64,
+            to_f64_expr(cur),
+            to_f64_expr(rhs),
+        )),
         _ => Ok(Expr::binary(
             bin_op,
             ValType::F64,
@@ -1847,14 +1932,21 @@ fn collect_referenced_globals_stmts(
                 }
                 collect_referenced_globals_expr(value, strings, out);
             }
-            crate::ir::StmtKind::PropSet { object, key, value, .. } => {
+            crate::ir::StmtKind::PropSet {
+                object, key, value, ..
+            } => {
                 collect_referenced_globals_expr(object, strings, out);
                 if let PropKey::Computed(k) = key {
                     collect_referenced_globals_expr(k, strings, out);
                 }
                 collect_referenced_globals_expr(value, strings, out);
             }
-            crate::ir::StmtKind::ElemSet { container, index, value, .. } => {
+            crate::ir::StmtKind::ElemSet {
+                container,
+                index,
+                value,
+                ..
+            } => {
                 collect_referenced_globals_expr(container, strings, out);
                 collect_referenced_globals_expr(index, strings, out);
                 collect_referenced_globals_expr(value, strings, out);
@@ -1862,14 +1954,20 @@ fn collect_referenced_globals_stmts(
             crate::ir::StmtKind::Block { body, .. } => {
                 collect_referenced_globals_stmts(body, strings, out);
             }
-            crate::ir::StmtKind::If { cond, then_body, else_body } => {
+            crate::ir::StmtKind::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
                 collect_referenced_globals_expr(cond, strings, out);
                 collect_referenced_globals_stmts(then_body, strings, out);
                 if let Some(eb) = else_body {
                     collect_referenced_globals_stmts(eb, strings, out);
                 }
             }
-            crate::ir::StmtKind::Loop { cond, update, body, .. } => {
+            crate::ir::StmtKind::Loop {
+                cond, update, body, ..
+            } => {
                 if let Some(c) = cond {
                     collect_referenced_globals_expr(c, strings, out);
                 }
@@ -1878,7 +1976,12 @@ fn collect_referenced_globals_stmts(
                     collect_referenced_globals_stmts(u, strings, out);
                 }
             }
-            crate::ir::StmtKind::Switch { subject, cases, default_body, .. } => {
+            crate::ir::StmtKind::Switch {
+                subject,
+                cases,
+                default_body,
+                ..
+            } => {
                 collect_referenced_globals_expr(subject, strings, out);
                 for c in cases {
                     collect_referenced_globals_expr(&c.test, strings, out);
@@ -1893,7 +1996,12 @@ fn collect_referenced_globals_stmts(
                     collect_referenced_globals_expr(v, strings, out);
                 }
             }
-            crate::ir::StmtKind::Try { try_body, catch_body, finally_body, .. } => {
+            crate::ir::StmtKind::Try {
+                try_body,
+                catch_body,
+                finally_body,
+                ..
+            } => {
                 collect_referenced_globals_stmts(try_body, strings, out);
                 if let Some(cb) = catch_body {
                     collect_referenced_globals_stmts(cb, strings, out);
@@ -1930,7 +2038,11 @@ fn collect_referenced_globals_expr(
         | crate::ir::ExprKind::NewTypedArray { arg, .. } => {
             collect_referenced_globals_expr(arg, strings, out);
         }
-        crate::ir::ExprKind::Select { cond, then_expr, else_expr } => {
+        crate::ir::ExprKind::Select {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
             collect_referenced_globals_expr(cond, strings, out);
             collect_referenced_globals_expr(then_expr, strings, out);
             collect_referenced_globals_expr(else_expr, strings, out);
@@ -1951,7 +2063,9 @@ fn collect_referenced_globals_expr(
                 collect_referenced_globals_expr(k, strings, out);
             }
         }
-        crate::ir::ExprKind::ElemGet { container, index, .. } => {
+        crate::ir::ExprKind::ElemGet {
+            container, index, ..
+        } => {
             collect_referenced_globals_expr(container, strings, out);
             collect_referenced_globals_expr(index, strings, out);
         }
@@ -1964,7 +2078,12 @@ fn collect_referenced_globals_expr(
                 collect_referenced_globals_expr(a, strings, out);
             }
         }
-        crate::ir::ExprKind::CallDynamic { callee, this_arg, args, .. } => {
+        crate::ir::ExprKind::CallDynamic {
+            callee,
+            this_arg,
+            args,
+            ..
+        } => {
             collect_referenced_globals_expr(callee, strings, out);
             if let Some(t) = this_arg {
                 collect_referenced_globals_expr(t, strings, out);

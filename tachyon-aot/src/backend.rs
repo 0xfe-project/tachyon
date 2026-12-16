@@ -147,9 +147,19 @@ fn dump_stmt(out: &mut String, module: &AotModule, stmt: &Stmt, indent: usize) -
             writeln!(out, "{pad}expr [fx={}] {}", stmt.fx, fmt_expr(module, e))
         }
         StmtKind::AssignLocal { local, value } => {
-            writeln!(out, "{pad}l{} = {} [fx={}]", local.0, fmt_expr(module, value), stmt.fx)
+            writeln!(
+                out,
+                "{pad}l{} = {} [fx={}]",
+                local.0,
+                fmt_expr(module, value),
+                stmt.fx
+            )
         }
-        StmtKind::AssignGlobal { name, value, safepoint } => {
+        StmtKind::AssignGlobal {
+            name,
+            value,
+            safepoint,
+        } => {
             writeln!(
                 out,
                 "{pad}global[s{}] = {} [sp={:?} fx={}]",
@@ -160,9 +170,19 @@ fn dump_stmt(out: &mut String, module: &AotModule, stmt: &Stmt, indent: usize) -
             )
         }
         StmtKind::AssignUpvalue { slot, value } => {
-            writeln!(out, "{pad}u{slot} = {} [fx={}]", fmt_expr(module, value), stmt.fx)
+            writeln!(
+                out,
+                "{pad}u{slot} = {} [fx={}]",
+                fmt_expr(module, value),
+                stmt.fx
+            )
         }
-        StmtKind::PropSet { object, key, value, safepoint } => {
+        StmtKind::PropSet {
+            object,
+            key,
+            value,
+            safepoint,
+        } => {
             writeln!(
                 out,
                 "{pad}prop_set({}, {}, {}) [sp={:?} fx={}]",
@@ -173,7 +193,13 @@ fn dump_stmt(out: &mut String, module: &AotModule, stmt: &Stmt, indent: usize) -
                 stmt.fx
             )
         }
-        StmtKind::ElemSet { container, index, value, typed, safepoint } => {
+        StmtKind::ElemSet {
+            container,
+            index,
+            value,
+            typed,
+            safepoint,
+        } => {
             writeln!(
                 out,
                 "{pad}elem_set({}, {}, {}, typed={:?}) [sp={:?} fx={}]",
@@ -192,7 +218,11 @@ fn dump_stmt(out: &mut String, module: &AotModule, stmt: &Stmt, indent: usize) -
             }
             writeln!(out, "{pad}}}")
         }
-        StmtKind::If { cond, then_body, else_body } => {
+        StmtKind::If {
+            cond,
+            then_body,
+            else_body,
+        } => {
             writeln!(out, "{pad}if {} {{", fmt_expr(module, cond))?;
             for s in then_body {
                 dump_stmt(out, module, s, indent + 2)?;
@@ -205,12 +235,18 @@ fn dump_stmt(out: &mut String, module: &AotModule, stmt: &Stmt, indent: usize) -
             }
             writeln!(out, "{pad}}}")
         }
-        StmtKind::Loop { label, cond, update, body } => {
+        StmtKind::Loop {
+            label,
+            cond,
+            update,
+            body,
+        } => {
             writeln!(
                 out,
                 "{pad}loop {:?} (cond={}) {{",
                 label.map(|l| l.0),
-                cond.as_ref().map_or_else(|| "true".to_owned(), |c| fmt_expr(module, c))
+                cond.as_ref()
+                    .map_or_else(|| "true".to_owned(), |c| fmt_expr(module, c))
             )?;
             for s in body {
                 dump_stmt(out, module, s, indent + 2)?;
@@ -223,8 +259,18 @@ fn dump_stmt(out: &mut String, module: &AotModule, stmt: &Stmt, indent: usize) -
             }
             writeln!(out, "{pad}}}")
         }
-        StmtKind::Switch { label, subject, cases, default_body } => {
-            writeln!(out, "{pad}switch {:?} {} {{", label.map(|l| l.0), fmt_expr(module, subject))?;
+        StmtKind::Switch {
+            label,
+            subject,
+            cases,
+            default_body,
+        } => {
+            writeln!(
+                out,
+                "{pad}switch {:?} {} {{",
+                label.map(|l| l.0),
+                fmt_expr(module, subject)
+            )?;
             for c in cases {
                 writeln!(out, "{pad}  case {} {{", fmt_expr(module, &c.test))?;
                 for s in &c.body {
@@ -247,10 +293,17 @@ fn dump_stmt(out: &mut String, module: &AotModule, stmt: &Stmt, indent: usize) -
             writeln!(
                 out,
                 "{pad}return {}",
-                value.as_ref().map_or_else(|| "void".to_owned(), |v| fmt_expr(module, v))
+                value
+                    .as_ref()
+                    .map_or_else(|| "void".to_owned(), |v| fmt_expr(module, v))
             )
         }
-        StmtKind::Try { try_body, catch_local, catch_body, finally_body } => {
+        StmtKind::Try {
+            try_body,
+            catch_local,
+            catch_body,
+            finally_body,
+        } => {
             writeln!(out, "{pad}try {{")?;
             for s in try_body {
                 dump_stmt(out, module, s, indent + 2)?;
@@ -300,23 +353,40 @@ fn fmt_expr(module: &AotModule, expr: &Expr) -> String {
         ExprKind::GlobalGet { name } => format!("global[s{}]", name.0),
         ExprKind::UpvalueGet { slot } => format!("u{slot}"),
         ExprKind::This => "this".to_owned(),
-        ExprKind::Binary { op, lhs, rhs, safepoint } => format!(
+        ExprKind::Binary {
+            op,
+            lhs,
+            rhs,
+            safepoint,
+        } => format!(
             "({op:?} {} {} sp={:?})",
             fmt_expr(module, lhs),
             fmt_expr(module, rhs),
             safepoint.map(|s| s.0)
         ),
         ExprKind::Unary { op, arg, safepoint } => {
-            format!("({op:?} {} sp={:?})", fmt_expr(module, arg), safepoint.map(|s| s.0))
+            format!(
+                "({op:?} {} sp={:?})",
+                fmt_expr(module, arg),
+                safepoint.map(|s| s.0)
+            )
         }
         ExprKind::Convert { op, arg } => format!("({op:?} {})", fmt_expr(module, arg)),
-        ExprKind::Select { cond, then_expr, else_expr } => format!(
+        ExprKind::Select {
+            cond,
+            then_expr,
+            else_expr,
+        } => format!(
             "(select {} ? {} : {})",
             fmt_expr(module, cond),
             fmt_expr(module, then_expr),
             fmt_expr(module, else_expr)
         ),
-        ExprKind::NewObj { shape, values, safepoint } => {
+        ExprKind::NewObj {
+            shape,
+            values,
+            safepoint,
+        } => {
             let vals: Vec<String> = values.iter().map(|v| fmt_expr(module, v)).collect();
             format!(
                 "NewObj(shape{}, [{}], sp={:?})",
@@ -325,31 +395,55 @@ fn fmt_expr(module: &AotModule, expr: &Expr) -> String {
                 safepoint.map(|s| s.0)
             )
         }
-        ExprKind::NewArray { elements, safepoint } => {
+        ExprKind::NewArray {
+            elements,
+            safepoint,
+        } => {
             let elems: Vec<String> = elements.iter().map(|e| fmt_expr(module, e)).collect();
-            format!("NewArray([{}], sp={:?})", elems.join(", "), safepoint.map(|s| s.0))
+            format!(
+                "NewArray([{}], sp={:?})",
+                elems.join(", "),
+                safepoint.map(|s| s.0)
+            )
         }
-        ExprKind::NewTypedArray { kind, arg, safepoint } => {
+        ExprKind::NewTypedArray {
+            kind,
+            arg,
+            safepoint,
+        } => {
             format!(
                 "NewTypedArray({kind:?}, {}, sp={:?})",
                 fmt_expr(module, arg),
                 safepoint.map(|s| s.0)
             )
         }
-        ExprKind::PropGet { object, key, safepoint } => format!(
+        ExprKind::PropGet {
+            object,
+            key,
+            safepoint,
+        } => format!(
             "PropGet({}, {}, sp={:?})",
             fmt_expr(module, object),
             fmt_key(module, key),
             safepoint.map(|s| s.0)
         ),
-        ExprKind::ElemGet { container, index, typed, safepoint } => format!(
+        ExprKind::ElemGet {
+            container,
+            index,
+            typed,
+            safepoint,
+        } => format!(
             "ElemGet({}, {}, typed={typed:?}, sp={:?})",
             fmt_expr(module, container),
             fmt_expr(module, index),
             safepoint.map(|s| s.0)
         ),
         ExprKind::LenGet { container } => format!("LenGet({})", fmt_expr(module, container)),
-        ExprKind::CallDirect { func, args, safepoint } => {
+        ExprKind::CallDirect {
+            func,
+            args,
+            safepoint,
+        } => {
             let a: Vec<String> = args.iter().map(|x| fmt_expr(module, x)).collect();
             format!(
                 "CallDirect(fn{}, [{}], sp={:?})",
@@ -358,17 +452,29 @@ fn fmt_expr(module: &AotModule, expr: &Expr) -> String {
                 safepoint.map(|s| s.0)
             )
         }
-        ExprKind::CallDynamic { callee, this_arg, args, is_new, safepoint } => {
+        ExprKind::CallDynamic {
+            callee,
+            this_arg,
+            args,
+            is_new,
+            safepoint,
+        } => {
             let a: Vec<String> = args.iter().map(|x| fmt_expr(module, x)).collect();
             format!(
                 "CallDynamic({}, this={}, [{}], new={is_new}, sp={:?})",
                 fmt_expr(module, callee),
-                this_arg.as_ref().map_or_else(|| "none".to_owned(), |t| fmt_expr(module, t)),
+                this_arg
+                    .as_ref()
+                    .map_or_else(|| "none".to_owned(), |t| fmt_expr(module, t)),
                 a.join(", "),
                 safepoint.map(|s| s.0)
             )
         }
-        ExprKind::CallAbi { symbol, args, safepoint } => {
+        ExprKind::CallAbi {
+            symbol,
+            args,
+            safepoint,
+        } => {
             let a: Vec<String> = args.iter().map(|x| fmt_expr(module, x)).collect();
             format!(
                 "CallAbi({}, [{}], sp={:?})",
@@ -377,7 +483,11 @@ fn fmt_expr(module: &AotModule, expr: &Expr) -> String {
                 safepoint.map(|s| s.0)
             )
         }
-        ExprKind::MakeClosure { func, captures, safepoint } => {
+        ExprKind::MakeClosure {
+            func,
+            captures,
+            safepoint,
+        } => {
             let c: Vec<String> = captures.iter().map(|x| fmt_expr(module, x)).collect();
             format!(
                 "MakeClosure(fn{}, [{}], sp={:?})",

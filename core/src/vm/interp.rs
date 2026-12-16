@@ -910,13 +910,8 @@ pub(super) fn call_from_rust(
                 let this = cx.heap.vm.registers[base];
                 let mark = cx.heap.roots().mark();
                 cx.heap.roots().push(function);
-                let outcome = crate::aot::invoke_entry_from_registers(
-                    cx,
-                    aot_entry,
-                    this,
-                    base + 1,
-                    argc,
-                );
+                let outcome =
+                    crate::aot::invoke_entry_from_registers(cx, aot_entry, this, base + 1, argc);
                 cx.heap.roots().truncate(mark);
                 match outcome {
                     crate::aot::AotOutcome::Ok(value) => return Ok(value),
@@ -2009,9 +2004,7 @@ fn invoke<'a, const CONSTRUCT: bool, const TAIL: bool>(
                 flags,
             };
             let next = cx.unit(unit_id);
-            if !CONSTRUCT
-                && let Some(aot_entry) = next.aot_entry
-            {
+            if !CONSTRUCT && let Some(aot_entry) = next.aot_entry {
                 let at = base + window;
                 let saved_top = cx.heap.vm.top;
                 let saved_at = cx.heap.vm.registers[at];
@@ -2020,13 +2013,8 @@ fn invoke<'a, const CONSTRUCT: bool, const TAIL: bool>(
                 cx.heap.vm.top = saved_top.max(end);
                 let mark = cx.heap.roots().mark();
                 cx.heap.roots().push(function);
-                let outcome = crate::aot::invoke_entry_from_registers(
-                    cx,
-                    aot_entry,
-                    this,
-                    at + 1,
-                    argc,
-                );
+                let outcome =
+                    crate::aot::invoke_entry_from_registers(cx, aot_entry, this, at + 1, argc);
                 cx.heap.roots().truncate(mark);
                 match outcome {
                     crate::aot::AotOutcome::Ok(value) => {

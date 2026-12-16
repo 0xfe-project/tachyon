@@ -252,6 +252,11 @@ impl<T: Record> Arena<T> {
         self.records.len() as u32
     }
 
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+
     /// Bytes of record storage and bitmaps.
     fn bytes_without_extra(&self) -> usize {
         #[allow(unused_mut)]

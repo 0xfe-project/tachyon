@@ -1520,11 +1520,7 @@ fn install_function_body_hoists(tree: &mut FunctionTree) -> Result<(), Error> {
         } else {
             body_entry + 1
         };
-        insert_hoist_fragment(
-            &mut tree.functions[function_id],
-            hoist_at,
-            body_hoists,
-        )?;
+        insert_hoist_fragment(&mut tree.functions[function_id], hoist_at, body_hoists)?;
         prepend_hoist_prefix(&mut tree.functions[function_id], prefix)?;
         if let Some(rest) = guarded_rest {
             let guard = tree.functions[function_id]
@@ -1601,18 +1597,18 @@ fn resolve_private_field(
     let mut current_scope = Some(start_scope);
     let mut found = None;
     while let (Some(fn_id), Some(scope_id)) = (current_fn, current_scope) {
-        if let Some(binding) = tree.functions[fn_id].binding_from_scope(scope_id, name) {
-            if matches!(
+        if let Some(binding) = tree.functions[fn_id].binding_from_scope(scope_id, name)
+            && matches!(
                 binding.kind,
                 BindingKind::PrivateField { .. }
                     | BindingKind::PrivateMethod { .. }
                     | BindingKind::PrivateGetter { .. }
                     | BindingKind::PrivateSetter { .. }
                     | BindingKind::PrivateGetterSetter { .. }
-            ) {
-                found = Some((fn_id, binding));
-                break;
-            }
+            )
+        {
+            found = Some((fn_id, binding));
+            break;
         }
         if let Some(parent) = tree.functions[fn_id].parent {
             current_fn = Some(parent.function);

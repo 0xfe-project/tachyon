@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="698" viewBox="0 0 920 698" role="img">
+  <rect x="0" y="0" width="920" height="698" fill="#0e1419" />
+  <text x="132" y="28" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif" font-size="17" font-weight="700" fill="#e9f0f5">Tachyon vs Node 26.14 vs Bun 1.4.5</text>
+  <text x="132" y="48" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11.5" fill="#93a3b0">13 programs · median of 3 fresh processes · compilation excluded · lower is better</text>
+  <rect x="132" y="62" width="12" height="10" rx="2" fill="#4fb0e0" /><text x="150" y="71" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#e9f0f5">Tachyon (native)</text>
+  <rect x="262" y="62" width="12" height="10" rx="2" fill="#5d6d7a" /><text x="280" y="71" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#e9f0f5">Node 26.14</text>
+  <rect x="372" y="62" width="12" height="10" rx="2" fill="#54c08a" /><text x="390" y="71" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#e9f0f5">Bun 1.4.5</text>
+  <text x="122" y="116" text-anchor="end" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#e9f0f5">fib</text>
+  <rect x="132" y="98" width="59.5" height="10" rx="2" fill="#4fb0e0" />
+  <rect x="132" y="110" width="130.9" height="10" rx="2" fill="#5d6d7a" />
+  <rect x="132" y="122" width="85.1" height="10" rx="2" fill="#54c08a" />
+  <text x="270.9" y="122" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#93a3b0">138.8 / 305.5 / 198.5 ms</text>
+  <text x="122" y="160" text-anchor="end" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#e9f0f5">intloop</text>
+  <rect x="132" y="142" width="115.1" height="10" rx="2" fill="#4fb0e0" />
+  <rect x="132" y="154" width="214.7" height="10" rx="2" fill="#5d6d7a" />
+  <rect x="132" y="166" width="428.6" height="10" rx="2" fill="#54c08a" />
+  <text x="568.6" y="166" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#93a3b0">268.6 / 501.0 / 1000.1 ms</text>
+  <text x="122" y="204" text-anchor="end" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#e9f0f5">floatloop</text>
+  <rect x="132" y="186" width="115.6" height="10" rx="2" fill="#4fb0e0" />
+  <rect x="132" y="198" width="185.1" height="10" rx="2" fill="#5d6d7a" />
+  <rect x="132" y="210" width="113.9" height="10" rx="2" fill="#54c08a" />
+  <text x="325.1" y="210" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#93a3b0">269.8 / 432.0 / 265.8 ms</text>
+  <text x="122" y="248" text-anchor="end" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#e9f0f5">sieve</text>
+  <rect x="132" y="230" width="189.3" height="10" rx="2" fill="#4fb0e0" />
+  <rect x="132" y="242" width="264.2" height="10" rx="2" fill="#5d6d7a" />
+  <rect x="132" y="254" width="179.4" height="10" rx="2" fill="#54c08a" />
+  <text x="404.2" y="254" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#93a3b0">441.7 / 616.5 / 418.7 ms</text>
+  <text x="122" y="292" text-anchor="end" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#e9f0f5">matmul</text>
+  <rect x="132" y="274" width="326.4" height="10" rx="2" fill="#4fb0e0" />
+  <rect x="132" y="286" width="167.9" height="10" rx="2" fill="#5d6d7a" />
+  <rect x="132" y="298" width="184.6" height="10" rx="2" fill="#54c08a" />
+  <text x="466.4" y="298" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#93a3b0">761.5 / 391.8 / 430.8 ms</text>
+  <text x="122" y="336" text-anchor="end" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#e9f0f5">nbody</text>
+  <rect x="132" y="318" width="464.9" height="10" rx="2" fill="#4fb0e0" />
+  <rect x="132" y="330" width="108.6" height="10" rx="2" fill="#5d6d7a" />
+  <rect x="132" y="342" width="93.1" height="10" rx="2" fill="#54c08a" />
+  <text x="604.9" y="342" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#93a3b0">1084.8 / 253.4 / 217.2 ms</text>
+  <text x="122" y="380" text-anchor="end" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#e9f0f5">quicksort</text>
+  <rect x="132" y="362" width="129.2" height="10" rx="2" fill="#4fb0e0" />
+  <rect x="132" y="374" width="98.7" height="10" rx="2" fill="#5d6d7a" />
+  <rect x="132" y="386" width="76.8" height="10" rx="2" fill="#54c08a" />
+  <text x="269.2" y="386" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#93a3b0">301.5 / 230.2 / 179.1 ms</text>
+  <text x="122" y="424" text-anchor="end" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#e9f0f5">arrayops</text>
+  <rect x="132" y="406" width="198.4" height="10" rx="2" fill="#4fb0e0" />
+  <rect x="132" y="418" width="246.6" height="10" rx="2" fill="#5d6d7a" />
+  <rect x="132" y="430" width="309.7" height="10" rx="2" fill="#54c08a" />
+  <text x="449.7" y="430" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#93a3b0">463.0 / 575.3 / 722.6 ms</text>
+  <text x="122" y="468" text-anchor="end" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#e9f0f5">closures</text>
+  <rect x="132" y="450" width="278.2" height="10" rx="2" fill="#4fb0e0" />
+  <rect x="132" y="462" width="130.1" height="10" rx="2" fill="#5d6d7a" />
+  <rect x="132" y="474" width="59.3" height="10" rx="2" fill="#54c08a" />
+  <text x="418.2" y="474" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#93a3b0">649.1 / 303.5 / 138.4 ms</text>
+  <text x="122" y="512" text-anchor="end" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#e9f0f5">shape-objfield</text>
+  <rect x="132" y="494" width="2.0" height="10" rx="2" fill="#4fb0e0" />
+  <rect x="132" y="506" width="22.3" height="10" rx="2" fill="#5d6d7a" />
+  <rect x="132" y="518" width="2.6" height="10" rx="2" fill="#54c08a" />
+  <text x="162.3" y="518" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#93a3b0">2.6 / 52.1 / 6.1 ms</text>
+  <text x="122" y="556" text-anchor="end" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#e9f0f5">strconcat</text>
+  <rect x="132" y="538" width="510.6" height="10" rx="2" fill="#4fb0e0" />
+  <rect x="132" y="550" width="144.3" height="10" rx="2" fill="#5d6d7a" />
+  <rect x="132" y="562" width="202.5" height="10" rx="2" fill="#54c08a" />
+  <text x="650.6" y="562" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#93a3b0">1191.4 / 336.6 / 472.6 ms</text>
+  <text x="122" y="600" text-anchor="end" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#e9f0f5">alloc</text>
+  <rect x="132" y="582" width="569.4" height="10" rx="2" fill="#4fb0e0" />
+  <rect x="132" y="594" width="141.5" height="10" rx="2" fill="#5d6d7a" />
+  <rect x="132" y="606" width="202.7" height="10" rx="2" fill="#54c08a" />
+  <text x="709.4" y="606" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#93a3b0">1328.6 / 330.2 / 472.9 ms</text>
+  <text x="122" y="644" text-anchor="end" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="12.5" fill="#e9f0f5">mapfilter</text>
+  <rect x="132" y="626" width="202.1" height="10" rx="2" fill="#4fb0e0" />
+  <rect x="132" y="638" width="98.1" height="10" rx="2" fill="#5d6d7a" />
+  <rect x="132" y="650" width="79.5" height="10" rx="2" fill="#54c08a" />
+  <text x="342.1" y="650" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace" font-size="11" fill="#93a3b0">471.5 / 228.8 / 185.6 ms</text>
+</svg>

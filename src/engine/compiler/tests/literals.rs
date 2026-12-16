@@ -87,4 +87,3 @@ fn detached_string_literals_follow_reference_atom_identity_boundaries() {
     };
     assert!(first.same_representation(second));
 }
-

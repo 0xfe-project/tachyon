@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use tachyon::engine::api::core::{
-    CoreValue, Host, JsString, CliHelpers, RejectionEvent, Runtime, RuntimeOptions, Stream, Value,
+    CliHelpers, CoreValue, Host, JsString, RejectionEvent, Runtime, RuntimeOptions, Stream, Value,
 };
 
 // docs:start capture-output
@@ -38,7 +38,9 @@ fn capture_output() {
         before,
         Value::String(JsString::from_static("undefined undefined"))
     );
-    context.install_tachyon_helpers(&CliHelpers::default()).unwrap();
+    context
+        .install_tachyon_helpers(&CliHelpers::default())
+        .unwrap();
 
     context
         .eval("print('hello', 1 + 2); console.log('done')")

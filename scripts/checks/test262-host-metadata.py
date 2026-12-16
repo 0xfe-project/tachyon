@@ -18,6 +18,12 @@ expected_packages = {
     # tables it uses.
     "tachyon-core",
     "tachyon-regexp",
+    # The AOT pipeline: the OXC-based front end, the AOT IR/C backend,
+    # the C ABI static library and the older C ABI crate.
+    "tachyon-frontend",
+    "tachyon-aot",
+    "tachyon-abi",
+    "tachyon-ffi",
 }
 if set(packages) != expected_packages:
     fail("workspace package set drifted from the reviewed engine/app split")
@@ -26,7 +32,7 @@ if set(packages) != expected_packages:
 # the core's single edge is to the regular-expression crate, which depends
 # on nothing.
 expected_dependencies = {
-    "tachyon": {"tachyon-core", "tachyon-regexp"},
+    "tachyon": {"tachyon-core", "tachyon-frontend", "tachyon-regexp"},
     "tachyon-host": {"tachyon"},
     "tachyon-web-host": {"tachyon"},
     "tachyon-cli": {"tachyon", "tachyon-host"},
@@ -34,6 +40,10 @@ expected_dependencies = {
     "tachyon-test262": {"tachyon", "tachyon-host"},
     "tachyon-core": {"tachyon-regexp"},
     "tachyon-regexp": set(),
+    "tachyon-frontend": set(),
+    "tachyon-aot": {"tachyon-frontend"},
+    "tachyon-abi": {"tachyon", "tachyon-core"},
+    "tachyon-ffi": {"tachyon", "tachyon-core", "tachyon-regexp"},
 }
 for name, expected in expected_dependencies.items():
     actual = {
@@ -57,7 +67,11 @@ if len(runner_dependencies) != 1 or runner_dependencies[0]["features"] != ["test
     fail("runner must explicitly enable the Test262 host")
 # The one reviewed build script: `tachyon`'s, which only passes its link order
 # file to the linker. Its package is outside the Test262 runner's graph.
-allowed_build_scripts = {"tachyon-cli": "apps/cli/build.rs"}
+allowed_build_scripts = {
+    "tachyon-cli": "apps/cli/build.rs",
+    # Compiles the AOT runtime's C kernels into test binaries only.
+    "tachyon-abi": "tachyon-abi/build.rs",
+}
 for package in packages.values():
     for target in package["targets"]:
         if "custom-build" not in target.get("kind", []):
@@ -76,8 +90,10 @@ for name, expected in {
         "json_stack_depth",
         "main_thread_stack_probe",
         "parser_stack_depth",
+        "region_from_host",
         "rust_only",
         "spread_operand",
+        "tachyon_frontend",
         "unsupported_diagnostics",
     },
     "tachyon-cli": {"cli", "oracle"},

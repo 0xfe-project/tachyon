@@ -4,8 +4,8 @@
 //! cargo run --quiet --example eval -- '(function (a) { return a + 1; })(41)'
 //! ```
 
-use tachyon::engine::api::core::{Runtime, RuntimeError, Value, number_to_string};
 use std::process::ExitCode;
+use tachyon::engine::api::core::{Runtime, RuntimeError, Value, number_to_string};
 
 fn main() -> ExitCode {
     let mut arguments = std::env::args();

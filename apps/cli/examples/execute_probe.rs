@@ -1,7 +1,7 @@
 //! Compile once, then time fixed guest work without CLI startup or compilation.
+use std::{env, hint::black_box, time::Instant};
 use tachyon::engine::api::core::{Runtime, Value};
 use tachyon_host::SystemHost;
-use std::{env, hint::black_box, time::Instant};
 
 fn main() {
     let case = env::args().nth(1).expect("case name");

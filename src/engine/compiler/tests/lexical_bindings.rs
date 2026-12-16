@@ -342,7 +342,11 @@ fn lexical_parser_matches_redefinition_priority_contextual_let_and_boundaries() 
         assert_eq!(error.message(), message, "{source}");
         let span = error.span().expect("syntax error lost its source span");
         assert_eq!(span.start.line, line, "{source}");
-        assert!(span.start.column <= column, "{source}: col={}", span.start.column);
+        assert!(
+            span.start.column <= column,
+            "{source}: col={}",
+            span.start.column
+        );
     }
     for (source, message) in [
         (

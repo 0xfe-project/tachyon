@@ -1,5 +1,3 @@
-#![cfg(feature = "tachyon-frontend")]
-
 use tachyon::engine::api::core::{EvalOptions, Runtime, RuntimeError, Value};
 
 fn eval(source: &str, filename: &str) -> Value {

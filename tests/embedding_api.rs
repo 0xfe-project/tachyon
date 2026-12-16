@@ -4,11 +4,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use tachyon::engine::api::core::{
-    AccessorValue, CompleteOrdinaryPropertyDescriptor, Context, CoreValue, DescriptorField,
-    GcPolicy, HeapLimits, Host, JsBigInt, JsString, ModuleImportAttributes, ModuleLoader,
-    ModuleScope, ModuleSource, NativeErrorKind, OrdinaryPropertyDescriptor, PendingJobOutcome,
-    PromiseState, CliHelpers, RejectionEvent, Runtime, RuntimeError, RuntimeOptions, Stream, Value,
-    WellKnownSymbol,
+    AccessorValue, CliHelpers, CompleteOrdinaryPropertyDescriptor, Context, CoreValue,
+    DescriptorField, GcPolicy, HeapLimits, Host, JsBigInt, JsString, ModuleImportAttributes,
+    ModuleLoader, ModuleScope, ModuleSource, NativeErrorKind, OrdinaryPropertyDescriptor,
+    PendingJobOutcome, PromiseState, RejectionEvent, Runtime, RuntimeError, RuntimeOptions, Stream,
+    Value, WellKnownSymbol,
 };
 
 fn runtime() -> (Runtime, Context) {
@@ -365,7 +365,9 @@ fn the_host_receives_output_time_and_rejections() {
     let events = Rc::clone(&host.events);
     let runtime = Runtime::with_host(host, RuntimeOptions::default());
     let context = runtime.context();
-    context.install_tachyon_helpers(&CliHelpers::default()).unwrap();
+    context
+        .install_tachyon_helpers(&CliHelpers::default())
+        .unwrap();
     context
         .eval("print('hi', {a: 1}); console.log(Date.now())")
         .unwrap();
@@ -414,9 +416,9 @@ fn partial_hosts_keep_the_process_file_service() {
 
 #[test]
 fn collection_and_performance_use_their_own_host_clocks() {
-    use tachyon::engine::api::core::Monotonic;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
+    use tachyon::engine::api::core::Monotonic;
 
     static TICKS: AtomicU64 = AtomicU64::new(0);
     fn now_ns() -> u64 {
@@ -441,7 +443,9 @@ fn collection_and_performance_use_their_own_host_clocks() {
         },
     );
     let context = runtime.context();
-    context.install_tachyon_helpers(&CliHelpers::default()).unwrap();
+    context
+        .install_tachyon_helpers(&CliHelpers::default())
+        .unwrap();
     assert_eq!(
         context.eval("performance.now()").unwrap(),
         Value::Float(123.75)
@@ -865,16 +869,11 @@ fn a_method_reads_its_receiver_and_captured_values() {
 struct PropertyKeyText;
 
 impl PropertyKeyText {
-    fn key(
-        js: &mut impl Js,
-        name: &str,
-    ) -> JsResult<tachyon::engine::api::core::PropertyKey> {
+    fn key(js: &mut impl Js, name: &str) -> JsResult<tachyon::engine::api::core::PropertyKey> {
         let _ = js.global_object()?;
-        Ok(
-            tachyon::engine::api::core::PropertyKey::from_js_string(JsString::try_from_utf8(
-                name,
-            )?),
-        )
+        Ok(tachyon::engine::api::core::PropertyKey::from_js_string(
+            JsString::try_from_utf8(name)?,
+        ))
     }
 }
 

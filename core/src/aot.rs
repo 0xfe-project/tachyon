@@ -143,7 +143,11 @@ struct ClosureSlot {
     entry: Option<AotEntryFn>,
 }
 
-const EMPTY_SLOT: ClosureSlot = ClosureSlot { id: u32::MAX, env: u32::MAX, entry: None };
+const EMPTY_SLOT: ClosureSlot = ClosureSlot {
+    id: u32::MAX,
+    env: u32::MAX,
+    entry: None,
+};
 
 /// Heap-owned stable storage for `AotHeapView`.
 pub struct AotHeapViewCell {
@@ -173,8 +177,14 @@ impl Default for AotHeapViewCell {
 
 impl AotHeapViewCell {
     pub(crate) fn cache_closure(&mut self, id: u32, env: u32, entry: AotEntryFn) {
-        let cache = self.cache.get_or_insert_with(|| Box::new([EMPTY_SLOT; 2048]));
-        cache[id as usize & 2047] = ClosureSlot { id, env, entry: Some(entry) };
+        let cache = self
+            .cache
+            .get_or_insert_with(|| Box::new([EMPTY_SLOT; 2048]));
+        cache[id as usize & 2047] = ClosureSlot {
+            id,
+            env,
+            entry: Some(entry),
+        };
         unsafe { (*self.view.get()).closures = cache.as_ptr() };
     }
 
@@ -311,7 +321,10 @@ impl<'a> AotCx<'a> {
     }
 
     #[inline]
-    pub fn set_env(&mut self, env: Option<crate::value::ObjectId>) -> Option<crate::value::ObjectId> {
+    pub fn set_env(
+        &mut self,
+        env: Option<crate::value::ObjectId>,
+    ) -> Option<crate::value::ObjectId> {
         let prev = self.env();
         self.env_obj = env.map_or(u32::MAX, |id| id.index());
         prev

@@ -2,10 +2,10 @@ use crate::runtime_completion_oracle::compile;
 use crate::runtime_completion_oracle::observe_rust_result as observe_rust;
 use crate::runtime_observation::from_char_code_source as js_utf16;
 use crate::runtime_observation::utf16;
-use tachyon_regexp::execute;
-use tachyon::engine::api::core::JsString;
 use std::ffi::OsStr;
 use std::fmt::Write as _;
+use tachyon::engine::api::core::JsString;
+use tachyon_regexp::execute;
 
 #[derive(Debug)]
 struct Case {

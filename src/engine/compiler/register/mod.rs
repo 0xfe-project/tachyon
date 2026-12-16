@@ -32,8 +32,8 @@ mod tests;
 #[cfg(test)]
 mod window_tests;
 
-use tachyon_core::{FxHashMap, FxHashSet};
 use std::fmt;
+use tachyon_core::{FxHashMap, FxHashSet};
 
 use tachyon_core::bytecode::builder::UnitLayout;
 use tachyon_core::bytecode::{

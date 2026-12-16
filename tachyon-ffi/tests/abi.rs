@@ -53,7 +53,10 @@ fn the_abi_evaluates_calls_objects_and_catches() {
     assert!(!runtime.is_null());
 
     assert_eq!(eval(runtime, "6 * 7").bits, 0xFFF9_0000_0000_002A);
-    assert_eq!(text(runtime, eval(runtime, "'hello'.toUpperCase()")), "HELLO");
+    assert_eq!(
+        text(runtime, eval(runtime, "'hello'.toUpperCase()")),
+        "HELLO"
+    );
 
     let object = eval(runtime, "({ answer: 40 })");
     assert!(tachyon_val_is_object(runtime, object));
@@ -103,14 +106,28 @@ fn the_abi_evaluates_calls_objects_and_catches() {
     let function = eval(runtime, "(function (a, b) { return a + b; })");
     let mut result = undefined();
     assert_eq!(
-        tachyon_call(runtime, function, undefined(), items.as_ptr(), 2, &mut result),
+        tachyon_call(
+            runtime,
+            function,
+            undefined(),
+            items.as_ptr(),
+            2,
+            &mut result
+        ),
         TachyonStatus::Ok
     );
     assert_eq!(result.bits, 0xFFF9_0000_0000_0003);
 
     // A thrown exception arrives as Threw with the value in tachyon_exception.
     let throwing = eval(runtime, "(function () { throw new RangeError('nope'); })");
-    let status = tachyon_call(runtime, throwing, undefined(), core::ptr::null(), 0, &mut result);
+    let status = tachyon_call(
+        runtime,
+        throwing,
+        undefined(),
+        core::ptr::null(),
+        0,
+        &mut result,
+    );
     assert_eq!(status, TachyonStatus::Threw);
     let exception = tachyon_exception(runtime);
     let message = text(runtime, exception);
@@ -186,36 +203,64 @@ fn the_abi_covers_strings_symbols_errors_and_conversions() {
     let greeting = eval(runtime, "'a' + 'b'");
     assert!(tachyon_val_is_string(runtime, greeting));
     let mut buffer = empty_buffer();
-    assert_eq!(tachyon_string_bytes(runtime, greeting, &mut buffer), TachyonStatus::Ok);
-    assert_eq!(std::str::from_utf8(unsafe { core::slice::from_raw_parts(buffer.ptr, buffer.len) }).unwrap(), "ab");
+    assert_eq!(
+        tachyon_string_bytes(runtime, greeting, &mut buffer),
+        TachyonStatus::Ok
+    );
+    assert_eq!(
+        std::str::from_utf8(unsafe { core::slice::from_raw_parts(buffer.ptr, buffer.len) })
+            .unwrap(),
+        "ab"
+    );
     tachyon_buffer_free(buffer);
     let mut length = 0usize;
     assert!(tachyon_string_length(runtime, greeting, &mut length));
     assert_eq!(length, 2);
 
     let mut number = 0.0f64;
-    assert_eq!(tachyon_to_number(runtime, eval(runtime, "'41'"), &mut number), TachyonStatus::Ok);
+    assert_eq!(
+        tachyon_to_number(runtime, eval(runtime, "'41'"), &mut number),
+        TachyonStatus::Ok
+    );
     assert_eq!(number, 41.0);
     let mut stringified = tachyon_val_undefined();
-    assert_eq!(tachyon_to_string(runtime, eval(runtime, "41"), &mut stringified), TachyonStatus::Ok);
+    assert_eq!(
+        tachyon_to_string(runtime, eval(runtime, "41"), &mut stringified),
+        TachyonStatus::Ok
+    );
     assert_eq!(text(runtime, stringified), "41");
 
     let mut printed = empty_buffer();
-    assert_eq!(tachyon_print_value(runtime, eval(runtime, "({a: 1})"), &mut printed), TachyonStatus::Ok);
+    assert_eq!(
+        tachyon_print_value(runtime, eval(runtime, "({a: 1})"), &mut printed),
+        TachyonStatus::Ok
+    );
     assert!(printed.len > 0);
     tachyon_buffer_free(printed);
 
     let mut symbol = tachyon_val_undefined();
-    assert_eq!(tachyon_symbol_new(runtime, view("tag"), &mut symbol), TachyonStatus::Ok);
+    assert_eq!(
+        tachyon_symbol_new(runtime, view("tag"), &mut symbol),
+        TachyonStatus::Ok
+    );
     let mut description = tachyon_val_undefined();
-    assert_eq!(tachyon_symbol_description(runtime, symbol, &mut description), TachyonStatus::Ok);
+    assert_eq!(
+        tachyon_symbol_description(runtime, symbol, &mut description),
+        TachyonStatus::Ok
+    );
     assert_eq!(text(runtime, description), "tag");
 
     let mut iterator = tachyon_val_undefined();
-    assert_eq!(tachyon_well_known_symbol(runtime, 1, &mut iterator), TachyonStatus::Ok);
+    assert_eq!(
+        tachyon_well_known_symbol(runtime, 1, &mut iterator),
+        TachyonStatus::Ok
+    );
 
     let mut error = tachyon_val_undefined();
-    assert_eq!(tachyon_error_new(runtime, 4, view("boom"), &mut error), TachyonStatus::Ok);
+    assert_eq!(
+        tachyon_error_new(runtime, 4, view("boom"), &mut error),
+        TachyonStatus::Ok
+    );
     assert!(tachyon_val_is_error(runtime, error));
 
     tachyon_runtime_free(runtime);
@@ -229,7 +274,10 @@ fn the_abi_covers_prototypes_keys_arrays_and_modules() {
     assert!(!tachyon_val_is_array(runtime, object));
 
     let mut prototype = tachyon_val_undefined();
-    assert_eq!(tachyon_object_prototype(runtime, object, &mut prototype), TachyonStatus::Ok);
+    assert_eq!(
+        tachyon_object_prototype(runtime, object, &mut prototype),
+        TachyonStatus::Ok
+    );
     assert!(tachyon_val_is_object(runtime, prototype));
 
     let mut changed = false;
@@ -240,7 +288,10 @@ fn the_abi_covers_prototypes_keys_arrays_and_modules() {
     assert!(changed);
 
     let mut keys = tachyon_val_undefined();
-    assert_eq!(tachyon_object_own_keys(runtime, object, &mut keys), TachyonStatus::Ok);
+    assert_eq!(
+        tachyon_object_own_keys(runtime, object, &mut keys),
+        TachyonStatus::Ok
+    );
     assert_eq!(tachyon_array_length(runtime, keys), 2);
 
     let mut found = false;
@@ -257,17 +308,30 @@ fn the_abi_covers_prototypes_keys_arrays_and_modules() {
     assert!(!found);
 
     let mut array = tachyon_val_undefined();
-    assert_eq!(tachyon_array_new(runtime, core::ptr::null(), 0, &mut array), TachyonStatus::Ok);
+    assert_eq!(
+        tachyon_array_new(runtime, core::ptr::null(), 0, &mut array),
+        TachyonStatus::Ok
+    );
     assert!(tachyon_val_is_array(runtime, array));
-    assert_eq!(tachyon_array_set(runtime, array, 0, tachyon_val_int32(9)), TachyonStatus::Ok);
+    assert_eq!(
+        tachyon_array_set(runtime, array, 0, tachyon_val_int32(9)),
+        TachyonStatus::Ok
+    );
     let mut element = tachyon_val_undefined();
-    assert_eq!(tachyon_array_get(runtime, array, 0, &mut element), TachyonStatus::Ok);
+    assert_eq!(
+        tachyon_array_get(runtime, array, 0, &mut element),
+        TachyonStatus::Ok
+    );
     assert_eq!(element.bits, 0xFFF9_0000_0000_0009);
 
-    let module = tachyon_module_compile(runtime, view("export const answer = 41 + 1;"), view("m.js"));
+    let module =
+        tachyon_module_compile(runtime, view("export const answer = 41 + 1;"), view("m.js"));
     assert!(!module.is_null());
     let mut evaluated = tachyon_val_undefined();
-    assert_eq!(tachyon_module_execute(runtime, module, &mut evaluated), TachyonStatus::Ok);
+    assert_eq!(
+        tachyon_module_execute(runtime, module, &mut evaluated),
+        TachyonStatus::Ok
+    );
     tachyon_module_free(module);
 
     tachyon_runtime_free(runtime);
@@ -278,18 +342,38 @@ fn the_abi_covers_promises_buffers_and_runtime_services() {
     let runtime = tachyon_runtime_new();
 
     let mut words = [tachyon_val_undefined(); 3];
-    assert_eq!(tachyon_promise_new(runtime, words.as_mut_ptr()), TachyonStatus::Ok);
+    assert_eq!(
+        tachyon_promise_new(runtime, words.as_mut_ptr()),
+        TachyonStatus::Ok
+    );
     let mut state = -1i32;
     let mut result = tachyon_val_undefined();
-    assert!(tachyon_promise_state(runtime, words[0], &mut state, &mut result));
+    assert!(tachyon_promise_state(
+        runtime,
+        words[0],
+        &mut state,
+        &mut result
+    ));
     assert_eq!(state, 0);
     let mut resolved = tachyon_val_undefined();
     let args = [tachyon_val_int32(7)];
     assert_eq!(
-        tachyon_call(runtime, words[1], tachyon_val_undefined(), args.as_ptr(), 1, &mut resolved),
+        tachyon_call(
+            runtime,
+            words[1],
+            tachyon_val_undefined(),
+            args.as_ptr(),
+            1,
+            &mut resolved
+        ),
         TachyonStatus::Ok
     );
-    assert!(tachyon_promise_state(runtime, words[0], &mut state, &mut result));
+    assert!(tachyon_promise_state(
+        runtime,
+        words[0],
+        &mut state,
+        &mut result
+    ));
     assert_eq!(state, 1);
     assert_eq!(result.bits, 0xFFF9_0000_0000_0007);
 
@@ -307,8 +391,14 @@ fn the_abi_covers_promises_buffers_and_runtime_services() {
         TachyonStatus::Ok
     );
     let mut bytes = empty_buffer();
-    assert_eq!(tachyon_array_buffer_bytes(runtime, buffer, &mut bytes), TachyonStatus::Ok);
-    assert_eq!(unsafe { core::slice::from_raw_parts(bytes.ptr, bytes.len) }, &[1, 9, 9, 4]);
+    assert_eq!(
+        tachyon_array_buffer_bytes(runtime, buffer, &mut bytes),
+        TachyonStatus::Ok
+    );
+    assert_eq!(
+        unsafe { core::slice::from_raw_parts(bytes.ptr, bytes.len) },
+        &[1, 9, 9, 4]
+    );
     tachyon_buffer_free(bytes);
 
     let mut view_array = tachyon_val_undefined();
@@ -335,7 +425,10 @@ fn the_abi_covers_promises_buffers_and_runtime_services() {
     assert_eq!(tachyon_typed_array_element_size(kind), 1);
 
     let mut stats = [0usize; 3];
-    assert_eq!(tachyon_gc_stats(runtime, stats.as_mut_ptr()), TachyonStatus::Ok);
+    assert_eq!(
+        tachyon_gc_stats(runtime, stats.as_mut_ptr()),
+        TachyonStatus::Ok
+    );
     assert_eq!(tachyon_set_gc_policy(runtime, 1), TachyonStatus::Ok);
     assert_eq!(tachyon_gc(runtime), TachyonStatus::Ok);
     assert_eq!(tachyon_set_gc_policy(runtime, 0), TachyonStatus::Ok);
@@ -350,12 +443,18 @@ fn the_abi_covers_promises_buffers_and_runtime_services() {
     tachyon_interrupt_handle_free(interrupt);
 
     let mut disassembled = empty_buffer();
-    assert_eq!(tachyon_disassemble(runtime, view("1 + 1"), view("d.js"), &mut disassembled), TachyonStatus::Ok);
+    assert_eq!(
+        tachyon_disassemble(runtime, view("1 + 1"), view("d.js"), &mut disassembled),
+        TachyonStatus::Ok
+    );
     assert!(disassembled.len > 0);
     tachyon_buffer_free(disassembled);
 
     let mut pending = false;
-    assert_eq!(tachyon_has_pending_job(runtime, &mut pending), TachyonStatus::Ok);
+    assert_eq!(
+        tachyon_has_pending_job(runtime, &mut pending),
+        TachyonStatus::Ok
+    );
 
     tachyon_runtime_free(runtime);
 }
@@ -367,7 +466,10 @@ fn the_abi_canonicalizes_nans_in_the_boxed_tag_range() {
     for tag in 0xFFF9u64..=0xFFFFu64 {
         let payload = (tag << 48) | 0x0000_0000_0000_002A;
         let value = tachyon_val_number(f64::from_bits(payload));
-        assert_eq!(value.bits, 0x7FF8_0000_0000_0000, "tag {tag:#x} was not canonicalized");
+        assert_eq!(
+            value.bits, 0x7FF8_0000_0000_0000,
+            "tag {tag:#x} was not canonicalized"
+        );
         let mut out = 0.0f64;
         assert!(tachyon_val_number_value(value, &mut out));
         assert!(out.is_nan());

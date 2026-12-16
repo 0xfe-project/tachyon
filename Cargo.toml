@@ -105,6 +105,57 @@ collapsible_match = "allow"
 [profile.release]
 lto = "fat"
 codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
+# Dependencies shrink to -Oz; the engine crates stay at -O3 because they carry
+# the interpreter loop, the value operations and the Unicode tables.
+[profile.release.package."*"]
+opt-level = "z"
+
+[profile.release.package.tachyon-core]
+opt-level = 3
+
+[profile.release.package.tachyon-regexp]
+opt-level = 3
+
+[profile.release.package.tachyon]
+opt-level = 3
+
+[profile.release.package.tachyon-frontend]
+opt-level = 3
+
+[profile.release.package.tachyon-abi]
+opt-level = 3
+
+[profile.release.package.tachyon-aot]
+opt-level = 3
+
+# Smallest build for release artifacts: std and dependencies at -Oz.
+# Built with nightly: cargo build --profile size -Z build-std=std,panic_abort -Z build-std-features=panic_immediate_abort
+[profile.size]
+inherits = "release"
+opt-level = "z"
+strip = "symbols"
+panic = "abort"
+
+[profile.size.package.tachyon-core]
+opt-level = 3
+
+[profile.size.package.tachyon-regexp]
+opt-level = 3
+
+[profile.size.package.tachyon]
+opt-level = 3
+
+[profile.size.package.tachyon-frontend]
+opt-level = 3
+
+[profile.size.package.tachyon-abi]
+opt-level = 3
+
+[profile.size.package.tachyon-aot]
+opt-level = 3
 
 [profile.web]
 inherits = "release"

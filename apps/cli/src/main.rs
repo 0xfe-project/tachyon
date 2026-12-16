@@ -1,14 +1,14 @@
 //! `tachyon`: the command-line interpreter. It provides script and module execution,
 //! plus the core's measurement and test options.
 
+use std::io::Write as _;
+use std::process::ExitCode;
 use tachyon::engine::api::core::{
-    Context, DebugInfoMode, HeapLimits, JsString, ModuleImportAttributes, ModuleLoader,
-    ModuleScope, ModuleSource, NativeErrorKind, PromiseState, CliHelpers, Runtime, RuntimeError,
+    CliHelpers, Context, DebugInfoMode, HeapLimits, JsString, ModuleImportAttributes, ModuleLoader,
+    ModuleScope, ModuleSource, NativeErrorKind, PromiseState, Runtime, RuntimeError,
     RuntimeOptions, Value, declare_thread_stack, number_to_string, reference_detect_module_bytes,
 };
 use tachyon_host::SystemHost;
-use std::io::Write as _;
-use std::process::ExitCode;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum SourceGoal {
@@ -118,10 +118,7 @@ impl Options {
 }
 
 fn version() -> ExitCode {
-    println!(
-        "Tachyon {}",
-        env!("CARGO_PKG_VERSION")
-    );
+    println!("Tachyon {}", env!("CARGO_PKG_VERSION"));
     ExitCode::SUCCESS
 }
 

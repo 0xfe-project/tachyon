@@ -1,9 +1,9 @@
 use crate::runtime_observation::host_runtime_context;
-use tachyon::engine::api::core::Value;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::process::Command;
+use tachyon::engine::api::core::Value;
 
 #[derive(Debug)]
 struct PowerCase {
@@ -175,7 +175,9 @@ for (var __qjo_index = 0; __qjo_index < __qjo_power_cases.length; __qjo_index++)
         .arg("-e")
         .arg(script)
         .output()
-        .unwrap_or_else(|error| panic!("could not execute REFERENCE_ORACLE BigInt power batch: {error}"));
+        .unwrap_or_else(|error| {
+            panic!("could not execute REFERENCE_ORACLE BigInt power batch: {error}")
+        });
     assert!(
         output.status.success(),
         "REFERENCE_ORACLE BigInt power batch failed with {}:\n{}",
@@ -197,7 +199,9 @@ for (var __qjo_index = 0; __qjo_index < __qjo_power_cases.length; __qjo_index++)
         .map(|(index, line)| {
             line.strip_prefix(&format!("{index}|"))
                 .unwrap_or_else(|| {
-                    panic!("REFERENCE_ORACLE BigInt power observation {index} was malformed: {line:?}")
+                    panic!(
+                        "REFERENCE_ORACLE BigInt power observation {index} was malformed: {line:?}"
+                    )
                 })
                 .to_owned()
         })

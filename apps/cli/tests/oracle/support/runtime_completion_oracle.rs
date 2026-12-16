@@ -9,13 +9,13 @@ use crate::runtime_observation::{
     primitive_value_text_with_rust_float, string_property, string_property_with_read_context,
 };
 use crate::runtime_oracle::{error_string_property as runtime_error_string_property, value_type};
-use tachyon_regexp::{CompileError, CompileErrorKind, CompiledRegExp, execute};
-use tachyon::engine::api::core::JsString;
-use tachyon::engine::api::core::{Context, ObjectRef, Runtime, RuntimeError, Value};
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::process::Command;
 use std::process::Output;
+use tachyon::engine::api::core::JsString;
+use tachyon::engine::api::core::{Context, ObjectRef, Runtime, RuntimeError, Value};
+use tachyon_regexp::{CompileError, CompileErrorKind, CompiledRegExp, execute};
 
 #[derive(Clone, Copy)]
 pub(crate) enum ErrorPropertyStyle {

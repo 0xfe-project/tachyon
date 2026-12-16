@@ -1,9 +1,9 @@
+use std::cell::RefCell;
+use std::rc::Rc;
 use tachyon::engine::api::core::{
     JsString, ModuleImportAttributes, ModuleLoader, ModuleScope, ModuleSource, NativeErrorKind,
     PromiseState, Runtime, Value,
 };
-use std::cell::RefCell;
-use std::rc::Rc;
 
 mod common;
 

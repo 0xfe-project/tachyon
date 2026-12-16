@@ -21,6 +21,8 @@
 //! private-name failure and a genuinely invalid non-ASCII character remain
 //! lexical errors for the parser's fallible token advance.
 
+#![allow(dead_code)]
+
 use crate::engine::value::{JsString as RuntimeJsString, JsStringError, decode_reference_utf8};
 use crate::source::text::{INVALID_BYTE_CARRIER, SourceText};
 use std::fmt;
@@ -114,6 +116,7 @@ pub enum Keyword {
 }
 
 impl Keyword {
+    #[allow(dead_code)]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Null => "null",
@@ -228,6 +231,7 @@ pub enum Punctuator {
 }
 
 impl Punctuator {
+    #[allow(dead_code)]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::LeftBrace => "{",
@@ -618,6 +622,7 @@ impl<'a> Lexer<'a> {
     }
 
     /// A parser may update context before scanning a contextual keyword.
+    #[allow(dead_code)]
     pub fn set_context(&mut self, context: LexContext) {
         self.options.context = context;
     }
@@ -2470,6 +2475,7 @@ fn is_line_terminator(ch: char) -> bool {
 /// CR/LF, even though direct U+2028/U+2029 trivia is a LineTerminator. Keep
 /// this quirk separate from normal token metadata, which remains
 /// ECMAScript-correct for ASI and restricted productions.
+#[allow(dead_code)]
 pub fn reference_simple_lookahead_has_line_terminator(mut source: &str) -> bool {
     loop {
         let Some(ch) = source.chars().next() else {
@@ -2504,6 +2510,7 @@ pub fn reference_simple_lookahead_has_line_terminator(mut source: &str) -> bool 
 /// This is intentionally a raw scanner rather than a normal Lexer pass:
 /// Annex B HTML comments are not trivia here, and a backslash immediately
 /// after raw `of` is not decoded as an IdentifierPart by `match_identifier`.
+#[allow(dead_code)]
 pub fn reference_simple_lookahead_is_of(mut source: &str) -> bool {
     loop {
         let Some(ch) = source.chars().next() else {

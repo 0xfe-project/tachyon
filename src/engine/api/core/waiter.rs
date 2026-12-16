@@ -8,10 +8,10 @@
 //! leaf, establishing the fixed coordinator -> backing lock order.
 
 use core::time::Duration;
-use tachyon_core::vm::waiter::{WaitLocation, WaitOutcome, Waiter};
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
+use tachyon_core::vm::waiter::{WaitLocation, WaitOutcome, Waiter};
 
 static ATOMIC_COORDINATOR: Mutex<AtomicCoordinator> = Mutex::new(AtomicCoordinator::new());
 

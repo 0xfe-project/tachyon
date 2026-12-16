@@ -391,11 +391,34 @@ tachyon_rt_free (
     void * rt_ptr);
 
 /** \brief
+ *  Destroys a runtime created by `tachyon_rt_new_aot`.
+ */
+void
+tachyon_rt_free_aot (
+    void * rt_ptr);
+
+/** \brief
  *  Creates a standalone runtime for a compiled AOT native executable.
  */
 void *
 tachyon_rt_new (
     uint32_t gc_stress_interval);
+
+/** \brief
+ *  Creates an AOT-only runtime for a compiled native executable.
+ */
+void *
+tachyon_rt_new_aot (
+    void * host_ptr);
+
+/** \brief
+ *  Runs a compiled AOT entry point inside an AOT-only runtime.
+ */
+int32_t
+tachyon_rt_run_aot_entry (
+    void * rt_ptr,
+    void const * entry,
+    uint64_t * out_val);
 
 /** \brief
  *  Name -> AOT entry binding used when attaching compiled functions onto
