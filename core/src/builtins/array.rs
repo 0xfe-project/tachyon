@@ -841,11 +841,25 @@ pub(super) fn slice(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let end = relative_index(cx, end, length, length)?;
     let count = end.saturating_sub(start);
     if plain(cx, object) && end <= u64::from(cx.heap.array_length(object)) {
-        let result = array_create(cx, count)?;
+        // ArrayCreate caps its reservation. Reserve the entire backed part of
+        // the slice before direct writes, without materializing trailing holes.
+        let capacity = cx
+            .heap
+            .header(object)
+            .elements()
+            .len
+            .saturating_sub(start as u32)
+            .min(count as u32);
+        let prototype = cx.realm.intrinsic(Intrinsic::ArrayPrototype);
+        let result = cx
+            .heap
+            .alloc_array(Some(prototype), capacity)
+            .map_err(|error| error::heap_error(cx, error))?;
+        cx.heap.set_array_length(result, count as u32);
         let source = cx.heap.header(object).elements();
         let target = cx.heap.header(result).elements();
-        for offset in 0..count as u32 {
-            let value = cx.heap.values.get_or_empty(source, start as u32 + offset);
+        for offset in 0..capacity {
+            let value = cx.heap.values.get(source, start as u32 + offset);
             if !value.is_empty() {
                 cx.heap.values.set(target, offset, value);
             }

@@ -2008,3 +2008,20 @@ fn into_js_makes_javascript_values() {
     let failed: Result<i32, RuntimeError> = Err(RuntimeError::Invariant("x"));
     assert_eq!(failed.into_js(js), Err(RuntimeError::Invariant("x")));
 }
+
+#[test]
+fn slice_copies_beyond_initial_array_capacity_and_preserves_holes() {
+    let (_, context) = runtime();
+    let result = context
+        .eval(
+            r#"
+        const a = Array(65540).fill(12);
+        a[65538] = 42;
+        a.length = 200000;
+        const b = a.slice(2);
+        b.length === 199998 && b[65536] === 42 && b[65537] === 12 && !(65538 in b)
+    "#,
+        )
+        .unwrap();
+    assert_eq!(result, Value::Bool(true));
+}
