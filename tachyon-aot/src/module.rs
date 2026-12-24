@@ -3,7 +3,7 @@
 use std::fmt;
 
 use crate::ir::{
-    AbiSymbolId, Effects, FuncId, LocalId, SafepointId, ShapeDescId, Stmt, StringId, ValType,
+    AbiSymbolId, Effects, FuncId, LocalId, SafepointId, ShapeDescId, SoaId, Stmt, StringId, ValType,
 };
 
 /// Local variable or parameter declaration inside an `AotFunction`.
@@ -82,6 +82,13 @@ pub enum FunctionLowering {
     },
 }
 
+/// Stack/heap-managed Struct-of-Arrays buffer replacing a non-escaping array of uniform numeric objects.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SoaArrayDecl {
+    pub id: SoaId,
+    pub field_count: u32,
+}
+
 /// One JavaScript function (or top-level script entry) in an `AotModule`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AotFunction {
@@ -90,6 +97,7 @@ pub struct AotFunction {
     pub params: Vec<LocalId>,
     pub locals: Vec<LocalDecl>,
     pub upvalues: Vec<UpvalueDecl>,
+    pub soa_arrays: Vec<SoaArrayDecl>,
     pub return_type: ValType,
     pub lowering: FunctionLowering,
 }

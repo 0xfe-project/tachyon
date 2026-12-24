@@ -168,6 +168,10 @@ fn analyze_stmts(stmts: &[Stmt], strings: &[String], usage: &mut HashMap<LocalId
                 analyze_expr(index, strings, usage);
                 analyze_expr(value, strings, usage);
             }
+            StmtKind::SoaSet { index, value, .. } => {
+                analyze_expr(index, strings, usage);
+                analyze_expr(value, strings, usage);
+            }
         }
     }
 }
@@ -205,7 +209,9 @@ fn analyze_expr(expr: &Expr, strings: &[String], usage: &mut HashMap<LocalId, Us
         | ExprKind::Convert { arg, .. }
         | ExprKind::LenGet { container: arg }
         | ExprKind::NewTypedArray { arg, .. }
-        | ExprKind::NumStrLen { value: arg, .. } => analyze_expr(arg, strings, usage),
+        | ExprKind::NumStrLen { value: arg, .. }
+        | ExprKind::SoaGet { index: arg, .. } => analyze_expr(arg, strings, usage),
+        ExprKind::SoaReset { .. } | ExprKind::SoaLen { .. } => {}
         ExprKind::Binary { lhs, rhs, .. }
         | ExprKind::ElemGet {
             container: lhs,
@@ -255,7 +261,8 @@ fn analyze_expr(expr: &Expr, strings: &[String], usage: &mut HashMap<LocalId, Us
         | ExprKind::CallAbi { args, .. }
         | ExprKind::NewObj { values: args, .. }
         | ExprKind::NewArray { elements: args, .. }
-        | ExprKind::MakeClosure { captures: args, .. } => {
+        | ExprKind::MakeClosure { captures: args, .. }
+        | ExprKind::SoaPush { fields: args, .. } => {
             for a in args {
                 analyze_expr(a, strings, usage);
             }
@@ -422,6 +429,10 @@ fn rewrite_stmts(stmts: &mut [Stmt], strings: &[String], targets: &HashSet<Local
                 rewrite_expr(index, strings, targets);
                 rewrite_expr(value, strings, targets);
             }
+            StmtKind::SoaSet { index, value, .. } => {
+                rewrite_expr(index, strings, targets);
+                rewrite_expr(value, strings, targets);
+            }
         }
     }
 }
@@ -471,7 +482,9 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], targets: &HashSet<LocalId>)
         | ExprKind::Convert { arg, .. }
         | ExprKind::LenGet { container: arg }
         | ExprKind::NewTypedArray { arg, .. }
-        | ExprKind::NumStrLen { value: arg, .. } => rewrite_expr(arg, strings, targets),
+        | ExprKind::NumStrLen { value: arg, .. }
+        | ExprKind::SoaGet { index: arg, .. } => rewrite_expr(arg, strings, targets),
+        ExprKind::SoaReset { .. } | ExprKind::SoaLen { .. } => {}
         ExprKind::Binary { lhs, rhs, .. }
         | ExprKind::ElemGet {
             container: lhs,
@@ -526,7 +539,8 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], targets: &HashSet<LocalId>)
         | ExprKind::CallAbi { args, .. }
         | ExprKind::NewObj { values: args, .. }
         | ExprKind::NewArray { elements: args, .. }
-        | ExprKind::MakeClosure { captures: args, .. } => {
+        | ExprKind::MakeClosure { captures: args, .. }
+        | ExprKind::SoaPush { fields: args, .. } => {
             for a in args {
                 rewrite_expr(a, strings, targets);
             }

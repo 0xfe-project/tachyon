@@ -33,6 +33,10 @@ fn rewrite_stmt(stmt: &mut Stmt, strings: &[String], compiled: &[bool]) {
         | StmtKind::AssignGlobal { value: e, .. }
         | StmtKind::AssignUpvalue { value: e, .. }
         | StmtKind::Throw { value: e, .. } => rewrite_expr(e, strings, compiled),
+        StmtKind::SoaSet { index, value, .. } => {
+            rewrite_expr(index, strings, compiled);
+            rewrite_expr(value, strings, compiled);
+        }
         StmtKind::PropSet {
             object, key, value, ..
         } => {
@@ -297,6 +301,17 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool]) {
             rewrite_expr(index, strings, compiled);
             return;
         }
+        ExprKind::SoaPush { fields, .. } => {
+            for f in fields {
+                rewrite_expr(f, strings, compiled);
+            }
+            return;
+        }
+        ExprKind::SoaGet { index, .. } => {
+            rewrite_expr(index, strings, compiled);
+            return;
+        }
+        ExprKind::SoaReset { .. } | ExprKind::SoaLen { .. } => return,
         ExprKind::CallDynamic {
             callee,
             this_arg,

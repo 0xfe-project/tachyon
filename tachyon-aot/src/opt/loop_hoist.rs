@@ -10,8 +10,8 @@ use tachyon_frontend::TypedArrayKind;
 use std::collections::HashMap;
 
 use crate::ir::{
-    BinOp, Expr, ExprKind, HoistedContainer, HoistedObject, LocalId, PropKey, ShapeDescId, Stmt,
-    StmtKind, UnOp, ValType,
+    BinOp, ConstLit, ConvertOp, DenseAxpyHint, Expr, ExprKind, HoistedContainer, HoistedObject,
+    LocalId, PropKey, ShapeDescId, Stmt, StmtKind, UnOp, ValType,
 };
 use crate::module::{AotFunction, AotModule, FunctionLowering};
 
@@ -46,6 +46,7 @@ fn hoist_stmts(local_tys: &[ValType], stmts: &mut [Stmt], active: &mut HashSet<L
                 body,
                 hoisted_containers,
                 hoisted_objects,
+                dense_axpy,
                 ..
             } => {
                 let candidates = find_hoistable_containers(
@@ -65,6 +66,13 @@ fn hoist_stmts(local_tys: &[ValType], stmts: &mut [Stmt], active: &mut HashSet<L
                 for c in &candidates {
                     active.insert(c.local);
                 }
+                *dense_axpy = detect_dense_axpy(
+                    local_tys,
+                    cond.as_ref(),
+                    update.as_deref(),
+                    body,
+                    active,
+                );
                 hoist_stmts(local_tys, body, active);
                 if let Some(u) = update {
                     hoist_stmts(local_tys, u, active);
@@ -195,6 +203,9 @@ pub fn expr_may_call(e: &Expr) -> bool {
         } => expr_may_call(ptr) || expr_may_call(offset) || expr_may_call(value),
         ExprKind::NumStrLen { value, .. } => expr_may_call(value),
         ExprKind::NumStrCharCodeAt { value, index, .. } => expr_may_call(value) || expr_may_call(index),
+        ExprKind::SoaPush { fields, .. } => fields.iter().any(expr_may_call),
+        ExprKind::SoaGet { index, .. } => expr_may_call(index),
+        ExprKind::SoaReset { .. } | ExprKind::SoaLen { .. } => false,
         ExprKind::Const(_)
         | ExprKind::Local(_)
         | ExprKind::GlobalGet { .. }
@@ -210,6 +221,7 @@ pub fn stmt_may_call(s: &Stmt) -> bool {
         | StmtKind::AssignGlobal { value: e, .. }
         | StmtKind::AssignUpvalue { value: e, .. }
         | StmtKind::Throw { value: e, .. } => expr_may_call(e),
+        StmtKind::SoaSet { index, value, .. } => expr_may_call(index) || expr_may_call(value),
         StmtKind::PropSet {
             object, key, value, ..
         } => {
@@ -280,6 +292,10 @@ fn collect_containers_stmts(
             | StmtKind::AssignGlobal { value: e, .. }
             | StmtKind::AssignUpvalue { value: e, .. }
             | StmtKind::Throw { value: e, .. } => collect_containers_expr(e, out, seen),
+        StmtKind::SoaSet { index, value, .. } => {
+            collect_containers_expr(index, out, seen);
+            collect_containers_expr(value, out, seen);
+        }
             StmtKind::PropSet {
                 object, key, value, ..
             } => {
@@ -489,6 +505,10 @@ fn find_hoistable_objects(
                 | StmtKind::AssignGlobal { value: e, .. }
                 | StmtKind::AssignUpvalue { value: e, .. }
                 | StmtKind::Throw { value: e, .. } => walk_expr(e, objs, conflict),
+        StmtKind::SoaSet { index, value, .. } => {
+            walk_expr(index, objs, conflict);
+            walk_expr(value, objs, conflict);
+        }
                 StmtKind::PropSet {
                     object,
                     key,
@@ -586,3 +606,182 @@ fn find_hoistable_objects(
 
 #[allow(dead_code)]
 fn _assert_func_ref(_f: &AotFunction) {}
+
+fn unwrap_single_stmt(mut stmts: &[Stmt]) -> Option<&Stmt> {
+    loop {
+        if stmts.len() != 1 {
+            return None;
+        }
+        match &stmts[0].kind {
+            StmtKind::Block { label: None, body } => stmts = body,
+            _ => return Some(&stmts[0]),
+        }
+    }
+}
+
+fn is_const_one(e: &Expr) -> bool {
+    match e.kind {
+        ExprKind::Const(ConstLit::I32(1)) | ExprKind::Const(ConstLit::U32(1)) => true,
+        ExprKind::Const(ConstLit::F64(v)) => v == 1.0,
+        _ => false,
+    }
+}
+
+fn detect_dense_axpy(
+    local_tys: &[ValType],
+    cond: Option<&Expr>,
+    update: Option<&[Stmt]>,
+    body: &[Stmt],
+    active_containers: &HashSet<LocalId>,
+) -> Option<DenseAxpyHint> {
+    let cond = cond?;
+    let update = update?;
+    // cond: idx < limit  (with I32Lt or F64Lt)
+    let (idx_lid, limit) = match &cond.kind {
+        ExprKind::Binary {
+            op: BinOp::Lt,
+            lhs,
+            rhs,
+            ..
+        } => {
+            let ExprKind::Local(idx_lid) = lhs.kind else {
+                return None;
+            };
+            if local_tys.get(idx_lid.0 as usize) != Some(&ValType::I32) {
+                return None;
+            }
+            if !rhs.fx.is_pure() {
+                return None;
+            }
+            (idx_lid, rhs.clone())
+        }
+        _ => return None,
+    };
+    // update: idx = idx + 1
+    let upd_stmt = unwrap_single_stmt(update)?;
+    let StmtKind::AssignLocal {
+        local: upd_lid,
+        value: upd_val,
+    } = &upd_stmt.kind
+    else {
+        return None;
+    };
+    if *upd_lid != idx_lid {
+        return None;
+    }
+    match &upd_val.kind {
+        ExprKind::Binary {
+            op: BinOp::Add,
+            lhs,
+            rhs,
+            ..
+        } if matches!(lhs.kind, ExprKind::Local(l) if l == idx_lid) && is_const_one(rhs) => {}
+        _ => return None,
+    }
+    // body: single ElemSet { dst, idx, JsAdd(ElemGet(dst, idx), JsMul/F64Mul(scalar, ElemGet(src, idx))) }
+    let body_stmt = unwrap_single_stmt(body)?;
+    let StmtKind::ElemSet {
+        container,
+        index,
+        value,
+        typed: None,
+        ..
+    } = &body_stmt.kind
+    else {
+        return None;
+    };
+    let ExprKind::Local(dst) = container.kind else {
+        return None;
+    };
+    if !matches!(index.kind, ExprKind::Local(l) if l == idx_lid) {
+        return None;
+    }
+    if !active_containers.contains(&dst) {
+        return None;
+    }
+    fn strip_num_wrap(mut e: &Expr) -> &Expr {
+        loop {
+            match &e.kind {
+                ExprKind::Unary {
+                    op: UnOp::JsToNumber,
+                    arg,
+                    ..
+                }
+                | ExprKind::Convert {
+                    op: ConvertOp::BoxF64 | ConvertOp::UnboxF64,
+                    arg,
+                } => e = arg,
+                _ => return e,
+            }
+        }
+    }
+    let ExprKind::Binary {
+        op: BinOp::JsAdd | BinOp::Add,
+        lhs: add_lhs,
+        rhs: add_rhs,
+        ..
+    } = &strip_num_wrap(value).kind
+    else {
+        return None;
+    };
+    // lhs must be ElemGet(dst, idx)
+    match &strip_num_wrap(add_lhs).kind {
+        ExprKind::ElemGet {
+            container: c,
+            index: i,
+            typed: None,
+            ..
+        } if matches!(c.kind, ExprKind::Local(l) if l == dst)
+            && matches!(i.kind, ExprKind::Local(l) if l == idx_lid) => {}
+        _ => return None,
+    }
+    // rhs must be Mul(Local(scalar), ElemGet(src, idx)) or Mul(ElemGet(src, idx), Local(scalar))
+    let ExprKind::Binary {
+        op: BinOp::Mul,
+        lhs: mul_lhs,
+        rhs: mul_rhs,
+        ..
+    } = &strip_num_wrap(add_rhs).kind
+    else {
+        return None;
+    };
+    let mul_lhs = strip_num_wrap(mul_lhs);
+    let mul_rhs = strip_num_wrap(mul_rhs);
+    let extract_src = |e: &Expr| -> Option<LocalId> {
+        match &strip_num_wrap(e).kind {
+            ExprKind::ElemGet {
+                container: c,
+                index: i,
+                typed: None,
+                ..
+            } if matches!(i.kind, ExprKind::Local(l) if l == idx_lid) => {
+                if let ExprKind::Local(src) = c.kind {
+                    Some(src)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    };
+    let (scalar, src) = if let (ExprKind::Local(s), Some(src)) = (&mul_lhs.kind, extract_src(mul_rhs)) {
+        (*s, src)
+    } else if let (Some(src), ExprKind::Local(s)) = (extract_src(mul_lhs), &mul_rhs.kind) {
+        (*s, src)
+    } else {
+        return None;
+    };
+    if !active_containers.contains(&src) {
+        return None;
+    }
+    if scalar == idx_lid || scalar == dst || scalar == src {
+        return None;
+    }
+    Some(DenseAxpyHint {
+        idx: idx_lid,
+        limit,
+        dst,
+        src,
+        scalar,
+    })
+}

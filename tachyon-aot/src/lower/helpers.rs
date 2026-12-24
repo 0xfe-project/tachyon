@@ -280,6 +280,10 @@ pub(super) fn collect_referenced_globals_stmts(
             crate::ir::StmtKind::Throw { value, .. } => {
                 collect_referenced_globals_expr(value, strings, out);
             }
+            crate::ir::StmtKind::SoaSet { index, value, .. } => {
+                collect_referenced_globals_expr(index, strings, out);
+                collect_referenced_globals_expr(value, strings, out);
+            }
             crate::ir::StmtKind::Break { .. } | crate::ir::StmtKind::Continue { .. } => {}
         }
     }
@@ -426,6 +430,15 @@ pub(super) fn collect_referenced_globals_expr(
             collect_referenced_globals_expr(value, strings, out);
             collect_referenced_globals_expr(index, strings, out);
         }
+        crate::ir::ExprKind::SoaPush { fields, .. } => {
+            for f in fields {
+                collect_referenced_globals_expr(f, strings, out);
+            }
+        }
+        crate::ir::ExprKind::SoaGet { index, .. } => {
+            collect_referenced_globals_expr(index, strings, out);
+        }
+        crate::ir::ExprKind::SoaReset { .. } | crate::ir::ExprKind::SoaLen { .. } => {}
         _ => {}
     }
 }

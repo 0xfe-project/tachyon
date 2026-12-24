@@ -324,6 +324,9 @@ fn dump_stmt(out: &mut String, module: &AotModule, stmt: &Stmt, indent: usize) -
             }
             writeln!(out, "{pad}}}")
         }
+        StmtKind::SoaSet { soa, index, field, value } => {
+            writeln!(out, "{pad}soa{}[{}].f{field} = {}", soa.0, fmt_expr(module, index), fmt_expr(module, value))
+        }
         StmtKind::Throw { value, safepoint } => {
             writeln!(
                 out,
@@ -601,6 +604,15 @@ fn fmt_expr(module: &AotModule, expr: &Expr) -> String {
         ExprKind::NumStrCharCodeAt { value, index, .. } => {
             format!("NumStrCharCodeAt({}, {})", fmt_expr(module, value), fmt_expr(module, index))
         }
+        ExprKind::SoaPush { soa, fields } => {
+            let fs: Vec<String> = fields.iter().map(|f| fmt_expr(module, f)).collect();
+            format!("SoaPush(soa{}, [{}])", soa.0, fs.join(", "))
+        }
+        ExprKind::SoaGet { soa, index, field } => {
+            format!("SoaGet(soa{}, {}, f{field})", soa.0, fmt_expr(module, index))
+        }
+        ExprKind::SoaReset { soa } => format!("SoaReset(soa{})", soa.0),
+        ExprKind::SoaLen { soa } => format!("SoaLen(soa{})", soa.0)
     };
     format!("{core}:{}[{}]", expr.ty, expr.fx)
 }

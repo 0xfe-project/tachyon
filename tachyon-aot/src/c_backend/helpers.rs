@@ -155,6 +155,7 @@ pub(super) fn stmt_uses_this(s: &Stmt) -> bool {
         | StmtKind::AssignGlobal { value: e, .. }
         | StmtKind::AssignUpvalue { value: e, .. }
         | StmtKind::Throw { value: e, .. } => expr_uses_this(e),
+        StmtKind::SoaSet { index, value, .. } => expr_uses_this(index) || expr_uses_this(value),
         StmtKind::PropSet {
             object, key, value, ..
         } => {
@@ -287,7 +288,10 @@ pub(super) fn expr_uses_this(e: &Expr) -> bool {
             ptr, offset, value, ..
         } => expr_uses_this(ptr) || expr_uses_this(offset) || expr_uses_this(value),
         ExprKind::NumStrLen { value, .. } => expr_uses_this(value),
-        ExprKind::NumStrCharCodeAt { value, index, .. } => expr_uses_this(value) || expr_uses_this(index)
+        ExprKind::NumStrCharCodeAt { value, index, .. } => expr_uses_this(value) || expr_uses_this(index),
+        ExprKind::SoaPush { fields, .. } => fields.iter().any(expr_uses_this),
+        ExprKind::SoaGet { index, .. } => expr_uses_this(index),
+        ExprKind::SoaReset { .. } | ExprKind::SoaLen { .. } => false
     }
 }
 

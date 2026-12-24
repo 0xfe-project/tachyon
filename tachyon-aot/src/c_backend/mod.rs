@@ -406,6 +406,20 @@ impl<'a> CEmitter<'a> {
             "    TachyonAbiStatus_t _st = TACHYON_ABI_STATUS_OK;"
         )?;
 
+        // Declare escape-analyzed SoA buffers (stack-backed for <= 128 elements)
+        for soa in &func.soa_arrays {
+            writeln!(
+                self.out,
+                "    double _soa_inline_{}[{}U];",
+                soa.id.0,
+                128u32 * soa.field_count.max(1)
+            )?;
+            writeln!(
+                self.out,
+                "    TachyonSoaBuf _soa_{} = {{ _soa_inline_{}, 0U, TACHYON_SOA_INLINE_CAP, {}U, _soa_inline_{} }};",
+                soa.id.0, soa.id.0, soa.field_count.max(1), soa.id.0
+            )?;
+        }
         // Declare non-param scalar locals with safe initial values (JsVal locals live in _rslots[])
         for loc in &func.locals {
             if !loc.is_param && loc.ty != ValType::JsVal {
@@ -482,6 +496,9 @@ impl<'a> CEmitter<'a> {
 
         writeln!(self.out, "    goto L_fn_ret;")?;
         writeln!(self.out, "L_fn_ret:")?;
+        for soa in &func.soa_arrays {
+            writeln!(self.out, "    tachyon_soa_free(&_soa_{});", soa.id.0)?;
+        }
         if total_root_slots > 0 {
             writeln!(self.out, "    tachyon_shadow_pop(cx, &_rframe);")?;
         }
@@ -490,6 +507,9 @@ impl<'a> CEmitter<'a> {
         }
         writeln!(self.out, "    return TACHYON_ABI_STATUS_OK;")?;
         writeln!(self.out, "L_fn_err:")?;
+        for soa in &func.soa_arrays {
+            writeln!(self.out, "    tachyon_soa_free(&_soa_{});", soa.id.0)?;
+        }
         if total_root_slots > 0 {
             writeln!(self.out, "    tachyon_shadow_pop(cx, &_rframe);")?;
         }

@@ -142,6 +142,10 @@ pub type FX = Effects;
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct LocalId(pub u32);
 
+/// Identifier for an escape-analyzed non-escaping SoA (Struct-of-Arrays) buffer in a function.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd)]
+pub struct SoaId(pub u32);
+
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct FuncId(pub u32);
 
@@ -390,6 +394,17 @@ pub struct HoistedObject {
     pub local: LocalId,
     pub shape: ShapeDescId,
     pub min_slots: u32,
+}
+
+/// Vectorizable dense f64 AXPY loop hint:
+/// `for (; idx < limit; idx += 1) { dst[idx] = dst[idx] + scalar * src[idx]; }`
+#[derive(Clone, Debug, PartialEq)]
+pub struct DenseAxpyHint {
+    pub idx: LocalId,
+    pub limit: Box<Expr>,
+    pub dst: LocalId,
+    pub src: LocalId,
+    pub scalar: LocalId,
 }
 
 /// Property access key: static interned name or computed expression.

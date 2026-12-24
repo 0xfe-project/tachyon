@@ -5,7 +5,7 @@ use tachyon_frontend::TypedArrayKind;
 use super::fold::{const_truthiness, fold_binary, fold_convert, fold_unary};
 use super::types::{
     AbiSymbolId, ArrayHoMethod, BinOp, ConstLit, ConvertOp, Effects, FuncId, LocalId, PropKey,
-    RawScalarKind,
+    RawScalarKind, SoaId,
     SafepointId, ShapeDescId, ShapeSlotHint, StringId, UnOp, ValType,
 };
 
@@ -168,6 +168,25 @@ pub enum ExprKind {
         value: Box<Expr>,
         index: Box<Expr>,
         safepoint: Option<SafepointId>,
+    },
+    /// Push one unboxed numeric record onto an escape-analyzed SoA buffer, returning new length.
+    SoaPush {
+        soa: SoaId,
+        fields: Vec<Expr>,
+    },
+    /// Read field `field` at `index` from an escape-analyzed SoA buffer (unboxed F64).
+    SoaGet {
+        soa: SoaId,
+        index: Box<Expr>,
+        field: u32,
+    },
+    /// Reset an escape-analyzed SoA buffer length to 0 (re-initialization of `[]`).
+    SoaReset {
+        soa: SoaId,
+    },
+    /// Current length of an escape-analyzed SoA buffer (unboxed I32).
+    SoaLen {
+        soa: SoaId,
     },
 }
 

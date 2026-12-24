@@ -15,7 +15,8 @@ impl<'a> CEmitter<'a> {
         writeln!(self.out, "#include <stddef.h>")?;
         writeln!(self.out, "#include <stdint.h>")?;
         writeln!(self.out, "#include <stdio.h>")?;
-        writeln!(self.out, "#include <string.h>")?;
+        writeln!(self.out, "#include <stdlib.h>
+#include <string.h>")?;
         writeln!(self.out, "#include \"tachyon_abi_v1.h\"\n")?;
 
         writeln!(self.out, "#ifndef TACHYON_GC_STRESS_INTERVAL")?;
@@ -86,6 +87,9 @@ static inline uint64_t tachyon_box_bool(int32_t b) {
 }
 
 static inline int32_t tachyon_to_i32(double d) {
+    if (__builtin_expect(d >= -2147483648.0 && d <= 2147483647.0, 1)) {
+        return (int32_t)d;
+    }
     if (!isfinite(d) || d == 0.0) return 0;
     double t = trunc(d);
     double m = fmod(t, 4294967296.0);
@@ -153,6 +157,40 @@ static inline bool tachyon_i32_dec_char_code_at(const void *cx, double d, double
         *out_code = (double)buf[p + pos];
     }
     return true;
+}
+
+#define TACHYON_SOA_INLINE_CAP 128U
+
+typedef struct TachyonSoaBuf {
+    double *data;
+    uint32_t len;
+    uint32_t cap;
+    uint32_t fields;
+    double *inline_ptr;
+} TachyonSoaBuf;
+
+static inline void tachyon_soa_grow(TachyonSoaBuf *b) {
+    uint32_t new_cap = (b->cap == 0U) ? 256U : (b->cap * 2U);
+    size_t new_bytes = (size_t)new_cap * (size_t)b->fields * sizeof(double);
+    double *nd = (double *)malloc(new_bytes);
+    if (!nd) abort();
+    if (b->len > 0U) {
+        for (uint32_t f = 0U; f < b->fields; f++) {
+            memcpy(nd + (size_t)f * (size_t)new_cap,
+                   b->data + (size_t)f * (size_t)b->cap,
+                   (size_t)b->len * sizeof(double));
+        }
+    }
+    if (b->data != b->inline_ptr) free(b->data);
+    b->data = nd;
+    b->cap = new_cap;
+}
+
+static inline void tachyon_soa_free(TachyonSoaBuf *b) {
+    if (b->data != NULL && b->data != b->inline_ptr) {
+        free(b->data);
+        b->data = b->inline_ptr;
+    }
 }
 
 static inline double tachyon_fmod_fast(double a, double b) {

@@ -483,6 +483,10 @@ fn annotate_stmt(
             }
         }
         StmtKind::Throw { value, .. } => annotate_expr(value, shapes, known_shapes),
+        StmtKind::SoaSet { index, value, .. } => {
+            annotate_expr(index, shapes, known_shapes);
+            annotate_expr(value, shapes, known_shapes);
+        }
         StmtKind::Break { .. } | StmtKind::Continue { .. } => {}
     }
 }
@@ -641,6 +645,13 @@ fn annotate_expr(
             annotate_expr(value, shapes, known_shapes);
             annotate_expr(index, shapes, known_shapes);
         }
+        ExprKind::SoaPush { fields, .. } => {
+            for f in fields {
+                annotate_expr(f, shapes, known_shapes);
+            }
+        }
+        ExprKind::SoaGet { index, .. } => annotate_expr(index, shapes, known_shapes),
+        ExprKind::SoaReset { .. } | ExprKind::SoaLen { .. } => {}
     }
 }
 

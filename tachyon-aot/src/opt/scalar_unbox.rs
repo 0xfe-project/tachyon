@@ -341,6 +341,10 @@ fn rewrite_stmt(stmt: &mut Stmt, promoted: &HashSet<LocalId>) {
             }
         }
         StmtKind::Throw { value, .. } => rewrite_expr(value, promoted),
+        StmtKind::SoaSet { index, value, .. } => {
+            rewrite_expr(index, promoted);
+            rewrite_expr(value, promoted);
+        }
         StmtKind::Break { .. } | StmtKind::Continue { .. } => {}
     }
 }
@@ -499,6 +503,17 @@ fn rewrite_expr(expr: &mut Expr, promoted: &HashSet<LocalId>) {
             rewrite_expr(index, promoted);
             return;
         }
+        ExprKind::SoaPush { fields, .. } => {
+            for f in fields {
+                rewrite_expr(f, promoted);
+            }
+            return;
+        }
+        ExprKind::SoaGet { index, .. } => {
+            rewrite_expr(index, promoted);
+            return;
+        }
+        ExprKind::SoaReset { .. } | ExprKind::SoaLen { .. } => return,
     }
 
     simplify_expr_node(expr);

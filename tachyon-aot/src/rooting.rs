@@ -167,6 +167,10 @@ fn assign_safepoints_stmt(stmt: &mut Stmt, abi_may_gc: &[bool], next_id: &mut u3
             assign_safepoints_expr(value, abi_may_gc, next_id);
             *safepoint = Some(alloc_sp(next_id));
         }
+        StmtKind::SoaSet { index, value, .. } => {
+            assign_safepoints_expr(index, abi_may_gc, next_id);
+            assign_safepoints_expr(value, abi_may_gc, next_id);
+        }
     }
 }
 
@@ -395,6 +399,13 @@ fn assign_safepoints_expr(expr: &mut Expr, abi_may_gc: &[bool], next_id: &mut u3
             assign_safepoints_expr(index, abi_may_gc, next_id);
             *safepoint = Some(alloc_sp(next_id));
         }
+        ExprKind::SoaPush { fields, .. } => {
+            for f in fields {
+                assign_safepoints_expr(f, abi_may_gc, next_id);
+            }
+        }
+        ExprKind::SoaGet { index, .. } => assign_safepoints_expr(index, abi_may_gc, next_id),
+        ExprKind::SoaReset { .. } | ExprKind::SoaLen { .. } => {}
     }
 }
 
@@ -569,6 +580,10 @@ fn analyze_stmt_backward(
         StmtKind::Throw { value, safepoint } => {
             record_sp(*safepoint, live, live_at_sp);
             analyze_expr_backward(value, locals_jsval, live, live_at_sp);
+        }
+        StmtKind::SoaSet { index, value, .. } => {
+            analyze_expr_backward(value, locals_jsval, live, live_at_sp);
+            analyze_expr_backward(index, locals_jsval, live, live_at_sp);
         }
     }
 }
@@ -787,5 +802,12 @@ fn analyze_expr_backward(
             analyze_expr_backward(index, locals_jsval, live, live_at_sp);
             analyze_expr_backward(value, locals_jsval, live, live_at_sp);
         }
+        ExprKind::SoaPush { fields, .. } => {
+            for f in fields.iter().rev() {
+                analyze_expr_backward(f, locals_jsval, live, live_at_sp);
+            }
+        }
+        ExprKind::SoaGet { index, .. } => analyze_expr_backward(index, locals_jsval, live, live_at_sp),
+        ExprKind::SoaReset { .. } | ExprKind::SoaLen { .. } => {}
     }
 }

@@ -189,6 +189,10 @@ fn devirt_stmts(stmts: &mut [Stmt], devirt: &HashMap<LocalId, (FuncId, ValType)>
             | StmtKind::AssignGlobal { value: e, .. }
             | StmtKind::AssignUpvalue { value: e, .. }
             | StmtKind::Throw { value: e, .. } => devirt_expr(e, devirt),
+        StmtKind::SoaSet { index, value, .. } => {
+            devirt_expr(index, devirt);
+            devirt_expr(value, devirt);
+        }
             StmtKind::PropSet {
                 object, key, value, ..
             } => {
@@ -404,6 +408,17 @@ fn devirt_expr(expr: &mut Expr, devirt: &HashMap<LocalId, (FuncId, ValType)>) {
             devirt_expr(index, devirt);
             return;
         }
+        ExprKind::SoaPush { fields, .. } => {
+            for f in fields {
+                devirt_expr(f, devirt);
+            }
+            return;
+        }
+        ExprKind::SoaGet { index, .. } => {
+            devirt_expr(index, devirt);
+            return;
+        }
+        ExprKind::SoaReset { .. } | ExprKind::SoaLen { .. } => return,
         ExprKind::CallDynamic {
             callee,
             this_arg,

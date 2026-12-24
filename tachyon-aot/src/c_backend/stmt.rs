@@ -360,6 +360,7 @@ impl<'a> CEmitter<'a> {
                 body,
                 hoisted_containers,
                 hoisted_objects,
+                dense_axpy,
             } => {
                 let candidates: Vec<_> = hoisted_containers
                     .iter()
@@ -431,6 +432,78 @@ impl<'a> CEmitter<'a> {
                 for (lid, fo) in &obj_bindings {
                     ctx.fast_objects.insert(*lid, fo.clone());
                 }
+                let mut axpy_done_lbl = None;
+                if let Some(axpy) = dense_axpy
+                    && let Some(dst_fb) = ctx.fast_arrays.get(&axpy.dst).cloned()
+                    && let Some(src_fb) = ctx.fast_arrays.get(&axpy.src).cloned()
+                    && dst_fb.typed.is_none()
+                    && src_fb.typed.is_none()
+                {
+                    let lim_v = self.emit_expr(ctx, &axpy.limit, indent)?;
+                    let lim_i = self.emit_coerce(ctx, &lim_v, axpy.limit.ty, ValType::I32, indent)?;
+                    let idx_l = ctx.local_expr(axpy.idx);
+                    let sc_l = ctx.local_expr(axpy.scalar);
+                    let sc_ty = ctx.func.locals[axpy.scalar.0 as usize].ty;
+                    let done_lbl = self.fresh_lbl("axpy_done");
+                    let sc_tmp = self.fresh_tmp("axpy_s");
+                    let ok_tmp = self.fresh_tmp("axpy_ok");
+                    let k_tmp = self.fresh_tmp("axpy_k");
+                    let mut sc_ok = String::new();
+                    match sc_ty {
+                        ValType::F64 => {
+                            writeln!(self.out, "{pad}double {sc_tmp} = ({sc_l});")?;
+                            sc_ok = format!("isfinite({sc_tmp})");
+                        }
+                        ValType::I32 | ValType::U32 => {
+                            writeln!(self.out, "{pad}double {sc_tmp} = (double)({sc_l});")?;
+                            sc_ok = "1".to_owned();
+                        }
+                        ValType::JsVal => {
+                            writeln!(self.out, "{pad}double {sc_tmp} = ({sc_l} < TACHYON_BOXED_MIN) ? tachyon_raw_double({sc_l}) : NAN;")?;
+                            sc_ok = format!("(({sc_l} & 0x7FF0000000000000ULL) != 0x7FF0000000000000ULL)");
+                        }
+                        _ => {
+                            writeln!(self.out, "{pad}double {sc_tmp} = NAN;")?;
+                            sc_ok = "0".to_owned();
+                        }
+                    }
+                    writeln!(
+                        self.out,
+                        "{pad}if (__builtin_expect({idx_l} >= 0 && {lim_i} > {idx_l} && {dst_fb_ptr} != NULL && {src_fb_ptr} != NULL && {dst_fb_ptr} != {src_fb_ptr} && (uint32_t){lim_i} <= {dst_fb_len} && (uint32_t){lim_i} <= {src_fb_len} && {sc_ok}, 1)) {{",
+                        dst_fb_ptr = dst_fb.ptr_var,
+                        src_fb_ptr = src_fb.ptr_var,
+                        dst_fb_len = dst_fb.len_var,
+                        src_fb_len = src_fb.len_var,
+                    )?;
+                    writeln!(self.out, "{pad}    int {ok_tmp} = 1;")?;
+                    writeln!(self.out, "{pad}    for (int32_t {k_tmp} = {idx_l}; {k_tmp} < {lim_i}; {k_tmp}++) {{")?;
+                    writeln!(
+                        self.out,
+                        "{pad}        if (((({dp}[(uint32_t){k_tmp}] & 0x7FF0000000000000ULL) == 0x7FF0000000000000ULL) | (({sp}[(uint32_t){k_tmp}] & 0x7FF0000000000000ULL) == 0x7FF0000000000000ULL))) {{ {ok_tmp} = 0; break; }}",
+                        dp = dst_fb.ptr_var,
+                        sp = src_fb.ptr_var,
+                    )?;
+                    writeln!(self.out, "{pad}    }}")?;
+                    writeln!(self.out, "{pad}    if (__builtin_expect({ok_tmp}, 1)) {{")?;
+                    writeln!(
+                        self.out,
+                        "{pad}        double *__restrict _ax_d = (double *){dp};",
+                        dp = dst_fb.ptr_var,
+                    )?;
+                    writeln!(
+                        self.out,
+                        "{pad}        const double *__restrict _ax_b = (const double *){sp};",
+                        sp = src_fb.ptr_var,
+                    )?;
+                    writeln!(self.out, "{pad}        for (int32_t {k_tmp} = {idx_l}; {k_tmp} < {lim_i}; {k_tmp}++) {{")?;
+                    writeln!(self.out, "{pad}            _ax_d[(uint32_t){k_tmp}] = _ax_d[(uint32_t){k_tmp}] + {sc_tmp} * _ax_b[(uint32_t){k_tmp}];")?;
+                    writeln!(self.out, "{pad}        }}")?;
+                    writeln!(self.out, "{pad}        {idx_l} = {lim_i};")?;
+                    writeln!(self.out, "{pad}        goto {done_lbl};")?;
+                    writeln!(self.out, "{pad}    }}")?;
+                    writeln!(self.out, "{pad}}}")?;
+                    axpy_done_lbl = Some(done_lbl);
+                }
                 self.emit_loop_body(
                     ctx,
                     *label,
@@ -439,6 +512,9 @@ impl<'a> CEmitter<'a> {
                     body,
                     indent,
                 )?;
+                if let Some(done_lbl) = axpy_done_lbl {
+                    writeln!(self.out, "{done_lbl}: ;")?;
+                }
                 for (lid, _) in &bindings {
                     ctx.fast_arrays.remove(lid);
                 }
@@ -589,6 +665,22 @@ impl<'a> CEmitter<'a> {
                 self.emit_err_jump(ctx, indent + 1)?;
                 writeln!(self.out, "{pad}}}")?;
                 writeln!(self.out, "{end_lbl}: ;")?;
+            }
+            StmtKind::SoaSet {
+                soa,
+                index,
+                field,
+                value,
+            } => {
+                let iv = self.emit_expr(ctx, index, indent)?;
+                let ii = self.emit_coerce(ctx, &iv, index.ty, ValType::I32, indent)?;
+                let vv = self.emit_expr(ctx, value, indent)?;
+                let vf = self.emit_coerce(ctx, &vv, value.ty, ValType::F64, indent)?;
+                writeln!(
+                    self.out,
+                    "{pad}if (__builtin_expect((uint32_t)({ii}) < _soa_{0}.len, 1)) {{ _soa_{0}.data[(size_t){field}U * (size_t)_soa_{0}.cap + (uint32_t)({ii})] = {vf}; }}",
+                    soa.0
+                )?;
             }
             StmtKind::Throw { value, .. } => {
                 let v = self.emit_expr(ctx, value, indent)?;

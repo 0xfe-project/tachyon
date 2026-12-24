@@ -144,6 +144,10 @@ fn collect_closure_targets_stmt(stmt: &Stmt, out: &mut Vec<FuncId>) {
         | StmtKind::AssignUpvalue { value: expr, .. }
         | StmtKind::Return { value: Some(expr) }
         | StmtKind::Throw { value: expr, .. } => collect_closure_targets_expr(expr, out),
+        StmtKind::SoaSet { index, value, .. } => {
+            collect_closure_targets_expr(index, out);
+            collect_closure_targets_expr(value, out);
+        }
         StmtKind::PropSet {
             object, key, value, ..
         } => {
@@ -362,6 +366,13 @@ fn collect_closure_targets_expr(expr: &Expr, out: &mut Vec<FuncId>) {
             collect_closure_targets_expr(value, out);
             collect_closure_targets_expr(index, out);
         }
+        ExprKind::SoaPush { fields, .. } => {
+            for f in fields {
+                collect_closure_targets_expr(f, out);
+            }
+        }
+        ExprKind::SoaGet { index, .. } => collect_closure_targets_expr(index, out),
+        ExprKind::SoaReset { .. } | ExprKind::SoaLen { .. } => {}
     }
 }
 
@@ -474,6 +485,7 @@ impl<'a> ModuleLowerer<'a> {
             params: Vec::new(),
             locals: Vec::new(),
             upvalues: Vec::new(),
+            soa_arrays: Vec::new(),
             return_type,
             lowering: FunctionLowering::Compiled {
                 body: Vec::new(),

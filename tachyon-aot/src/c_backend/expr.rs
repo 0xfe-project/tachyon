@@ -408,7 +408,11 @@ impl<'a> CEmitter<'a> {
                         writeln!(self.out, "{pad}double {dst} = (double)({a});")?
                     }
                     ConvertOp::F64ToI32 => {
-                        writeln!(self.out, "{pad}int32_t {dst} = tachyon_to_i32({a});")?
+                        if arg.ty == ValType::I32 {
+                            writeln!(self.out, "{pad}int32_t {dst} = ({a});")?
+                        } else {
+                            writeln!(self.out, "{pad}int32_t {dst} = tachyon_to_i32({a});")?
+                        }
                     }
                     ConvertOp::F64ToU32 => {
                         writeln!(self.out, "{pad}uint32_t {dst} = tachyon_to_u32({a});")?
@@ -431,20 +435,31 @@ impl<'a> CEmitter<'a> {
                     ConvertOp::BoxBool => {
                         writeln!(self.out, "{pad}uint64_t {dst} = tachyon_box_bool({a});")?
                     }
-                    ConvertOp::UnboxI32 => {
-                        writeln!(
-                            self.out,
-                            "{pad}int32_t {dst} = tachyon_unbox_i32_fast(cx, {a}, &_st);"
-                        )?;
-                        self.emit_err_jump(ctx, indent)?;
-                    }
-                    ConvertOp::UnboxF64 => {
-                        writeln!(
-                            self.out,
-                            "{pad}double {dst} = tachyon_unbox_f64_fast(cx, {a}, &_st);"
-                        )?;
-                        self.emit_err_jump(ctx, indent)?;
-                    }
+                    ConvertOp::UnboxI32 => match arg.ty {
+                        ValType::I32 => writeln!(self.out, "{pad}int32_t {dst} = ({a});")?,
+                        ValType::U32 => writeln!(self.out, "{pad}int32_t {dst} = (int32_t)({a});")?,
+                        ValType::F64 => writeln!(self.out, "{pad}int32_t {dst} = tachyon_to_i32({a});")?,
+                        _ => {
+                            writeln!(
+                                self.out,
+                                "{pad}int32_t {dst} = tachyon_unbox_i32_fast(cx, {a}, &_st);"
+                            )?;
+                            self.emit_err_jump(ctx, indent)?;
+                        }
+                    },
+                    ConvertOp::UnboxF64 => match arg.ty {
+                        ValType::F64 => writeln!(self.out, "{pad}double {dst} = ({a});")?,
+                        ValType::I32 | ValType::U32 => {
+                            writeln!(self.out, "{pad}double {dst} = (double)({a});")?
+                        }
+                        _ => {
+                            writeln!(
+                                self.out,
+                                "{pad}double {dst} = tachyon_unbox_f64_fast(cx, {a}, &_st);"
+                            )?;
+                            self.emit_err_jump(ctx, indent)?;
+                        }
+                    },
                     ConvertOp::UnboxBool => {
                         writeln!(
                             self.out,
@@ -2036,6 +2051,51 @@ impl<'a> CEmitter<'a> {
                 self.emit_root_exit(ctx, mark, indent + 1)?;
                 self.emit_err_jump(ctx, indent + 1)?;
                 writeln!(self.out, "{pad}}}")?;
+                self.emit_coerce(ctx, &dst, ValType::F64, expr.ty, indent)
+            }
+            ExprKind::SoaReset { soa } => {
+                writeln!(self.out, "{pad}_soa_{}.len = 0U;", soa.0)?;
+                Ok("0".to_owned())
+            }
+            ExprKind::SoaLen { soa } => {
+                let dst = self.fresh_tmp("soaln");
+                writeln!(self.out, "{pad}int32_t {dst} = (int32_t)_soa_{}.len;", soa.0)?;
+                self.emit_coerce(ctx, &dst, ValType::I32, expr.ty, indent)
+            }
+            ExprKind::SoaPush { soa, fields } => {
+                let mut fvals = Vec::with_capacity(fields.len());
+                for f in fields {
+                    let v = self.emit_expr(ctx, f, indent)?;
+                    let vf = self.emit_coerce(ctx, &v, f.ty, ValType::F64, indent)?;
+                    fvals.push(vf);
+                }
+                let idx_var = self.fresh_tmp("soai");
+                writeln!(
+                    self.out,
+                    "{pad}if (__builtin_expect(_soa_{0}.len >= _soa_{0}.cap, 0)) tachyon_soa_grow(&_soa_{0});",
+                    soa.0
+                )?;
+                writeln!(self.out, "{pad}uint32_t {idx_var} = _soa_{0}.len++;", soa.0)?;
+                for (fi, fv) in fvals.iter().enumerate() {
+                    writeln!(
+                        self.out,
+                        "{pad}_soa_{0}.data[(size_t){fi}U * (size_t)_soa_{0}.cap + {idx_var}] = {fv};",
+                        soa.0
+                    )?;
+                }
+                let nlen = self.fresh_tmp("soalen");
+                writeln!(self.out, "{pad}int32_t {nlen} = (int32_t)_soa_{0}.len;", soa.0)?;
+                self.emit_coerce(ctx, &nlen, ValType::I32, expr.ty, indent)
+            }
+            ExprKind::SoaGet { soa, index, field } => {
+                let iv = self.emit_expr(ctx, index, indent)?;
+                let ii = self.emit_coerce(ctx, &iv, index.ty, ValType::I32, indent)?;
+                let dst = self.fresh_tmp("soag");
+                writeln!(
+                    self.out,
+                    "{pad}double {dst} = (__builtin_expect((uint32_t)({ii}) < _soa_{0}.len, 1)) ? _soa_{0}.data[(size_t){field}U * (size_t)_soa_{0}.cap + (uint32_t)({ii})] : NAN;",
+                    soa.0
+                )?;
                 self.emit_coerce(ctx, &dst, ValType::F64, expr.ty, indent)
             }
         }

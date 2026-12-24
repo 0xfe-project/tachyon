@@ -286,6 +286,10 @@ fn inline_in_stmts(
                 }
             }
             StmtKind::Break { .. } | StmtKind::Continue { .. } => {}
+            StmtKind::SoaSet { index, value, .. } => {
+                inline_in_expr(index, caller_id, candidates, locals, &mut pre);
+                inline_in_expr(value, caller_id, candidates, locals, &mut pre);
+            }
         }
         out.extend(pre);
         out.push(stmt);

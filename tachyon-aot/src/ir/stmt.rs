@@ -3,7 +3,7 @@
 use tachyon_frontend::TypedArrayKind;
 
 use super::expr::Expr;
-use super::types::{Effects, HoistedContainer, HoistedObject, LabelId, LocalId, PropKey, SafepointId, ShapeSlotHint, StringId};
+use super::types::{DenseAxpyHint, Effects, HoistedContainer, HoistedObject, LabelId, LocalId, PropKey, SafepointId, ShapeSlotHint, SoaId, StringId};
 
 /// One `case` arm inside a structured `Switch` statement.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +66,7 @@ pub enum StmtKind {
         body: Vec<Stmt>,
         hoisted_containers: Vec<HoistedContainer>,
         hoisted_objects: Vec<HoistedObject>,
+        dense_axpy: Option<DenseAxpyHint>,
     },
     Switch {
         label: Option<LabelId>,
@@ -91,6 +92,13 @@ pub enum StmtKind {
     Throw {
         value: Expr,
         safepoint: Option<SafepointId>,
+    },
+    /// Write unboxed F64 `value` into field `field` at `index` of an escape-analyzed SoA buffer.
+    SoaSet {
+        soa: SoaId,
+        index: Expr,
+        field: u32,
+        value: Expr,
     },
 }
 
@@ -224,6 +232,7 @@ impl Stmt {
                 body,
                 hoisted_containers: Vec::new(),
                 hoisted_objects: Vec::new(),
+                dense_axpy: None,
             },
             fx,
         }

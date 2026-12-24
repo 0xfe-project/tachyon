@@ -11,6 +11,7 @@ pub mod int_loop;
 pub mod loop_hoist;
 pub mod scalar_unbox;
 pub mod shape_prop;
+pub mod soa_escape;
 
 use crate::module::AotModule;
 
@@ -20,6 +21,7 @@ pub fn optimize_module(module: &mut AotModule) {
     builtin_fastpath::run(module);
     inline::run(module);
     escape::run(module);
+    soa_escape::run(module);
     scalar_unbox::run(module);
     int_loop::run(module);
     shape_prop::run(module);
