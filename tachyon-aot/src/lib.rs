@@ -8,6 +8,7 @@ pub mod driver;
 pub mod ir;
 pub mod lower;
 pub mod module;
+pub mod opt;
 pub mod rooting;
 
 pub use backend::{AotBackend, CompileError, TextDumpBackend, compile_with_backend};

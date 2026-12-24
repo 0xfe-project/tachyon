@@ -1,0 +1,476 @@
+//! Statement lowering for `FnLowerer`.
+
+use tachyon_frontend::syntax::{
+    AssignmentOperator, AssignmentTarget, BindingPatternKind, Expression, ForStatementInit,
+    SimpleAssignmentTarget, Statement, UpdateOperator, VariableDeclaration,
+    VariableDeclarationKind,
+};
+
+use tachyon_frontend::{TsTypeHint, TypedArrayKind};
+
+use crate::ir::{BinOp, Expr, LabelId, PropKey, Stmt, SwitchCase, UnOp, ValType};
+use crate::module::FallbackReason;
+
+use super::helpers::{apply_compound_assign, binding_val_type, coerce_expr, to_f64_expr};
+use super::{FnLowerer, ModuleLowerer};
+
+impl FnLowerer {
+    pub(super) fn lower_stmt(
+        &mut self,
+        m: &mut ModuleLowerer<'_>,
+        stmt: &Statement,
+    ) -> Result<Vec<Stmt>, FallbackReason> {
+        match stmt {
+            Statement::EmptyStatement(_) => Ok(Vec::new()),
+            Statement::BlockStatement(block) => {
+                let mut body = Vec::new();
+                for s in &block.body {
+                    body.append(&mut self.lower_stmt(m, s)?);
+                }
+                Ok(vec![Stmt::block(None, body)])
+            }
+            Statement::VariableDeclaration(decl) => self.lower_var_decl(m, decl),
+            Statement::ExpressionStatement(es) => match &es.expression {
+                Expression::AssignmentExpression(a) => Ok(vec![self.lower_assign_stmt(m, a)?]),
+                Expression::UpdateExpression(u) => Ok(vec![self.lower_update_stmt(m, u)?]),
+                other => Ok(vec![Stmt::expr(self.lower_expr(m, other)?)]),
+            },
+            Statement::IfStatement(if_stmt) => {
+                let cond = self.lower_truthy(m, &if_stmt.test)?;
+                let then_body = self.lower_stmt(m, &if_stmt.consequent)?;
+                let else_body = match &if_stmt.alternate {
+                    Some(alt) => Some(self.lower_stmt(m, alt)?),
+                    None => None,
+                };
+                Ok(vec![Stmt::if_stmt(cond, then_body, else_body)])
+            }
+            Statement::WhileStatement(w) => {
+                let cond = self.lower_truthy(m, &w.test)?;
+                let body = self.lower_stmt(m, &w.body)?;
+                Ok(vec![Stmt::loop_stmt(None, Some(cond), None, body)])
+            }
+            Statement::DoWhileStatement(dw) => {
+                let mut body = self.lower_stmt(m, &dw.body)?;
+                let cond = self.lower_truthy(m, &dw.test)?;
+                let neg = Expr::unary(UnOp::Not, ValType::I32, cond);
+                body.push(Stmt::if_stmt(neg, vec![Stmt::break_stmt(None)], None));
+                Ok(vec![Stmt::loop_stmt(None, None, None, body)])
+            }
+            Statement::ForStatement(f) => {
+                let mut out = Vec::new();
+                if let Some(init) = &f.init {
+                    match init {
+                        ForStatementInit::VariableDeclaration(vd) => {
+                            out.append(&mut self.lower_var_decl(m, vd)?);
+                        }
+                        _ => {
+                            if let Some(e) = init.as_expression() {
+                                let lowered = self.lower_expr(m, e)?;
+                                out.push(Stmt::expr(lowered));
+                            }
+                        }
+                    }
+                }
+                let cond = match &f.test {
+                    Some(t) => Some(self.lower_truthy(m, t)?),
+                    None => None,
+                };
+                let update = match &f.update {
+                    Some(Expression::AssignmentExpression(a)) => {
+                        Some(vec![self.lower_assign_stmt(m, a)?])
+                    }
+                    Some(Expression::UpdateExpression(u)) => {
+                        Some(vec![self.lower_update_stmt(m, u)?])
+                    }
+                    Some(u) => Some(vec![Stmt::expr(self.lower_expr(m, u)?)]),
+                    None => None,
+                };
+                let body = self.lower_stmt(m, &f.body)?;
+                out.push(Stmt::loop_stmt(None, cond, update, body));
+                Ok(out)
+            }
+            Statement::SwitchStatement(sw) => {
+                let subject = self.lower_expr(m, &sw.discriminant)?;
+                let mut cases = Vec::new();
+                let mut default_body = None;
+                for c in &sw.cases {
+                    let mut body = Vec::new();
+                    for s in &c.consequent {
+                        body.append(&mut self.lower_stmt(m, s)?);
+                    }
+                    if let Some(test) = &c.test {
+                        let test_expr = self.lower_expr(m, test)?;
+                        cases.push(SwitchCase {
+                            test: test_expr,
+                            body,
+                        });
+                    } else {
+                        default_body = Some(body);
+                    }
+                }
+                Ok(vec![Stmt::switch_stmt(None, subject, cases, default_body)])
+            }
+            Statement::LabeledStatement(labeled) => {
+                let label_id = LabelId(self.next_label);
+                self.next_label += 1;
+                let label_name = labeled.label.name.to_string();
+                self.labels.insert(label_name.clone(), label_id);
+                let mut inner = self.lower_stmt(m, &labeled.body)?;
+                self.labels.remove(&label_name);
+                if inner.len() == 1 {
+                    match &mut inner[0].kind {
+                        crate::ir::StmtKind::Loop { label, .. }
+                        | crate::ir::StmtKind::Switch { label, .. }
+                        | crate::ir::StmtKind::Block { label, .. } => {
+                            *label = Some(label_id);
+                            return Ok(inner);
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(vec![Stmt::block(Some(label_id), inner)])
+            }
+            Statement::BreakStatement(b) => {
+                let label = b
+                    .label
+                    .as_ref()
+                    .and_then(|l| self.labels.get(l.name.as_str()).copied());
+                Ok(vec![Stmt::break_stmt(label)])
+            }
+            Statement::ContinueStatement(c) => {
+                let label = c
+                    .label
+                    .as_ref()
+                    .and_then(|l| self.labels.get(l.name.as_str()).copied());
+                Ok(vec![Stmt::continue_stmt(label)])
+            }
+            Statement::ReturnStatement(r) => {
+                let val = match &r.argument {
+                    Some(arg) => {
+                        let e = self.lower_expr(m, arg)?;
+                        Some(coerce_expr(e, self.return_type))
+                    }
+                    None => None,
+                };
+                Ok(vec![Stmt::return_stmt(val)])
+            }
+            Statement::TryStatement(t) => {
+                let mut try_body = Vec::new();
+                for s in &t.block.body {
+                    try_body.append(&mut self.lower_stmt(m, s)?);
+                }
+                let (catch_local, catch_body) = if let Some(handler) = &t.handler {
+                    let cl = if let Some(param) = &handler.param {
+                        match &param.pattern.kind {
+                            BindingPatternKind::BindingIdentifier(ident) => {
+                                let sym = ident.symbol_id.get().map(|s| s.index() as u32);
+                                Some(self.alloc_local(
+                                    ident.name.to_string(),
+                                    ValType::JsVal,
+                                    false,
+                                    sym,
+                                ))
+                            }
+                            _ => {
+                                return Err(FallbackReason::UnsupportedPattern(
+                                    "destructured catch parameter".to_owned(),
+                                ));
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    let mut cb = Vec::new();
+                    for s in &handler.body.body {
+                        cb.append(&mut self.lower_stmt(m, s)?);
+                    }
+                    (cl, Some(cb))
+                } else {
+                    (None, None)
+                };
+                let finally_body = if let Some(fin) = &t.finalizer {
+                    let mut fb = Vec::new();
+                    for s in &fin.body {
+                        fb.append(&mut self.lower_stmt(m, s)?);
+                    }
+                    Some(fb)
+                } else {
+                    None
+                };
+                Ok(vec![Stmt::try_stmt(
+                    try_body,
+                    catch_local,
+                    catch_body,
+                    finally_body,
+                )])
+            }
+            Statement::ThrowStatement(t) => {
+                let val = self.lower_expr(m, &t.argument)?;
+                let boxed = coerce_expr(val, ValType::JsVal);
+                Ok(vec![Stmt::throw_stmt(boxed)])
+            }
+            Statement::FunctionDeclaration(func) => {
+                let name = func.id.as_ref().map(|i| i.name.to_string());
+                let ret_ty = m.infer_func_return_type(func.span);
+                let fid = m.alloc_func_slot(name.clone(), ret_ty);
+                let outer = self.child_outer_scopes();
+                let captures = m.lower_function_into(fid, func, &outer);
+                if let Some(n) = name {
+                    let local = self.alloc_local(n, ValType::JsVal, false, None);
+                    let cap_exprs: Vec<Expr> = self.capture_exprs(m, captures);
+                    Ok(vec![Stmt::assign_local(
+                        local,
+                        Expr::make_closure(fid, cap_exprs),
+                    )])
+                } else {
+                    Ok(Vec::new())
+                }
+            }
+            Statement::WithStatement(_) => Err(FallbackReason::WithStatement),
+            Statement::ForInStatement(_) => {
+                Err(FallbackReason::UnsupportedSyntax("for..in loop".to_owned()))
+            }
+            Statement::ForOfStatement(_) => {
+                Err(FallbackReason::UnsupportedSyntax("for..of loop".to_owned()))
+            }
+            Statement::ClassDeclaration(_) => Err(FallbackReason::UnsupportedSyntax(
+                "class declaration".to_owned(),
+            )),
+            other => Err(FallbackReason::UnsupportedSyntax(format!(
+                "{:?}",
+                std::mem::discriminant(other)
+            ))),
+        }
+    }
+
+    fn lower_var_decl(
+        &mut self,
+        m: &mut ModuleLowerer<'_>,
+        decl: &VariableDeclaration,
+    ) -> Result<Vec<Stmt>, FallbackReason> {
+        let mut out = Vec::new();
+        for declarator in &decl.declarations {
+            let BindingPatternKind::BindingIdentifier(ident) = &declarator.id.kind else {
+                return Err(FallbackReason::UnsupportedPattern(
+                    "destructured variable declaration".to_owned(),
+                ));
+            };
+            let name = ident.name.to_string();
+            let sym = ident.symbol_id.get().map(|s| s.index() as u32);
+            let meta = m.bindings.lookup(&name, ident.span, sym);
+            let mut ty = meta.map_or(ValType::JsVal, binding_val_type);
+
+            let init_expr = match &declarator.init {
+                Some(init) => Some(self.lower_expr(m, init)?),
+                None => None,
+            };
+
+            if meta.is_none()
+                && let Some(ie) = &init_expr
+                && decl.kind == VariableDeclarationKind::Const
+                && ie.ty.is_numeric()
+            {
+                ty = ie.ty;
+            }
+
+            if self.shared_globals.contains(&name) {
+                let sid = m.module.intern_string(&name);
+                let val = match init_expr {
+                    Some(ie) => coerce_expr(ie, ValType::JsVal),
+                    None => Expr::const_undefined(),
+                };
+                out.push(Stmt::assign_global(sid, val));
+                continue;
+            }
+            let local_id = match self.local_by_name.get(&name) {
+                Some(&existing) => {
+                    if self.locals[existing.0 as usize].ty == ValType::JsVal && ty != ValType::JsVal
+                    {
+                        self.locals[existing.0 as usize].ty = ty;
+                    }
+                    existing
+                }
+                None => self.alloc_local(name.clone(), ty, false, sym),
+            };
+
+            if let Some(bm) = meta {
+                if !bm.mutated
+                    && let Some(cv) = &bm.known_value
+                {
+                    self.const_values.insert(name.clone(), cv.clone());
+                }
+                if let Some(TsTypeHint::TypedArray(kind)) = &bm.ts_type {
+                    self.typed_arrays.insert(local_id, *kind);
+                } else if matches!(bm.ts_type, Some(TsTypeHint::Array(_))) {
+                    self.known_arrays.insert(local_id, true);
+                }
+            }
+
+            if let Some(ie) = init_expr {
+                if let crate::ir::ExprKind::NewTypedArray { kind, .. } = ie.kind {
+                    self.typed_arrays.insert(local_id, kind);
+                } else if matches!(ie.kind, crate::ir::ExprKind::NewArray { .. }) {
+                    self.known_arrays.insert(local_id, true);
+                }
+                let coerced = coerce_expr(ie, ty);
+                out.push(Stmt::assign_local(local_id, coerced));
+            } else {
+                let default_val = match ty {
+                    ValType::I32 => Expr::const_i32(0),
+                    ValType::U32 => Expr::const_u32(0),
+                    ValType::F64 => Expr::const_f64(f64::NAN),
+                    _ => Expr::const_undefined(),
+                };
+                out.push(Stmt::assign_local(local_id, default_val));
+            }
+        }
+        Ok(out)
+    }
+
+    pub(super) fn lower_truthy(
+        &mut self,
+        m: &mut ModuleLowerer<'_>,
+        expr: &Expression,
+    ) -> Result<Expr, FallbackReason> {
+        let lowered = self.lower_expr(m, expr)?;
+        Ok(match lowered.ty {
+            ValType::I32 | ValType::U32 => lowered,
+            ValType::F64 => Expr::unary(UnOp::JsTruthy, ValType::I32, lowered),
+            _ => Expr::unary(UnOp::JsTruthy, ValType::I32, lowered),
+        })
+    }
+
+
+    fn lower_assign_stmt(
+        &mut self,
+        m: &mut ModuleLowerer<'_>,
+        a: &tachyon_frontend::syntax::AssignmentExpression,
+    ) -> Result<Stmt, FallbackReason> {
+        let rhs = self.lower_expr(m, &a.right)?;
+        match &a.left {
+            AssignmentTarget::AssignmentTargetIdentifier(ident) => {
+                let name = ident.name.as_str();
+                if let Some(&lid) = self.local_by_name.get(name) {
+                    let ty = self.locals[lid.0 as usize].ty;
+                    let val = apply_compound_assign(a.operator, Expr::local(lid, ty), rhs)?;
+                    return Ok(Stmt::assign_local(lid, coerce_expr(val, ty)));
+                }
+                if let Some((slot, ty)) = self.resolve_upvalue(name) {
+                    let val = apply_compound_assign(a.operator, Expr::upvalue_get(slot, ty), rhs)?;
+                    return Ok(Stmt::assign_upvalue(slot, coerce_expr(val, ty)));
+                }
+                let sid = m.module.intern_string(name);
+                let val = apply_compound_assign(a.operator, Expr::global_get(sid), rhs)?;
+                Ok(Stmt::assign_global(sid, coerce_expr(val, ValType::JsVal)))
+            }
+            AssignmentTarget::StaticMemberExpression(mem) => {
+                let obj = coerce_expr(self.lower_expr(m, &mem.object)?, ValType::JsVal);
+                let key_id = m.module.intern_string(mem.property.name.as_str());
+                let val = if a.operator == AssignmentOperator::Assign {
+                    rhs
+                } else {
+                    let cur = Expr::prop_get(obj.clone(), PropKey::Named(key_id));
+                    apply_compound_assign(a.operator, cur, rhs)?
+                };
+                Ok(Stmt::prop_set(
+                    obj,
+                    PropKey::Named(key_id),
+                    coerce_expr(val, ValType::JsVal),
+                ))
+            }
+            AssignmentTarget::ComputedMemberExpression(mem) => {
+                let obj = coerce_expr(self.lower_expr(m, &mem.object)?, ValType::JsVal);
+                let idx = self.lower_expr(m, &mem.expression)?;
+                let typed = match obj.kind {
+                    crate::ir::ExprKind::Local(lid) => self.typed_arrays.get(&lid).copied(),
+                    _ => None,
+                };
+                if typed.is_some() || idx.ty.is_numeric() {
+                    let idx_i32 = if idx.ty.is_numeric() {
+                        idx
+                    } else {
+                        coerce_expr(idx, ValType::I32)
+                    };
+                    let val = if a.operator == AssignmentOperator::Assign {
+                        rhs
+                    } else {
+                        let cur = Expr::elem_get(obj.clone(), idx_i32.clone(), typed);
+                        apply_compound_assign(a.operator, cur, rhs)?
+                    };
+                    let val_coerced = match typed {
+                        Some(TypedArrayKind::Float32 | TypedArrayKind::Float64) => {
+                            coerce_expr(val, ValType::F64)
+                        }
+                        Some(TypedArrayKind::Uint32) => coerce_expr(val, ValType::U32),
+                        Some(_) => coerce_expr(val, ValType::I32),
+                        None => coerce_expr(val, ValType::JsVal),
+                    };
+                    Ok(Stmt::elem_set(obj, idx_i32, val_coerced, typed))
+                } else {
+                    let key = PropKey::Computed(Box::new(coerce_expr(idx, ValType::JsVal)));
+                    let val = if a.operator == AssignmentOperator::Assign {
+                        rhs
+                    } else {
+                        let cur = Expr::prop_get(obj.clone(), key.clone());
+                        apply_compound_assign(a.operator, cur, rhs)?
+                    };
+                    Ok(Stmt::prop_set(obj, key, coerce_expr(val, ValType::JsVal)))
+                }
+            }
+            _ => Err(FallbackReason::UnsupportedExpression(
+                "destructured assignment target".to_owned(),
+            )),
+        }
+    }
+
+    fn lower_update_stmt(
+        &mut self,
+        m: &mut ModuleLowerer<'_>,
+        u: &tachyon_frontend::syntax::UpdateExpression,
+    ) -> Result<Stmt, FallbackReason> {
+        let SimpleAssignmentTarget::AssignmentTargetIdentifier(ident) = &u.argument else {
+            return Err(FallbackReason::UnsupportedExpression(
+                "member update statement".to_owned(),
+            ));
+        };
+        let name = ident.name.as_str();
+        let op = match u.operator {
+            UpdateOperator::Increment => BinOp::Add,
+            UpdateOperator::Decrement => BinOp::Sub,
+        };
+        if let Some(&lid) = self.local_by_name.get(name) {
+            let ty = self.locals[lid.0 as usize].ty;
+            let num_ty = if ty.is_numeric() { ty } else { ValType::F64 };
+            let one = match num_ty {
+                ValType::I32 => Expr::const_i32(1),
+                ValType::U32 => Expr::const_u32(1),
+                _ => Expr::const_f64(1.0),
+            };
+            let updated = Expr::binary(op, num_ty, coerce_expr(Expr::local(lid, ty), num_ty), one);
+            return Ok(Stmt::assign_local(lid, coerce_expr(updated, ty)));
+        }
+        if let Some((slot, ty)) = self.resolve_upvalue(name) {
+            let num_ty = if ty.is_numeric() { ty } else { ValType::F64 };
+            let one = match num_ty {
+                ValType::I32 => Expr::const_i32(1),
+                ValType::U32 => Expr::const_u32(1),
+                _ => Expr::const_f64(1.0),
+            };
+            let updated = Expr::binary(
+                op,
+                num_ty,
+                coerce_expr(Expr::upvalue_get(slot, ty), num_ty),
+                one,
+            );
+            return Ok(Stmt::assign_upvalue(slot, coerce_expr(updated, ty)));
+        }
+        let sid = m.module.intern_string(name);
+        let cur = to_f64_expr(Expr::global_get(sid));
+        let updated = Expr::binary(op, ValType::F64, cur, Expr::const_f64(1.0));
+        Ok(Stmt::assign_global(
+            sid,
+            coerce_expr(updated, ValType::JsVal),
+        ))
+    }
+}
+
