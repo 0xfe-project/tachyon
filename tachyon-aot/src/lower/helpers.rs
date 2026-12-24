@@ -364,6 +364,28 @@ pub(super) fn collect_referenced_globals_expr(
                 collect_referenced_globals_expr(c, strings, out);
             }
         }
+        crate::ir::ExprKind::ArrayHoCall {
+            array,
+            captures,
+            init,
+            ..
+        } => {
+            collect_referenced_globals_expr(array, strings, out);
+            for c in captures {
+                collect_referenced_globals_expr(c, strings, out);
+            }
+            if let Some(i) = init {
+                collect_referenced_globals_expr(i, strings, out);
+            }
+        }
+        crate::ir::ExprKind::ArrayPush1 { array, value, .. } => {
+            collect_referenced_globals_expr(array, strings, out);
+            collect_referenced_globals_expr(value, strings, out);
+        }
+        crate::ir::ExprKind::StrCharCodeAt { string, index, .. } => {
+            collect_referenced_globals_expr(string, strings, out);
+            collect_referenced_globals_expr(index, strings, out);
+        }
         _ => {}
     }
 }

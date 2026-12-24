@@ -80,6 +80,7 @@ fn assign_safepoints_stmt(stmt: &mut Stmt, abi_may_gc: &[bool], next_id: &mut u3
             key,
             value,
             safepoint,
+            ..
         } => {
             assign_safepoints_expr(object, abi_may_gc, next_id);
             if let PropKey::Computed(k) = key {
@@ -235,6 +236,7 @@ fn assign_safepoints_expr(expr: &mut Expr, abi_may_gc: &[bool], next_id: &mut u3
             object,
             key,
             safepoint,
+            ..
         } => {
             assign_safepoints_expr(object, abi_may_gc, next_id);
             if let PropKey::Computed(k) = key {
@@ -311,6 +313,40 @@ fn assign_safepoints_expr(expr: &mut Expr, abi_may_gc: &[bool], next_id: &mut u3
             }
             *safepoint = Some(alloc_sp(next_id));
         }
+        ExprKind::ArrayHoCall {
+            array,
+            captures,
+            init,
+            safepoint,
+            ..
+        } => {
+            assign_safepoints_expr(array, abi_may_gc, next_id);
+            for c in captures {
+                assign_safepoints_expr(c, abi_may_gc, next_id);
+            }
+            if let Some(i) = init {
+                assign_safepoints_expr(i, abi_may_gc, next_id);
+            }
+            *safepoint = Some(alloc_sp(next_id));
+        }
+        ExprKind::ArrayPush1 {
+            array,
+            value,
+            safepoint,
+        } => {
+            assign_safepoints_expr(array, abi_may_gc, next_id);
+            assign_safepoints_expr(value, abi_may_gc, next_id);
+            *safepoint = Some(alloc_sp(next_id));
+        }
+        ExprKind::StrCharCodeAt {
+            string,
+            index,
+            safepoint,
+        } => {
+            assign_safepoints_expr(string, abi_may_gc, next_id);
+            assign_safepoints_expr(index, abi_may_gc, next_id);
+            *safepoint = Some(alloc_sp(next_id));
+        }
     }
 }
 
@@ -367,6 +403,7 @@ fn analyze_stmt_backward(
             key,
             value,
             safepoint,
+            ..
         } => {
             record_sp(*safepoint, live, live_at_sp);
             analyze_expr_backward(value, locals_jsval, live, live_at_sp);
@@ -560,6 +597,7 @@ fn analyze_expr_backward(
             object,
             key,
             safepoint,
+            ..
         } => {
             record_sp(*safepoint, live, live_at_sp);
             if let PropKey::Computed(k) = key {
@@ -618,6 +656,40 @@ fn analyze_expr_backward(
             for c in captures.iter().rev() {
                 analyze_expr_backward(c, locals_jsval, live, live_at_sp);
             }
+        }
+        ExprKind::ArrayHoCall {
+            array,
+            captures,
+            init,
+            safepoint,
+            ..
+        } => {
+            record_sp(*safepoint, live, live_at_sp);
+            if let Some(i) = init {
+                analyze_expr_backward(i, locals_jsval, live, live_at_sp);
+            }
+            for c in captures.iter().rev() {
+                analyze_expr_backward(c, locals_jsval, live, live_at_sp);
+            }
+            analyze_expr_backward(array, locals_jsval, live, live_at_sp);
+        }
+        ExprKind::ArrayPush1 {
+            array,
+            value,
+            safepoint,
+        } => {
+            record_sp(*safepoint, live, live_at_sp);
+            analyze_expr_backward(value, locals_jsval, live, live_at_sp);
+            analyze_expr_backward(array, locals_jsval, live, live_at_sp);
+        }
+        ExprKind::StrCharCodeAt {
+            string,
+            index,
+            safepoint,
+        } => {
+            record_sp(*safepoint, live, live_at_sp);
+            analyze_expr_backward(index, locals_jsval, live, live_at_sp);
+            analyze_expr_backward(string, locals_jsval, live, live_at_sp);
         }
     }
 }

@@ -88,6 +88,7 @@ pub fn lower_program(program: &Program, metadata: &TachyonMetadata) -> AotModule
 fn finish(mut lowerer: ModuleLowerer<'_>, entry_id: FuncId) -> AotModule {
     lowerer.module.entry_function = Some(entry_id);
     propagate_fallback_closure_targets(&mut lowerer.module);
+    crate::opt::optimize_module(&mut lowerer.module);
     rooting::analyze_module(&mut lowerer.module);
     lowerer.module
 }
@@ -288,6 +289,30 @@ fn collect_closure_targets_expr(expr: &Expr, out: &mut Vec<FuncId>) {
             for c in captures {
                 collect_closure_targets_expr(c, out);
             }
+        }
+        ExprKind::ArrayHoCall {
+            array,
+            callback,
+            captures,
+            init,
+            ..
+        } => {
+            out.push(*callback);
+            collect_closure_targets_expr(array, out);
+            for c in captures {
+                collect_closure_targets_expr(c, out);
+            }
+            if let Some(i) = init {
+                collect_closure_targets_expr(i, out);
+            }
+        }
+        ExprKind::ArrayPush1 { array, value, .. } => {
+            collect_closure_targets_expr(array, out);
+            collect_closure_targets_expr(value, out);
+        }
+        ExprKind::StrCharCodeAt { string, index, .. } => {
+            collect_closure_targets_expr(string, out);
+            collect_closure_targets_expr(index, out);
         }
     }
 }

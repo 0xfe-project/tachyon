@@ -182,6 +182,7 @@ fn dump_stmt(out: &mut String, module: &AotModule, stmt: &Stmt, indent: usize) -
             key,
             value,
             safepoint,
+            ..
         } => {
             writeln!(
                 out,
@@ -240,6 +241,7 @@ fn dump_stmt(out: &mut String, module: &AotModule, stmt: &Stmt, indent: usize) -
             cond,
             update,
             body,
+            ..
         } => {
             writeln!(
                 out,
@@ -421,6 +423,7 @@ fn fmt_expr(module: &AotModule, expr: &Expr) -> String {
             object,
             key,
             safepoint,
+            ..
         } => format!(
             "PropGet({}, {}, sp={:?})",
             fmt_expr(module, object),
@@ -493,6 +496,51 @@ fn fmt_expr(module: &AotModule, expr: &Expr) -> String {
                 "MakeClosure(fn{}, [{}], sp={:?})",
                 func.0,
                 c.join(", "),
+                safepoint.map(|s| s.0)
+            )
+        }
+        ExprKind::ArrayHoCall {
+            array,
+            method,
+            callback,
+            captures,
+            init,
+            safepoint,
+            ..
+        } => {
+            let c: Vec<String> = captures.iter().map(|x| fmt_expr(module, x)).collect();
+            format!(
+                "ArrayHoCall({:?}, {}, fn{}, caps=[{}], init={}, sp={:?})",
+                method,
+                fmt_expr(module, array),
+                callback.0,
+                c.join(", "),
+                init.as_ref()
+                    .map_or_else(|| "none".to_owned(), |i| fmt_expr(module, i)),
+                safepoint.map(|s| s.0)
+            )
+        }
+        ExprKind::ArrayPush1 {
+            array,
+            value,
+            safepoint,
+        } => {
+            format!(
+                "ArrayPush1({}, {}, sp={:?})",
+                fmt_expr(module, array),
+                fmt_expr(module, value),
+                safepoint.map(|s| s.0)
+            )
+        }
+        ExprKind::StrCharCodeAt {
+            string,
+            index,
+            safepoint,
+        } => {
+            format!(
+                "StrCharCodeAt({}, {}, sp={:?})",
+                fmt_expr(module, string),
+                fmt_expr(module, index),
                 safepoint.map(|s| s.0)
             )
         }

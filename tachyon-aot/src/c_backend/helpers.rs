@@ -1,15 +1,13 @@
 //! C formatting and IR query helpers for `CBackend`.
 
-use std::collections::HashSet;
 use std::fmt::Write;
 
 use tachyon_frontend::TypedArrayKind;
 
 use crate::ir::{
-    BinOp, ConstLit, ConvertOp, Expr, ExprKind, LabelId, LocalId, PropKey, Stmt, StmtKind, UnOp,
+    BinOp, ConstLit, ConvertOp, Expr, ExprKind, LabelId, PropKey, Stmt, StmtKind, UnOp,
     ValType,
 };
-use crate::module::AotFunction;
 
 pub(super) fn c_type(ty: ValType) -> &'static str {
     match ty {
@@ -107,282 +105,6 @@ pub(super) fn typed_array_val_type(kind: TypedArrayKind) -> ValType {
         TypedArrayKind::Uint32 => ValType::U32,
         TypedArrayKind::Float32 | TypedArrayKind::Float64 => ValType::F64,
         TypedArrayKind::BigInt64 | TypedArrayKind::BigUint64 => ValType::JsVal,
-    }
-}
-
-/// Finds `JsVal` local containers (dense Arrays or TypedArrays) accessed via `ElemGet` / `ElemSet`
-/// inside a loop that contains no calls and does not reassign those locals, enabling fast/slow
-/// dual-body loop buffer hoisting.
-pub(super) fn find_hoistable_containers(
-    func: &AotFunction,
-    cond: Option<&Expr>,
-    body: &[Stmt],
-    update: Option<&[Stmt]>,
-) -> Vec<(LocalId, Option<TypedArrayKind>)> {
-    // If the loop body or condition may call into JS/runtime (which could resize or detach buffers),
-    // skip hoisting.
-    let has_call = cond.is_some_and(expr_may_call)
-        || body.iter().any(stmt_may_call)
-        || update.is_some_and(|u| u.iter().any(stmt_may_call));
-    if has_call {
-        return Vec::new();
-    }
-    let mut reassigned = HashSet::new();
-    let mut containers: Vec<(LocalId, Option<TypedArrayKind>)> = Vec::new();
-    let mut seen = HashSet::new();
-    if let Some(c) = cond {
-        collect_containers_expr(c, &mut containers, &mut seen);
-    }
-    collect_containers_stmts(body, &mut reassigned, &mut containers, &mut seen);
-    if let Some(u) = update {
-        collect_containers_stmts(u, &mut reassigned, &mut containers, &mut seen);
-    }
-    containers
-        .into_iter()
-        .filter(|(lid, tk)| {
-            !reassigned.contains(lid)
-                && func
-                    .locals
-                    .get(lid.0 as usize)
-                    .is_some_and(|l| l.ty == ValType::JsVal)
-                && !matches!(
-                    tk,
-                    Some(TypedArrayKind::BigInt64 | TypedArrayKind::BigUint64)
-                )
-        })
-        .take(8)
-        .collect()
-}
-
-pub(super) fn expr_may_call(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::CallDirect { .. }
-        | ExprKind::CallDynamic { .. }
-        | ExprKind::CallAbi { .. }
-        | ExprKind::NewObj { .. }
-        | ExprKind::NewArray { .. }
-        | ExprKind::NewTypedArray { .. }
-        | ExprKind::MakeClosure { .. } => true,
-        ExprKind::Binary { op, lhs, rhs, .. } => {
-            (op.may_call()
-                && !matches!(
-                    op,
-                    BinOp::JsAdd
-                        | BinOp::JsEq
-                        | BinOp::JsLt
-                        | BinOp::JsLe
-                        | BinOp::JsGt
-                        | BinOp::JsGe
-                ))
-                || expr_may_call(lhs)
-                || expr_may_call(rhs)
-        }
-        ExprKind::Unary { op, arg, .. } => {
-            (op.may_call() && !matches!(op, UnOp::JsToNumber)) || expr_may_call(arg)
-        }
-        ExprKind::Convert { arg, .. } => expr_may_call(arg),
-        ExprKind::Select {
-            cond,
-            then_expr,
-            else_expr,
-        } => expr_may_call(cond) || expr_may_call(then_expr) || expr_may_call(else_expr),
-        ExprKind::PropGet { object, key, .. } => {
-            expr_may_call(object) || matches!(key, PropKey::Computed(k) if expr_may_call(k))
-        }
-        ExprKind::ElemGet {
-            container, index, ..
-        } => expr_may_call(container) || expr_may_call(index),
-        ExprKind::LenGet { container } => expr_may_call(container),
-        _ => false,
-    }
-}
-
-pub(super) fn stmt_may_call(s: &Stmt) -> bool {
-    match &s.kind {
-        StmtKind::Expr(e)
-        | StmtKind::AssignLocal { value: e, .. }
-        | StmtKind::AssignUpvalue { value: e, .. } => expr_may_call(e),
-        StmtKind::AssignGlobal { .. } | StmtKind::Throw { .. } | StmtKind::Try { .. } => true,
-        StmtKind::PropSet {
-            object, key, value, ..
-        } => {
-            expr_may_call(object)
-                || matches!(key, PropKey::Computed(k) if expr_may_call(k))
-                || expr_may_call(value)
-        }
-        StmtKind::ElemSet {
-            container,
-            index,
-            value,
-            ..
-        } => expr_may_call(container) || expr_may_call(index) || expr_may_call(value),
-        StmtKind::Block { body, .. } => body.iter().any(stmt_may_call),
-        StmtKind::If {
-            cond,
-            then_body,
-            else_body,
-        } => {
-            expr_may_call(cond)
-                || then_body.iter().any(stmt_may_call)
-                || else_body
-                    .as_ref()
-                    .is_some_and(|eb| eb.iter().any(stmt_may_call))
-        }
-        StmtKind::Loop {
-            cond, update, body, ..
-        } => {
-            cond.as_ref().is_some_and(expr_may_call)
-                || body.iter().any(stmt_may_call)
-                || update.as_ref().is_some_and(|u| u.iter().any(stmt_may_call))
-        }
-        StmtKind::Switch {
-            subject,
-            cases,
-            default_body,
-            ..
-        } => {
-            expr_may_call(subject)
-                || cases
-                    .iter()
-                    .any(|c| expr_may_call(&c.test) || c.body.iter().any(stmt_may_call))
-                || default_body
-                    .as_ref()
-                    .is_some_and(|d| d.iter().any(stmt_may_call))
-        }
-        StmtKind::Return { value } => value.as_ref().is_some_and(expr_may_call),
-        StmtKind::Break { .. } | StmtKind::Continue { .. } => false,
-    }
-}
-
-pub(super) fn collect_containers_stmts(
-    stmts: &[Stmt],
-    reassigned: &mut HashSet<LocalId>,
-    out: &mut Vec<(LocalId, Option<TypedArrayKind>)>,
-    seen: &mut HashSet<LocalId>,
-) {
-    for s in stmts {
-        match &s.kind {
-            StmtKind::Expr(e) | StmtKind::AssignUpvalue { value: e, .. } => {
-                collect_containers_expr(e, out, seen);
-            }
-            StmtKind::AssignLocal { local, value } => {
-                reassigned.insert(*local);
-                collect_containers_expr(value, out, seen);
-            }
-            StmtKind::ElemSet {
-                container,
-                index,
-                value,
-                typed,
-                ..
-            } => {
-                if let ExprKind::Local(lid) = container.kind
-                    && seen.insert(lid)
-                {
-                    out.push((lid, *typed));
-                }
-                collect_containers_expr(index, out, seen);
-                collect_containers_expr(value, out, seen);
-            }
-            StmtKind::PropSet {
-                object, key, value, ..
-            } => {
-                collect_containers_expr(object, out, seen);
-                if let PropKey::Computed(k) = key {
-                    collect_containers_expr(k, out, seen);
-                }
-                collect_containers_expr(value, out, seen);
-            }
-            StmtKind::Block { body, .. } => collect_containers_stmts(body, reassigned, out, seen),
-            StmtKind::If {
-                cond,
-                then_body,
-                else_body,
-            } => {
-                collect_containers_expr(cond, out, seen);
-                collect_containers_stmts(then_body, reassigned, out, seen);
-                if let Some(eb) = else_body {
-                    collect_containers_stmts(eb, reassigned, out, seen);
-                }
-            }
-            StmtKind::Loop {
-                cond, update, body, ..
-            } => {
-                if let Some(c) = cond {
-                    collect_containers_expr(c, out, seen);
-                }
-                collect_containers_stmts(body, reassigned, out, seen);
-                if let Some(u) = update {
-                    collect_containers_stmts(u, reassigned, out, seen);
-                }
-            }
-            StmtKind::Switch {
-                subject,
-                cases,
-                default_body,
-                ..
-            } => {
-                collect_containers_expr(subject, out, seen);
-                for c in cases {
-                    collect_containers_expr(&c.test, out, seen);
-                    collect_containers_stmts(&c.body, reassigned, out, seen);
-                }
-                if let Some(d) = default_body {
-                    collect_containers_stmts(d, reassigned, out, seen);
-                }
-            }
-            StmtKind::Return { value } => {
-                if let Some(v) = value {
-                    collect_containers_expr(v, out, seen);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-pub(super) fn collect_containers_expr(
-    expr: &Expr,
-    out: &mut Vec<(LocalId, Option<TypedArrayKind>)>,
-    seen: &mut HashSet<LocalId>,
-) {
-    match &expr.kind {
-        ExprKind::ElemGet {
-            container,
-            index,
-            typed,
-            ..
-        } => {
-            if let ExprKind::Local(lid) = container.kind
-                && seen.insert(lid)
-            {
-                out.push((lid, *typed));
-            }
-            collect_containers_expr(index, out, seen);
-        }
-        ExprKind::Binary { lhs, rhs, .. } => {
-            collect_containers_expr(lhs, out, seen);
-            collect_containers_expr(rhs, out, seen);
-        }
-        ExprKind::Unary { arg, .. } | ExprKind::Convert { arg, .. } => {
-            collect_containers_expr(arg, out, seen);
-        }
-        ExprKind::Select {
-            cond,
-            then_expr,
-            else_expr,
-        } => {
-            collect_containers_expr(cond, out, seen);
-            collect_containers_expr(then_expr, out, seen);
-            collect_containers_expr(else_expr, out, seen);
-        }
-        ExprKind::PropGet { object, key, .. } => {
-            collect_containers_expr(object, out, seen);
-            if let PropKey::Computed(k) = key {
-                collect_containers_expr(k, out, seen);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -529,6 +251,20 @@ pub(super) fn expr_uses_this(e: &Expr) -> bool {
                 || args.iter().any(expr_uses_this)
         }
         ExprKind::MakeClosure { captures, .. } => captures.iter().any(expr_uses_this),
+        ExprKind::ArrayHoCall {
+            array,
+            captures,
+            init,
+            ..
+        } => {
+            expr_uses_this(array)
+                || captures.iter().any(expr_uses_this)
+                || init.as_deref().is_some_and(expr_uses_this)
+        }
+        ExprKind::ArrayPush1 { array, value, .. } => expr_uses_this(array) || expr_uses_this(value),
+        ExprKind::StrCharCodeAt { string, index, .. } => {
+            expr_uses_this(string) || expr_uses_this(index)
+        }
     }
 }
 

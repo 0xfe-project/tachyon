@@ -2,11 +2,9 @@
 
 use std::fmt::Write;
 
-use tachyon_frontend::TypedArrayKind;
+use crate::ir::{BinOp, Expr, ExprKind, LabelId, PropKey, Stmt, StmtKind, ValType};
 
-use crate::ir::{BinOp, Expr, ExprKind, LabelId, LocalId, PropKey, Stmt, StmtKind, ValType};
-
-use super::helpers::{c_zero, find_hoistable_containers, find_target};
+use super::helpers::{c_zero, find_target};
 use super::{CBackendError, CEmitter, FastBufBinding, FnEmitCtx};
 
 impl<'a> CEmitter<'a> {
@@ -34,11 +32,6 @@ impl<'a> CEmitter<'a> {
                 };
                 let lexpr = ctx.local_expr(*local);
                 writeln!(self.out, "{pad}{lexpr} = {coerced};")?;
-                if let ExprKind::NewObj { shape, .. } = &value.kind {
-                    ctx.known_shapes.insert(*local, *shape);
-                } else {
-                    ctx.known_shapes.remove(local);
-                }
             }
             StmtKind::AssignGlobal {
                 name,
@@ -69,6 +62,7 @@ impl<'a> CEmitter<'a> {
                 object,
                 key,
                 value,
+                shape_hint,
                 safepoint,
             } => {
                 let obj = self.emit_expr(ctx, object, indent)?;
@@ -83,11 +77,10 @@ impl<'a> CEmitter<'a> {
                         let val_box = self.emit_box_jsval(ctx, &val, value, indent)?;
                         extra_roots.push(val_box.clone());
 
-                        // Compile-time constant shape guard fast path when object came from NewObj(keys)
-                        if let ExprKind::Local(lid) = object.kind
-                            && let Some(&shape_id) = ctx.known_shapes.get(&lid)
-                            && let Some(slot_idx) = self.find_shape_slot(shape_id, *sid)
-                        {
+                        // Mid-end verified shape guard fast path
+                        if let Some(hint) = shape_hint {
+                            let shape_id = hint.shape;
+                            let slot_idx = hint.slot;
                             writeln!(
                                 self.out,
                                 "{pad}if (__builtin_expect(!tachyon_known_slot_set(cx, {obj_box}, tachyon_shape_cache_{0}, tachyon_shape_epoch_{0}, {slot_idx}U, {val_box}), 0)) {{",
@@ -347,18 +340,20 @@ impl<'a> CEmitter<'a> {
                 cond,
                 update,
                 body,
+                hoisted_containers,
             } => {
-                // Hoist dense Array / TypedArray buffers once before the loop (single body,
-                // no dual-body code explosion). Works for both outer and inner loops.
-                let candidates: Vec<(LocalId, Option<TypedArrayKind>)> =
-                    find_hoistable_containers(ctx.func, cond.as_ref(), body, update.as_deref())
-                        .into_iter()
-                        .filter(|(lid, _)| !ctx.fast_arrays.contains_key(lid))
-                        .collect();
+                // Mid-end selected dense Array / TypedArray buffers to hoist once before the loop.
+                let candidates: Vec<_> = hoisted_containers
+                    .iter()
+                    .copied()
+                    .filter(|c| !ctx.fast_arrays.contains_key(&c.local))
+                    .collect();
 
                 if !candidates.is_empty() {
                     let mut bindings = Vec::new();
-                    for (lid, typed) in &candidates {
+                    for hc in &candidates {
+                        let lid = &hc.local;
+                        let typed = &hc.typed;
                         let ptr_var = self.fresh_tmp("fbuf");
                         let len_var = self.fresh_tmp("flen");
                         let lexpr = ctx.local_expr(*lid);

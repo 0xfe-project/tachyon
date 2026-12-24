@@ -4,8 +4,8 @@ use tachyon_frontend::TypedArrayKind;
 
 use super::fold::{const_truthiness, fold_binary, fold_convert, fold_unary};
 use super::types::{
-    AbiSymbolId, BinOp, ConstLit, ConvertOp, Effects, FuncId, LocalId, PropKey, SafepointId,
-    ShapeDescId, StringId, UnOp, ValType,
+    AbiSymbolId, ArrayHoMethod, BinOp, ConstLit, ConvertOp, Effects, FuncId, LocalId, PropKey,
+    SafepointId, ShapeDescId, ShapeSlotHint, StringId, UnOp, ValType,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +66,7 @@ pub enum ExprKind {
     PropGet {
         object: Box<Expr>,
         key: PropKey,
+        shape_hint: Option<ShapeSlotHint>,
         safepoint: Option<SafepointId>,
     },
     ElemGet {
@@ -97,6 +98,28 @@ pub enum ExprKind {
     MakeClosure {
         func: FuncId,
         captures: Vec<Expr>,
+        safepoint: Option<SafepointId>,
+    },
+    /// Recognized `arr.filter/map/reduce/forEach(inline_closure[, init])` lowered by mid-end opt.
+    ArrayHoCall {
+        array: Box<Expr>,
+        method: ArrayHoMethod,
+        method_name: StringId,
+        callback: FuncId,
+        captures: Vec<Expr>,
+        init: Option<Box<Expr>>,
+        safepoint: Option<SafepointId>,
+    },
+    /// Recognized single-argument `obj.push(val)` fast path lowered by mid-end opt.
+    ArrayPush1 {
+        array: Box<Expr>,
+        value: Box<Expr>,
+        safepoint: Option<SafepointId>,
+    },
+    /// Recognized single-argument `str.charCodeAt(idx)` fast path lowered by mid-end opt.
+    StrCharCodeAt {
+        string: Box<Expr>,
+        index: Box<Expr>,
         safepoint: Option<SafepointId>,
     },
 }
@@ -369,6 +392,7 @@ impl Expr {
             kind: ExprKind::PropGet {
                 object: Box::new(object),
                 key,
+                shape_hint: None,
                 safepoint: None,
             },
             ty: ValType::JsVal,

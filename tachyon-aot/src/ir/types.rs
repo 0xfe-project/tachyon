@@ -316,6 +316,46 @@ impl ConvertOp {
     }
 }
 
+/// Mid-end verified or speculated shape+slot hint attached to a `PropGet` / `PropSet`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct ShapeSlotHint {
+    pub shape: ShapeDescId,
+    pub slot: u32,
+}
+
+/// Array higher-order method recognized by the mid-end for direct inline-loop emission.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum ArrayHoMethod {
+    Filter,
+    Map,
+    Reduce,
+    ForEach,
+}
+
+impl ArrayHoMethod {
+    #[must_use]
+    pub const fn runtime_id(self) -> u32 {
+        match self {
+            Self::Filter => 0,
+            Self::Map => 1,
+            Self::Reduce => 2,
+            Self::ForEach => 3,
+        }
+    }
+
+    #[must_use]
+    pub const fn is_reduce(self) -> bool {
+        matches!(self, Self::Reduce)
+    }
+}
+
+/// Container local hoisted before a `Loop` by the mid-end buffer-hoisting pass.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HoistedContainer {
+    pub local: LocalId,
+    pub typed: Option<tachyon_frontend::TypedArrayKind>,
+}
+
 /// Property access key: static interned name or computed expression.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PropKey {

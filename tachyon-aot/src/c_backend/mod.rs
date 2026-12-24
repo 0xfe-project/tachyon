@@ -15,7 +15,7 @@ use tachyon_frontend::TypedArrayKind;
 
 use crate::backend::AotBackend;
 use crate::ir::{
-    BinOp, ConvertOp, Expr, ExprKind, LabelId, LocalId, SafepointId, ShapeDescId, StringId, UnOp,
+    BinOp, ConvertOp, Expr, ExprKind, LabelId, LocalId, SafepointId, UnOp,
     ValType,
 };
 use crate::module::{AotFunction, AotModule, FunctionLowering};
@@ -119,8 +119,6 @@ pub(super) struct CEmitter<'a> {
 pub(super) struct FnEmitCtx<'a> {
     pub(super) func: &'a AotFunction,
     pub(super) loop_depth: u32,
-    /// Locals known to be created by a specific compile-time ShapeDescId.
-    pub(super) known_shapes: HashMap<LocalId, ShapeDescId>,
     /// Active hoisted dense-array or typed-array buffers in a fast-loop body.
     pub(super) fast_arrays: HashMap<LocalId, FastBufBinding>,
     /// Stack of active catch labels (if inside a `try` block).
@@ -423,7 +421,6 @@ impl<'a> CEmitter<'a> {
         let mut ctx = FnEmitCtx {
             func,
             loop_depth: 0,
-            known_shapes: HashMap::new(),
             fast_arrays: HashMap::new(),
             catch_targets: Vec::new(),
             finally_depth: 0,
@@ -757,11 +754,6 @@ impl<'a> CEmitter<'a> {
         Some(format!("tachyon_raw_double({bits})"))
     }
 
-
-    fn find_shape_slot(&self, shape_id: ShapeDescId, key: StringId) -> Option<u32> {
-        let desc = self.module.shapes.get(shape_id.0 as usize)?;
-        desc.keys.iter().position(|k| *k == key).map(|i| i as u32)
-    }
 
     fn emit_main_harness(&mut self, uses_hybrid_fallback: bool) -> Result<(), CBackendError> {
         writeln!(self.out, "\n/* Standalone Linux native entry harness */")?;
