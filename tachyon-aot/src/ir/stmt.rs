@@ -3,7 +3,7 @@
 use tachyon_frontend::TypedArrayKind;
 
 use super::expr::Expr;
-use super::types::{Effects, HoistedContainer, LabelId, LocalId, PropKey, SafepointId, ShapeSlotHint, StringId};
+use super::types::{Effects, HoistedContainer, HoistedObject, LabelId, LocalId, PropKey, SafepointId, ShapeSlotHint, StringId};
 
 /// One `case` arm inside a structured `Switch` statement.
 #[derive(Clone, Debug, PartialEq)]
@@ -65,6 +65,7 @@ pub enum StmtKind {
         update: Option<Vec<Stmt>>,
         body: Vec<Stmt>,
         hoisted_containers: Vec<HoistedContainer>,
+        hoisted_objects: Vec<HoistedObject>,
     },
     Switch {
         label: Option<LabelId>,
@@ -222,6 +223,7 @@ impl Stmt {
                 update,
                 body,
                 hoisted_containers: Vec::new(),
+                hoisted_objects: Vec::new(),
             },
             fx,
         }

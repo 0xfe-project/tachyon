@@ -121,6 +121,8 @@ pub(super) struct FnEmitCtx<'a> {
     pub(super) loop_depth: u32,
     /// Active hoisted dense-array or typed-array buffers in a fast-loop body.
     pub(super) fast_arrays: HashMap<LocalId, FastBufBinding>,
+    /// Active hoisted shape-guarded object slot pointers in a fast-loop body.
+    pub(super) fast_objects: HashMap<LocalId, FastObjBinding>,
     /// Stack of active catch labels (if inside a `try` block).
     pub(super) catch_targets: Vec<String>,
     /// Stack of active finally cleanup blocks.
@@ -171,6 +173,13 @@ pub(super) struct FastBufBinding {
     pub(super) ptr_var: String,
     pub(super) len_var: String,
     pub(super) typed: Option<TypedArrayKind>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct FastObjBinding {
+    pub(super) ptr_var: String,
+    pub(super) shape: crate::ir::ShapeDescId,
+    pub(super) min_slots: u32,
 }
 
 impl<'a> CEmitter<'a> {
@@ -422,6 +431,7 @@ impl<'a> CEmitter<'a> {
             func,
             loop_depth: 0,
             fast_arrays: HashMap::new(),
+            fast_objects: HashMap::new(),
             catch_targets: Vec::new(),
             finally_depth: 0,
             break_targets: Vec::new(),
@@ -585,10 +595,20 @@ impl<'a> CEmitter<'a> {
         ctx: &FnEmitCtx<'_>,
         indent: usize,
     ) -> Result<(), CBackendError> {
-        if ctx.fast_arrays.is_empty() {
+        if ctx.fast_arrays.is_empty() && ctx.fast_objects.is_empty() {
             return Ok(());
         }
         let pad = "    ".repeat(indent);
+        for (lid, fo) in &ctx.fast_objects {
+            let lexpr = ctx.local_expr(*lid);
+            writeln!(
+                self.out,
+                "{pad}{ptr} = tachyon_hoist_obj_slots(cx, {lexpr}, tachyon_shape_cache_{sh}, tachyon_shape_epoch_{sh}, {ms}U);",
+                ptr = fo.ptr_var,
+                sh = fo.shape.0,
+                ms = fo.min_slots
+            )?;
+        }
         for (lid, fb) in &ctx.fast_arrays {
             let lexpr = ctx.local_expr(*lid);
             match fb.typed {

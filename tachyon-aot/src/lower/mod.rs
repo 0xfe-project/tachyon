@@ -314,6 +314,38 @@ fn collect_closure_targets_expr(expr: &Expr, out: &mut Vec<FuncId>) {
             collect_closure_targets_expr(string, out);
             collect_closure_targets_expr(index, out);
         }
+        ExprKind::ArrayFilterMapReduce {
+            array,
+            filter_cb,
+            filter_caps,
+            map_cb,
+            map_caps,
+            reduce_cb,
+            reduce_caps,
+            init,
+            ..
+        } => {
+            out.push(*filter_cb);
+            out.push(*map_cb);
+            out.push(*reduce_cb);
+            collect_closure_targets_expr(array, out);
+            for c in filter_caps.iter().chain(map_caps.iter()).chain(reduce_caps.iter()) {
+                collect_closure_targets_expr(c, out);
+            }
+            collect_closure_targets_expr(init, out);
+        }
+        ExprKind::ArrayFilterLen {
+            array,
+            filter_cb,
+            filter_caps,
+            ..
+        } => {
+            out.push(*filter_cb);
+            collect_closure_targets_expr(array, out);
+            for c in filter_caps {
+                collect_closure_targets_expr(c, out);
+            }
+        }
     }
 }
 

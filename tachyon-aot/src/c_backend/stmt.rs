@@ -5,7 +5,7 @@ use std::fmt::Write;
 use crate::ir::{BinOp, Expr, ExprKind, LabelId, PropKey, Stmt, StmtKind, ValType};
 
 use super::helpers::{c_zero, find_target};
-use super::{CBackendError, CEmitter, FastBufBinding, FnEmitCtx};
+use super::{CBackendError, CEmitter, FastBufBinding, FastObjBinding, FnEmitCtx};
 
 impl<'a> CEmitter<'a> {
     pub(super) fn emit_stmt(
@@ -77,10 +77,28 @@ impl<'a> CEmitter<'a> {
                         let val_box = self.emit_box_jsval(ctx, &val, value, indent)?;
                         extra_roots.push(val_box.clone());
 
-                        // Mid-end verified shape guard fast path
+                        // Mid-end verified shape guard fast path (or hoisted object slots pointer)
                         if let Some(hint) = shape_hint {
                             let shape_id = hint.shape;
                             let slot_idx = hint.slot;
+                            if let ExprKind::Local(lid) = object.kind
+                                && let Some(fo) = ctx.fast_objects.get(&lid).cloned()
+                                && fo.shape == shape_id
+                                && slot_idx < fo.min_slots
+                            {
+                                writeln!(self.out, "{pad}if (__builtin_expect({} != NULL, 1)) {{", fo.ptr_var)?;
+                                writeln!(self.out, "{pad}    {}[{slot_idx}U] = {val_box};", fo.ptr_var)?;
+                                writeln!(self.out, "{pad}}} else {{")?;
+                                let ic_id = self.fresh_ic();
+                                writeln!(self.out, "{pad}    static TachyonPropIC _ic_{ic_id} = TACHYON_PROP_IC_INIT;")?;
+                                let mark = self.emit_root_enter(ctx, *safepoint, &extra_roots, indent + 1)?;
+                                writeln!(self.out, "{pad}    _st = tachyon_prop_set_shared(cx, {obj_box}, tachyon_str_{}, {val_box}, &_ic_{ic_id});", sid.0)?;
+                                self.emit_root_exit(ctx, mark, indent + 1)?;
+                                self.emit_err_jump(ctx, indent + 1)?;
+                                self.emit_refresh_fast_arrays(ctx, indent + 1)?;
+                                writeln!(self.out, "{pad}}}")?;
+                                return Ok(());
+                            }
                             writeln!(
                                 self.out,
                                 "{pad}if (__builtin_expect(!tachyon_known_slot_set(cx, {obj_box}, tachyon_shape_cache_{0}, tachyon_shape_epoch_{0}, {slot_idx}U, {val_box}), 0)) {{",
@@ -183,7 +201,7 @@ impl<'a> CEmitter<'a> {
                     let mut guards = vec![idx_cond.clone()];
                     let mut done = None;
                     if fb.typed.is_none()
-                        && index.ty == ValType::F64
+                        && matches!(index.ty, ValType::F64 | ValType::I32)
                         && let ExprKind::Local(id) = index.kind
                         && let ExprKind::Binary {
                             op: BinOp::JsAdd, ..
@@ -341,72 +359,91 @@ impl<'a> CEmitter<'a> {
                 update,
                 body,
                 hoisted_containers,
+                hoisted_objects,
             } => {
-                // Mid-end selected dense Array / TypedArray buffers to hoist once before the loop.
                 let candidates: Vec<_> = hoisted_containers
                     .iter()
                     .copied()
                     .filter(|c| !ctx.fast_arrays.contains_key(&c.local))
                     .collect();
+                let obj_candidates: Vec<_> = hoisted_objects
+                    .iter()
+                    .copied()
+                    .filter(|o| !ctx.fast_objects.contains_key(&o.local))
+                    .collect();
 
-                if !candidates.is_empty() {
-                    let mut bindings = Vec::new();
-                    for hc in &candidates {
-                        let lid = &hc.local;
-                        let typed = &hc.typed;
-                        let ptr_var = self.fresh_tmp("fbuf");
-                        let len_var = self.fresh_tmp("flen");
-                        let lexpr = ctx.local_expr(*lid);
-                        match typed {
-                            None => {
-                                writeln!(self.out, "{pad}uint64_t *{ptr_var} = NULL;")?;
-                                writeln!(self.out, "{pad}uint32_t {len_var} = 0;")?;
-                                writeln!(
-                                    self.out,
-                                    "{pad}if (!tachyon_array_fast_buf(cx, {lexpr}, &{ptr_var}, &{len_var})) {{ {ptr_var} = NULL; {len_var} = 0U; }}"
-                                )?;
-                            }
-                            Some(_) => {
-                                writeln!(self.out, "{pad}uint8_t *{ptr_var} = NULL;")?;
-                                writeln!(self.out, "{pad}uint32_t {len_var} = 0;")?;
-                                writeln!(
-                                    self.out,
-                                    "{pad}if (!tachyon_ta_fast_buf(cx, {lexpr}, &{ptr_var}, &{len_var})) {{ {ptr_var} = NULL; {len_var} = 0U; }}"
-                                )?;
-                            }
+                let mut bindings = Vec::new();
+                for hc in &candidates {
+                    let lid = &hc.local;
+                    let typed = &hc.typed;
+                    let ptr_var = self.fresh_tmp("fbuf");
+                    let len_var = self.fresh_tmp("flen");
+                    let lexpr = ctx.local_expr(*lid);
+                    match typed {
+                        None => {
+                            writeln!(self.out, "{pad}uint64_t *{ptr_var} = NULL;")?;
+                            writeln!(self.out, "{pad}uint32_t {len_var} = 0;")?;
+                            writeln!(
+                                self.out,
+                                "{pad}if (!tachyon_array_fast_buf(cx, {lexpr}, &{ptr_var}, &{len_var})) {{ {ptr_var} = NULL; {len_var} = 0U; }}"
+                            )?;
                         }
-                        bindings.push((
-                            *lid,
-                            FastBufBinding {
-                                ptr_var,
-                                len_var,
-                                typed: *typed,
-                            },
-                        ));
+                        Some(_) => {
+                            writeln!(self.out, "{pad}uint8_t *{ptr_var} = NULL;")?;
+                            writeln!(self.out, "{pad}uint32_t {len_var} = 0;")?;
+                            writeln!(
+                                self.out,
+                                "{pad}if (!tachyon_ta_fast_buf(cx, {lexpr}, &{ptr_var}, &{len_var})) {{ {ptr_var} = NULL; {len_var} = 0U; }}"
+                            )?;
+                        }
                     }
-                    for (lid, fb) in &bindings {
-                        ctx.fast_arrays.insert(*lid, fb.clone());
-                    }
-                    self.emit_loop_body(
-                        ctx,
-                        *label,
-                        cond.as_ref(),
-                        update.as_deref(),
-                        body,
-                        indent,
+                    bindings.push((
+                        *lid,
+                        FastBufBinding {
+                            ptr_var,
+                            len_var,
+                            typed: *typed,
+                        },
+                    ));
+                }
+                let mut obj_bindings = Vec::new();
+                for ho in &obj_candidates {
+                    let ptr_var = self.fresh_tmp("fobj");
+                    let lexpr = ctx.local_expr(ho.local);
+                    writeln!(
+                        self.out,
+                        "{pad}uint64_t *{ptr_var} = tachyon_hoist_obj_slots(cx, {lexpr}, tachyon_shape_cache_{sh}, tachyon_shape_epoch_{sh}, {ms}U);",
+                        sh = ho.shape.0,
+                        ms = ho.min_slots
                     )?;
-                    for (lid, _) in &bindings {
-                        ctx.fast_arrays.remove(lid);
-                    }
-                } else {
-                    self.emit_loop_body(
-                        ctx,
-                        *label,
-                        cond.as_ref(),
-                        update.as_deref(),
-                        body,
-                        indent,
-                    )?;
+                    obj_bindings.push((
+                        ho.local,
+                        FastObjBinding {
+                            ptr_var,
+                            shape: ho.shape,
+                            min_slots: ho.min_slots,
+                        },
+                    ));
+                }
+                for (lid, fb) in &bindings {
+                    ctx.fast_arrays.insert(*lid, fb.clone());
+                }
+                for (lid, fo) in &obj_bindings {
+                    ctx.fast_objects.insert(*lid, fo.clone());
+                }
+                self.emit_loop_body(
+                    ctx,
+                    *label,
+                    cond.as_ref(),
+                    update.as_deref(),
+                    body,
+                    indent,
+                )?;
+                for (lid, _) in &bindings {
+                    ctx.fast_arrays.remove(lid);
+                }
+                for (lid, _) in &obj_bindings {
+                    ctx.fast_objects.remove(lid);
                 }
             }
             StmtKind::Switch {

@@ -159,6 +159,26 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool]) {
             if let PropKey::Computed(k) = key {
                 rewrite_expr(k, strings, compiled);
             }
+            // Fuse `arr.filter(cb).length` -> `ArrayFilterLen` (zero intermediate array) for 0-capture filter.
+            if let PropKey::Named(sid) = key
+                && strings.get(sid.0 as usize).map(String::as_str) == Some("length")
+                && let ExprKind::ArrayHoCall {
+                    array,
+                    method: ArrayHoMethod::Filter,
+                    callback,
+                    captures,
+                    safepoint,
+                    ..
+                } = &object.kind
+                && captures.is_empty()
+            {
+                expr.kind = ExprKind::ArrayFilterLen {
+                    array: array.clone(),
+                    filter_cb: *callback,
+                    filter_caps: captures.clone(),
+                    safepoint: *safepoint,
+                };
+            }
             return;
         }
         ExprKind::ElemGet {
@@ -170,6 +190,22 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool]) {
         }
         ExprKind::LenGet { container } => {
             rewrite_expr(container, strings, compiled);
+            if let ExprKind::ArrayHoCall {
+                array,
+                method: ArrayHoMethod::Filter,
+                callback,
+                captures,
+                safepoint,
+                ..
+            } = &container.kind
+            {
+                expr.kind = ExprKind::ArrayFilterLen {
+                    array: array.clone(),
+                    filter_cb: *callback,
+                    filter_caps: captures.clone(),
+                    safepoint: *safepoint,
+                };
+            }
             return;
         }
         ExprKind::CallDirect { args, .. } | ExprKind::CallAbi { args, .. } => {
@@ -207,6 +243,36 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool]) {
         ExprKind::StrCharCodeAt { string, index, .. } => {
             rewrite_expr(string, strings, compiled);
             rewrite_expr(index, strings, compiled);
+            return;
+        }
+        ExprKind::ArrayFilterMapReduce {
+            array,
+            filter_caps,
+            map_caps,
+            reduce_caps,
+            init,
+            ..
+        } => {
+            rewrite_expr(array, strings, compiled);
+            for c in filter_caps {
+                rewrite_expr(c, strings, compiled);
+            }
+            for c in map_caps {
+                rewrite_expr(c, strings, compiled);
+            }
+            for c in reduce_caps {
+                rewrite_expr(c, strings, compiled);
+            }
+            rewrite_expr(init, strings, compiled);
+            return;
+        }
+        ExprKind::ArrayFilterLen {
+            array, filter_caps, ..
+        } => {
+            rewrite_expr(array, strings, compiled);
+            for c in filter_caps {
+                rewrite_expr(c, strings, compiled);
+            }
             return;
         }
         ExprKind::CallDynamic {
@@ -298,5 +364,46 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool]) {
 
     if let Some(kind) = new_kind {
         expr.kind = kind;
+    }
+
+    // Fuse `arr.filter(f).map(m).reduce(r, init)` -> `ArrayFilterMapReduce` (zero intermediate arrays).
+    if let ExprKind::ArrayHoCall {
+        array: map_call,
+        method: ArrayHoMethod::Reduce,
+        callback: reduce_cb,
+        captures: reduce_caps,
+        init: Some(init),
+        safepoint,
+        ..
+    } = &expr.kind
+        && let ExprKind::ArrayHoCall {
+            array: filter_call,
+            method: ArrayHoMethod::Map,
+            callback: map_cb,
+            captures: map_caps,
+            ..
+        } = &map_call.kind
+        && let ExprKind::ArrayHoCall {
+            array: root_arr,
+            method: ArrayHoMethod::Filter,
+            callback: filter_cb,
+            captures: filter_caps,
+            ..
+        } = &filter_call.kind
+        && filter_caps.is_empty()
+        && map_caps.is_empty()
+        && reduce_caps.is_empty()
+    {
+        expr.kind = ExprKind::ArrayFilterMapReduce {
+            array: root_arr.clone(),
+            filter_cb: *filter_cb,
+            filter_caps: filter_caps.clone(),
+            map_cb: *map_cb,
+            map_caps: map_caps.clone(),
+            reduce_cb: *reduce_cb,
+            reduce_caps: reduce_caps.clone(),
+            init: init.clone(),
+            safepoint: *safepoint,
+        };
     }
 }

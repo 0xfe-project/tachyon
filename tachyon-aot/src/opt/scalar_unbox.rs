@@ -453,6 +453,30 @@ fn rewrite_expr(expr: &mut Expr, promoted: &HashSet<LocalId>) {
             rewrite_expr(index, promoted);
             return;
         }
+        ExprKind::ArrayFilterMapReduce {
+            array,
+            filter_caps,
+            map_caps,
+            reduce_caps,
+            init,
+            ..
+        } => {
+            rewrite_expr(array, promoted);
+            for c in filter_caps.iter_mut().chain(map_caps.iter_mut()).chain(reduce_caps.iter_mut()) {
+                rewrite_expr(c, promoted);
+            }
+            rewrite_expr(init, promoted);
+            return;
+        }
+        ExprKind::ArrayFilterLen {
+            array, filter_caps, ..
+        } => {
+            rewrite_expr(array, promoted);
+            for c in filter_caps {
+                rewrite_expr(c, promoted);
+            }
+            return;
+        }
     }
 
     simplify_expr_node(expr);

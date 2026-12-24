@@ -265,6 +265,23 @@ pub(super) fn expr_uses_this(e: &Expr) -> bool {
         ExprKind::StrCharCodeAt { string, index, .. } => {
             expr_uses_this(string) || expr_uses_this(index)
         }
+        ExprKind::ArrayFilterMapReduce {
+            array,
+            filter_caps,
+            map_caps,
+            reduce_caps,
+            init,
+            ..
+        } => {
+            expr_uses_this(array)
+                || filter_caps.iter().any(expr_uses_this)
+                || map_caps.iter().any(expr_uses_this)
+                || reduce_caps.iter().any(expr_uses_this)
+                || expr_uses_this(init)
+        }
+        ExprKind::ArrayFilterLen {
+            array, filter_caps, ..
+        } => expr_uses_this(array) || filter_caps.iter().any(expr_uses_this)
     }
 }
 

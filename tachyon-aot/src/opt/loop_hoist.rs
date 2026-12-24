@@ -7,8 +7,11 @@ use std::collections::HashSet;
 
 use tachyon_frontend::TypedArrayKind;
 
+use std::collections::HashMap;
+
 use crate::ir::{
-    BinOp, Expr, ExprKind, HoistedContainer, LocalId, PropKey, Stmt, StmtKind, UnOp, ValType,
+    BinOp, Expr, ExprKind, HoistedContainer, HoistedObject, LocalId, PropKey, ShapeDescId, Stmt,
+    StmtKind, UnOp, ValType,
 };
 use crate::module::{AotFunction, AotModule, FunctionLowering};
 
@@ -42,6 +45,7 @@ fn hoist_stmts(local_tys: &[ValType], stmts: &mut [Stmt], active: &mut HashSet<L
                 update,
                 body,
                 hoisted_containers,
+                hoisted_objects,
                 ..
             } => {
                 let candidates = find_hoistable_containers(
@@ -52,6 +56,12 @@ fn hoist_stmts(local_tys: &[ValType], stmts: &mut [Stmt], active: &mut HashSet<L
                     active,
                 );
                 *hoisted_containers = candidates.clone();
+                *hoisted_objects = find_hoistable_objects(
+                    local_tys,
+                    cond.as_ref(),
+                    body,
+                    update.as_deref(),
+                );
                 for c in &candidates {
                     active.insert(c.local);
                 }
@@ -143,6 +153,8 @@ pub fn expr_may_call(e: &Expr) -> bool {
         | ExprKind::ArrayHoCall { .. }
         | ExprKind::ArrayPush1 { .. }
         | ExprKind::StrCharCodeAt { .. }
+        | ExprKind::ArrayFilterMapReduce { .. }
+        | ExprKind::ArrayFilterLen { .. }
         | ExprKind::NewObj { .. }
         | ExprKind::NewArray { .. }
         | ExprKind::NewTypedArray { .. }
@@ -379,6 +391,191 @@ fn collect_containers_expr(
         }
         _ => {}
     }
+}
+
+fn find_hoistable_objects(
+    local_tys: &[ValType],
+    cond: Option<&Expr>,
+    body: &[Stmt],
+    update: Option<&[Stmt]>,
+) -> Vec<HoistedObject> {
+    let has_call = cond.is_some_and(expr_may_call)
+        || body.iter().any(stmt_may_call)
+        || update.is_some_and(|u| u.iter().any(stmt_may_call));
+    if has_call {
+        return Vec::new();
+    }
+    let mut reassigned = HashSet::new();
+    let mut objs: HashMap<LocalId, (ShapeDescId, u32)> = HashMap::new();
+    let mut conflict = HashSet::new();
+    fn walk_expr(
+        e: &Expr,
+        objs: &mut HashMap<LocalId, (ShapeDescId, u32)>,
+        conflict: &mut HashSet<LocalId>,
+    ) {
+        match &e.kind {
+            ExprKind::PropGet {
+                object,
+                key,
+                shape_hint,
+                ..
+            } => {
+                if let Some(hint) = shape_hint
+                    && let ExprKind::Local(lid) = object.kind
+                {
+                    match objs.get_mut(&lid) {
+                        None => {
+                            objs.insert(lid, (hint.shape, hint.slot + 1));
+                        }
+                        Some((sh, max_slot)) if *sh == hint.shape => {
+                            if hint.slot + 1 > *max_slot {
+                                *max_slot = hint.slot + 1;
+                            }
+                        }
+                        Some(_) => {
+                            conflict.insert(lid);
+                        }
+                    }
+                }
+                walk_expr(object, objs, conflict);
+                if let PropKey::Computed(k) = key {
+                    walk_expr(k, objs, conflict);
+                }
+            }
+            ExprKind::Binary { lhs, rhs, .. } => {
+                walk_expr(lhs, objs, conflict);
+                walk_expr(rhs, objs, conflict);
+            }
+            ExprKind::Unary { arg, .. }
+            | ExprKind::Convert { arg, .. }
+            | ExprKind::LenGet { container: arg } => walk_expr(arg, objs, conflict),
+            ExprKind::Select {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                walk_expr(cond, objs, conflict);
+                walk_expr(then_expr, objs, conflict);
+                walk_expr(else_expr, objs, conflict);
+            }
+            ExprKind::ElemGet {
+                container, index, ..
+            } => {
+                walk_expr(container, objs, conflict);
+                walk_expr(index, objs, conflict);
+            }
+            _ => {}
+        }
+    }
+    fn walk_stmts(
+        stmts: &[Stmt],
+        reassigned: &mut HashSet<LocalId>,
+        objs: &mut HashMap<LocalId, (ShapeDescId, u32)>,
+        conflict: &mut HashSet<LocalId>,
+    ) {
+        for s in stmts {
+            match &s.kind {
+                StmtKind::AssignLocal { local, value } => {
+                    reassigned.insert(*local);
+                    walk_expr(value, objs, conflict);
+                }
+                StmtKind::Expr(e)
+                | StmtKind::AssignGlobal { value: e, .. }
+                | StmtKind::AssignUpvalue { value: e, .. }
+                | StmtKind::Throw { value: e, .. } => walk_expr(e, objs, conflict),
+                StmtKind::PropSet {
+                    object,
+                    key,
+                    value,
+                    shape_hint,
+                    ..
+                } => {
+                    if let Some(hint) = shape_hint
+                        && let ExprKind::Local(lid) = object.kind
+                    {
+                        match objs.get_mut(&lid) {
+                            None => {
+                                objs.insert(lid, (hint.shape, hint.slot + 1));
+                            }
+                            Some((sh, max_slot)) if *sh == hint.shape => {
+                                if hint.slot + 1 > *max_slot {
+                                    *max_slot = hint.slot + 1;
+                                }
+                            }
+                            Some(_) => {
+                                conflict.insert(lid);
+                            }
+                        }
+                    }
+                    walk_expr(object, objs, conflict);
+                    if let PropKey::Computed(k) = key {
+                        walk_expr(k, objs, conflict);
+                    }
+                    walk_expr(value, objs, conflict);
+                }
+                StmtKind::ElemSet {
+                    container,
+                    index,
+                    value,
+                    ..
+                } => {
+                    walk_expr(container, objs, conflict);
+                    walk_expr(index, objs, conflict);
+                    walk_expr(value, objs, conflict);
+                }
+                StmtKind::Block { body, .. } => walk_stmts(body, reassigned, objs, conflict),
+                StmtKind::If {
+                    cond,
+                    then_body,
+                    else_body,
+                } => {
+                    walk_expr(cond, objs, conflict);
+                    walk_stmts(then_body, reassigned, objs, conflict);
+                    if let Some(eb) = else_body {
+                        walk_stmts(eb, reassigned, objs, conflict);
+                    }
+                }
+                StmtKind::Loop {
+                    cond, update, body, ..
+                } => {
+                    if let Some(c) = cond {
+                        walk_expr(c, objs, conflict);
+                    }
+                    walk_stmts(body, reassigned, objs, conflict);
+                    if let Some(u) = update {
+                        walk_stmts(u, reassigned, objs, conflict);
+                    }
+                }
+                StmtKind::Return { value: Some(v) } => walk_expr(v, objs, conflict),
+                _ => {}
+            }
+        }
+    }
+    if let Some(c) = cond {
+        walk_expr(c, &mut objs, &mut conflict);
+    }
+    walk_stmts(body, &mut reassigned, &mut objs, &mut conflict);
+    if let Some(u) = update {
+        walk_stmts(u, &mut reassigned, &mut objs, &mut conflict);
+    }
+    let mut out: Vec<HoistedObject> = objs
+        .into_iter()
+        .filter(|(lid, _)| {
+            !reassigned.contains(lid)
+                && !conflict.contains(lid)
+                && local_tys
+                    .get(lid.0 as usize)
+                    .is_some_and(|ty| *ty == ValType::JsVal)
+        })
+        .map(|(local, (shape, min_slots))| HoistedObject {
+            local,
+            shape,
+            min_slots,
+        })
+        .collect();
+    out.sort_by_key(|o| o.local.0);
+    out.truncate(8);
+    out
 }
 
 #[allow(dead_code)]

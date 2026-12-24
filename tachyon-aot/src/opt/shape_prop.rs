@@ -603,6 +603,28 @@ fn annotate_expr(
             annotate_expr(string, shapes, known_shapes);
             annotate_expr(index, shapes, known_shapes);
         }
+        ExprKind::ArrayFilterMapReduce {
+            array,
+            filter_caps,
+            map_caps,
+            reduce_caps,
+            init,
+            ..
+        } => {
+            annotate_expr(array, shapes, known_shapes);
+            for c in filter_caps.iter_mut().chain(map_caps.iter_mut()).chain(reduce_caps.iter_mut()) {
+                annotate_expr(c, shapes, known_shapes);
+            }
+            annotate_expr(init, shapes, known_shapes);
+        }
+        ExprKind::ArrayFilterLen {
+            array, filter_caps, ..
+        } => {
+            annotate_expr(array, shapes, known_shapes);
+            for c in filter_caps {
+                annotate_expr(c, shapes, known_shapes);
+            }
+        }
     }
 }
 

@@ -609,10 +609,28 @@ impl<'a> CEmitter<'a> {
                 writeln!(self.out, "{pad}uint64_t {dst} = TACHYON_VAL_UNDEFINED;")?;
                 match key {
                     PropKey::Named(sid) => {
-                        // Mid-end shape guard fast path
+                        // Mid-end shape guard fast path (or hoisted object slots pointer)
                         if let Some(hint) = shape_hint {
                             let shape_id = hint.shape;
                             let slot_idx = hint.slot;
+                            if let ExprKind::Local(lid) = object.kind
+                                && let Some(fo) = ctx.fast_objects.get(&lid).cloned()
+                                && fo.shape == shape_id
+                                && slot_idx < fo.min_slots
+                            {
+                                writeln!(self.out, "{pad}if (__builtin_expect({} != NULL, 1)) {{", fo.ptr_var)?;
+                                writeln!(self.out, "{pad}    {dst} = {}[{slot_idx}U];", fo.ptr_var)?;
+                                writeln!(self.out, "{pad}}} else {{")?;
+                                let ic_id = self.fresh_ic();
+                                writeln!(self.out, "{pad}    static TachyonPropIC _ic_{ic_id} = TACHYON_PROP_IC_INIT;")?;
+                                let mark = self.emit_root_enter(ctx, *safepoint, std::slice::from_ref(&obj_box), indent + 1)?;
+                                writeln!(self.out, "{pad}    _st = tachyon_prop_get_shared(cx, {obj_box}, tachyon_str_{}, &_ic_{ic_id}, &{dst});", sid.0)?;
+                                self.emit_root_exit(ctx, mark, indent + 1)?;
+                                self.emit_err_jump(ctx, indent + 1)?;
+                                self.emit_refresh_fast_arrays(ctx, indent + 1)?;
+                                writeln!(self.out, "{pad}}}")?;
+                                return self.emit_coerce(ctx, &dst, ValType::JsVal, expr.ty, indent);
+                            }
                             writeln!(
                                 self.out,
                                 "{pad}if (__builtin_expect(!tachyon_known_slot_get(cx, {obj_box}, tachyon_shape_cache_{0}, tachyon_shape_epoch_{0}, {slot_idx}U, &{dst}), 0)) {{",
@@ -1539,6 +1557,281 @@ impl<'a> CEmitter<'a> {
                     self.restore_temp_roots(ctx, saved_temps, indent)?;
                     self.emit_refresh_fast_arrays(ctx, indent)?;
                     return self.emit_coerce(ctx, &dst, ValType::JsVal, expr.ty, indent);
+            }
+            ExprKind::ArrayFilterLen {
+                array,
+                filter_cb,
+                ..
+            } => {
+                let cb_fn = &self.module.functions[filter_cb.0 as usize];
+                let saved_temps = ctx.active_temp_roots.len();
+                let rv = self.emit_expr(ctx, array, indent)?;
+                let rbox = self.emit_coerce(ctx, &rv, array.ty, ValType::JsVal, indent)?;
+                self.push_temp_root(ctx, &rbox, indent)?;
+                let dst = self.fresh_tmp("flen_res");
+                writeln!(self.out, "{pad}uint64_t {dst} = TACHYON_VAL_UNDEFINED;")?;
+                let mbuf = self.fresh_tmp("fmbuf");
+                let mlen = self.fresh_tmp("fmlen");
+                writeln!(self.out, "{pad}uint64_t *{mbuf} = NULL;")?;
+                writeln!(self.out, "{pad}uint32_t {mlen} = 0U;")?;
+                writeln!(
+                    self.out,
+                    "{pad}if (__builtin_expect(tachyon_array_method_buf(cx, {rbox}, 0U, &{mbuf}, &{mlen}), 1)) {{"
+                )?;
+                let p1 = "    ".repeat(indent + 1);
+                let p2 = "    ".repeat(indent + 2);
+                let cnt = self.fresh_tmp("fcnt");
+                let prev_env = self.fresh_tmp("fprenv");
+                writeln!(self.out, "{p1}uint32_t {cnt} = 0U;")?;
+                writeln!(self.out, "{p1}uint32_t {prev_env} = tachyon_swap_env_raw(cx, 0xFFFFFFFFU);")?;
+                let on_error = ctx.catch_targets.last().map(String::as_str).unwrap_or("L_fn_err").to_owned();
+                let mi = self.fresh_tmp("fi");
+                let mel = self.fresh_tmp("fel");
+                writeln!(self.out, "{p1}for (uint32_t {mi} = 0U; {mi} < {mlen}; {mi}++) {{")?;
+                writeln!(self.out, "{p2}uint64_t {mel} = TACHYON_VAL_UNDEFINED;")?;
+                writeln!(self.out, "{p2}if (__builtin_expect(!tachyon_elem_get_fast(cx, {rbox}, {mi}, &{mel}), 0)) {{")?;
+                writeln!(self.out, "{p2}    _st = tachyon_get_elem(cx, {rbox}, tachyon_box_u32({mi}), &{mel});")?;
+                writeln!(self.out, "{p2}    if (_st != TACHYON_ABI_STATUS_OK) {{ tachyon_swap_env_raw(cx, {prev_env}); goto {on_error}; }}")?;
+                writeln!(self.out, "{p2}}}")?;
+                let mut cb_args = Vec::with_capacity(cb_fn.params.len());
+                for (pi, &pid) in cb_fn.params.iter().enumerate() {
+                    let pty = cb_fn.locals[pid.0 as usize].ty;
+                    let raw_arg = match pi {
+                        0 => mel.clone(),
+                        1 => format!("tachyon_box_u32({mi})"),
+                        2 => rbox.clone(),
+                        _ => "TACHYON_VAL_UNDEFINED".to_owned(),
+                    };
+                    cb_args.push(self.emit_coerce(ctx, &raw_arg, ValType::JsVal, pty, indent + 2)?);
+                }
+                let cb_ret = self.fresh_tmp("fres");
+                if cb_fn.return_type != ValType::None {
+                    writeln!(self.out, "{p2}{} {cb_ret} = {};", c_type(cb_fn.return_type), c_zero(cb_fn.return_type))?;
+                }
+                write!(self.out, "{p2}_st = tachyon_fn_{}(cx, TACHYON_VAL_UNDEFINED", filter_cb.0)?;
+                for a in &cb_args { write!(self.out, ", {a}")?; }
+                if cb_fn.return_type != ValType::None { write!(self.out, ", &{cb_ret}")?; }
+                writeln!(self.out, ");")?;
+                writeln!(self.out, "{p2}if (_st != TACHYON_ABI_STATUS_OK) {{ tachyon_swap_env_raw(cx, {prev_env}); goto {on_error}; }}")?;
+                let cond_str = match cb_fn.return_type {
+                    ValType::I32 | ValType::U32 => format!("({cb_ret} != 0)"),
+                    ValType::F64 => format!("({cb_ret} != 0.0 && !isnan({cb_ret}))"),
+                    ValType::JsVal => format!("(tachyon_truthy_fast(cx, {cb_ret}) != 0)"),
+                    _ => "false".to_owned(),
+                };
+                writeln!(self.out, "{p2}if ({cond_str}) {cnt}++;")?;
+                writeln!(self.out, "{p1}}}")?;
+                writeln!(self.out, "{p1}tachyon_swap_env_raw(cx, {prev_env});")?;
+                writeln!(self.out, "{p1}{dst} = tachyon_box_u32({cnt});")?;
+                writeln!(self.out, "{pad}}} else {{")?;
+                let fb_fn = self.fresh_tmp("ffn");
+                let fb_prop = self.fresh_tmp("fprop");
+                let fb_arr = self.fresh_tmp("farr");
+                let fb_len = self.fresh_tmp("flen_fb");
+                let fb_ic = self.fresh_ic();
+                writeln!(self.out, "{p1}uint64_t {fb_fn} = TACHYON_VAL_UNDEFINED;")?;
+                writeln!(self.out, "{p1}_st = tachyon_make_closure(cx, (const void *)(uintptr_t)tachyon_entry_{}, NULL, 0U, &{fb_fn});", filter_cb.0)?;
+                self.emit_err_jump(ctx, indent + 1)?;
+                writeln!(self.out, "{p1}uint64_t {fb_prop} = TACHYON_VAL_UNDEFINED;")?;
+                writeln!(self.out, "{p1}static TachyonPropIC _ic_{fb_ic} = TACHYON_PROP_IC_INIT;")?;
+                writeln!(self.out, "{p1}_st = tachyon_prop_get_shared(cx, {rbox}, TACHYON_ABI_STR(\"filter\"), &_ic_{fb_ic}, &{fb_prop});")?;
+                self.emit_err_jump(ctx, indent + 1)?;
+                writeln!(self.out, "{p1}uint64_t {fb_arr} = TACHYON_VAL_UNDEFINED;")?;
+                writeln!(self.out, "{p1}uint64_t _fa[1] = {{ {fb_fn} }};")?;
+                writeln!(self.out, "{p1}_st = tachyon_call(cx, {fb_prop}, {rbox}, _fa, 1U, &{fb_arr});")?;
+                self.emit_err_jump(ctx, indent + 1)?;
+                writeln!(self.out, "{p1}uint32_t {fb_len} = 0U;")?;
+                writeln!(self.out, "{p1}_st = tachyon_len_get(cx, {fb_arr}, &{fb_len});")?;
+                self.emit_err_jump(ctx, indent + 1)?;
+                writeln!(self.out, "{p1}{dst} = tachyon_box_u32({fb_len});")?;
+                writeln!(self.out, "{pad}}}")?;
+                self.restore_temp_roots(ctx, saved_temps, indent)?;
+                self.emit_refresh_fast_arrays(ctx, indent)?;
+                self.emit_coerce(ctx, &dst, ValType::JsVal, expr.ty, indent)
+            }
+            ExprKind::ArrayFilterMapReduce {
+                array,
+                filter_cb,
+                map_cb,
+                reduce_cb,
+                init,
+                ..
+            } => {
+                let f_fn = &self.module.functions[filter_cb.0 as usize];
+                let m_fn = &self.module.functions[map_cb.0 as usize];
+                let r_fn = &self.module.functions[reduce_cb.0 as usize];
+                let saved_temps = ctx.active_temp_roots.len();
+                let rv = self.emit_expr(ctx, array, indent)?;
+                let rbox = self.emit_coerce(ctx, &rv, array.ty, ValType::JsVal, indent)?;
+                self.push_temp_root(ctx, &rbox, indent)?;
+                let iv = self.emit_expr(ctx, init, indent)?;
+                let ibox = self.emit_box_jsval(ctx, &iv, init, indent)?;
+                self.push_temp_root(ctx, &ibox, indent)?;
+                let dst = self.fresh_tmp("fmr");
+                writeln!(self.out, "{pad}uint64_t {dst} = TACHYON_VAL_UNDEFINED;")?;
+                let mbuf = self.fresh_tmp("fmrbuf");
+                let mlen = self.fresh_tmp("fmrlen");
+                writeln!(self.out, "{pad}uint64_t *{mbuf} = NULL;")?;
+                writeln!(self.out, "{pad}uint32_t {mlen} = 0U;")?;
+                // Guard that arr is a dense standard Array with unmodified filter/map/reduce on Array.prototype.
+                writeln!(
+                    self.out,
+                    "{pad}if (__builtin_expect(tachyon_array_method_buf(cx, {rbox}, 0U, &{mbuf}, &{mlen}) && tachyon_array_method_buf(cx, {rbox}, 1U, &{mbuf}, &{mlen}) && tachyon_array_method_buf(cx, {rbox}, 2U, &{mbuf}, &{mlen}), 1)) {{"
+                )?;
+                let p1 = "    ".repeat(indent + 1);
+                let p2 = "    ".repeat(indent + 2);
+                let p3 = "    ".repeat(indent + 3);
+                let acc_var = self.fresh_tmp("fmracc");
+                let prev_env = self.fresh_tmp("fmrprenv");
+                writeln!(self.out, "{p1}uint64_t {acc_var} = {ibox};")?;
+                let inner_saved = ctx.active_temp_roots.len();
+                self.push_temp_root(ctx, &acc_var, indent + 1)?;
+                writeln!(self.out, "{p1}uint32_t {prev_env} = tachyon_swap_env_raw(cx, 0xFFFFFFFFU);")?;
+                let on_error = ctx.catch_targets.last().map(String::as_str).unwrap_or("L_fn_err").to_owned();
+                let mi = self.fresh_tmp("fmri");
+                let out_idx = self.fresh_tmp("fmroi");
+                let mel = self.fresh_tmp("fmrel");
+                writeln!(self.out, "{p1}uint32_t {out_idx} = 0U;")?;
+                writeln!(self.out, "{p1}for (uint32_t {mi} = 0U; {mi} < {mlen}; {mi}++) {{")?;
+                writeln!(self.out, "{p2}uint64_t {mel} = TACHYON_VAL_UNDEFINED;")?;
+                writeln!(self.out, "{p2}if (__builtin_expect(!tachyon_elem_get_fast(cx, {rbox}, {mi}, &{mel}), 0)) {{")?;
+                writeln!(self.out, "{p2}    _st = tachyon_get_elem(cx, {rbox}, tachyon_box_u32({mi}), &{mel});")?;
+                writeln!(self.out, "{p2}    if (_st != TACHYON_ABI_STATUS_OK) {{ tachyon_swap_env_raw(cx, {prev_env}); goto {on_error}; }}")?;
+                writeln!(self.out, "{p2}}}")?;
+                // 1) filter_cb(el, mi, arr)
+                let mut f_args = Vec::with_capacity(f_fn.params.len());
+                for (pi, &pid) in f_fn.params.iter().enumerate() {
+                    let pty = f_fn.locals[pid.0 as usize].ty;
+                    let raw = match pi {
+                        0 => mel.clone(),
+                        1 => format!("tachyon_box_u32({mi})"),
+                        2 => rbox.clone(),
+                        _ => "TACHYON_VAL_UNDEFINED".to_owned(),
+                    };
+                    f_args.push(self.emit_coerce(ctx, &raw, ValType::JsVal, pty, indent + 2)?);
+                }
+                let f_ret = self.fresh_tmp("fmr_f");
+                if f_fn.return_type != ValType::None {
+                    writeln!(self.out, "{p2}{} {f_ret} = {};", c_type(f_fn.return_type), c_zero(f_fn.return_type))?;
+                }
+                write!(self.out, "{p2}_st = tachyon_fn_{}(cx, TACHYON_VAL_UNDEFINED", filter_cb.0)?;
+                for a in &f_args { write!(self.out, ", {a}")?; }
+                if f_fn.return_type != ValType::None { write!(self.out, ", &{f_ret}")?; }
+                writeln!(self.out, ");")?;
+                writeln!(self.out, "{p2}if (_st != TACHYON_ABI_STATUS_OK) {{ tachyon_swap_env_raw(cx, {prev_env}); goto {on_error}; }}")?;
+                let f_cond = match f_fn.return_type {
+                    ValType::I32 | ValType::U32 => format!("({f_ret} != 0)"),
+                    ValType::F64 => format!("({f_ret} != 0.0 && !isnan({f_ret}))"),
+                    ValType::JsVal => format!("(tachyon_truthy_fast(cx, {f_ret}) != 0)"),
+                    _ => "false".to_owned(),
+                };
+                writeln!(self.out, "{p2}if ({f_cond}) {{")?;
+                // 2) map_cb(el, out_idx, arr)
+                let mut m_args = Vec::with_capacity(m_fn.params.len());
+                for (pi, &pid) in m_fn.params.iter().enumerate() {
+                    let pty = m_fn.locals[pid.0 as usize].ty;
+                    let raw = match pi {
+                        0 => mel.clone(),
+                        1 => format!("tachyon_box_u32({out_idx})"),
+                        2 => rbox.clone(),
+                        _ => "TACHYON_VAL_UNDEFINED".to_owned(),
+                    };
+                    m_args.push(self.emit_coerce(ctx, &raw, ValType::JsVal, pty, indent + 3)?);
+                }
+                let m_ret = self.fresh_tmp("fmr_m");
+                if m_fn.return_type != ValType::None {
+                    writeln!(self.out, "{p3}{} {m_ret} = {};", c_type(m_fn.return_type), c_zero(m_fn.return_type))?;
+                }
+                write!(self.out, "{p3}_st = tachyon_fn_{}(cx, TACHYON_VAL_UNDEFINED", map_cb.0)?;
+                for a in &m_args { write!(self.out, ", {a}")?; }
+                if m_fn.return_type != ValType::None { write!(self.out, ", &{m_ret}")?; }
+                writeln!(self.out, ");")?;
+                writeln!(self.out, "{p3}if (_st != TACHYON_ABI_STATUS_OK) {{ tachyon_swap_env_raw(cx, {prev_env}); goto {on_error}; }}")?;
+                let m_boxed = match m_fn.return_type {
+                    ValType::JsVal => m_ret.clone(),
+                    ValType::I32 => format!("tachyon_box_i32({m_ret})"),
+                    ValType::U32 => format!("tachyon_box_u32({m_ret})"),
+                    ValType::F64 => format!("tachyon_box_f64({m_ret})"),
+                    _ => "TACHYON_VAL_UNDEFINED".to_owned(),
+                };
+                // 3) reduce_cb(acc, mapped, out_idx, arr)
+                let mut r_args = Vec::with_capacity(r_fn.params.len());
+                for (pi, &pid) in r_fn.params.iter().enumerate() {
+                    let pty = r_fn.locals[pid.0 as usize].ty;
+                    let raw = match pi {
+                        0 => acc_var.clone(),
+                        1 => m_boxed.clone(),
+                        2 => format!("tachyon_box_u32({out_idx})"),
+                        3 => rbox.clone(),
+                        _ => "TACHYON_VAL_UNDEFINED".to_owned(),
+                    };
+                    r_args.push(self.emit_coerce(ctx, &raw, ValType::JsVal, pty, indent + 3)?);
+                }
+                let r_ret = self.fresh_tmp("fmr_r");
+                if r_fn.return_type != ValType::None {
+                    writeln!(self.out, "{p3}{} {r_ret} = {};", c_type(r_fn.return_type), c_zero(r_fn.return_type))?;
+                }
+                write!(self.out, "{p3}_st = tachyon_fn_{}(cx, TACHYON_VAL_UNDEFINED", reduce_cb.0)?;
+                for a in &r_args { write!(self.out, ", {a}")?; }
+                if r_fn.return_type != ValType::None { write!(self.out, ", &{r_ret}")?; }
+                writeln!(self.out, ");")?;
+                writeln!(self.out, "{p3}if (_st != TACHYON_ABI_STATUS_OK) {{ tachyon_swap_env_raw(cx, {prev_env}); goto {on_error}; }}")?;
+                let r_boxed = match r_fn.return_type {
+                    ValType::JsVal => r_ret.clone(),
+                    ValType::I32 => format!("tachyon_box_i32({r_ret})"),
+                    ValType::U32 => format!("tachyon_box_u32({r_ret})"),
+                    ValType::F64 => format!("tachyon_box_f64({r_ret})"),
+                    _ => "TACHYON_VAL_UNDEFINED".to_owned(),
+                };
+                writeln!(self.out, "{p3}{acc_var} = {r_boxed};")?;
+                writeln!(self.out, "{p3}{out_idx}++;")?;
+                writeln!(self.out, "{p2}}}")?;
+                writeln!(self.out, "{p1}}}")?;
+                writeln!(self.out, "{p1}tachyon_swap_env_raw(cx, {prev_env});")?;
+                writeln!(self.out, "{p1}{dst} = {acc_var};")?;
+                self.restore_temp_roots(ctx, inner_saved, indent + 1)?;
+                writeln!(self.out, "{pad}}} else {{")?;
+                // Fallback: invoke filter -> map -> reduce via standard JS calls.
+                let ff = self.fresh_tmp("fmr_ff");
+                let mf = self.fresh_tmp("fmr_mf");
+                let rf = self.fresh_tmp("fmr_rf");
+                let fp = self.fresh_tmp("fmr_fp");
+                let mp = self.fresh_tmp("fmr_mp");
+                let rp = self.fresh_tmp("fmr_rp");
+                let a1 = self.fresh_tmp("fmr_a1");
+                let a2 = self.fresh_tmp("fmr_a2");
+                let ic1 = self.fresh_ic();
+                let ic2 = self.fresh_ic();
+                let ic3 = self.fresh_ic();
+                writeln!(self.out, "{p1}uint64_t {ff} = TACHYON_VAL_UNDEFINED, {mf} = TACHYON_VAL_UNDEFINED, {rf} = TACHYON_VAL_UNDEFINED;")?;
+                writeln!(self.out, "{p1}_st = tachyon_make_closure(cx, (const void *)(uintptr_t)tachyon_entry_{}, NULL, 0U, &{ff});", filter_cb.0)?;
+                self.emit_err_jump(ctx, indent + 1)?;
+                writeln!(self.out, "{p1}_st = tachyon_make_closure(cx, (const void *)(uintptr_t)tachyon_entry_{}, NULL, 0U, &{mf});", map_cb.0)?;
+                self.emit_err_jump(ctx, indent + 1)?;
+                writeln!(self.out, "{p1}_st = tachyon_make_closure(cx, (const void *)(uintptr_t)tachyon_entry_{}, NULL, 0U, &{rf});", reduce_cb.0)?;
+                self.emit_err_jump(ctx, indent + 1)?;
+                writeln!(self.out, "{p1}uint64_t {fp} = TACHYON_VAL_UNDEFINED, {a1} = TACHYON_VAL_UNDEFINED;")?;
+                writeln!(self.out, "{p1}static TachyonPropIC _ic_{ic1} = TACHYON_PROP_IC_INIT;")?;
+                writeln!(self.out, "{p1}_st = tachyon_prop_get_shared(cx, {rbox}, TACHYON_ABI_STR(\"filter\"), &_ic_{ic1}, &{fp});")?;
+                self.emit_err_jump(ctx, indent + 1)?;
+                writeln!(self.out, "{p1}uint64_t _c1[1] = {{ {ff} }}; _st = tachyon_call(cx, {fp}, {rbox}, _c1, 1U, &{a1});")?;
+                self.emit_err_jump(ctx, indent + 1)?;
+                writeln!(self.out, "{p1}uint64_t {mp} = TACHYON_VAL_UNDEFINED, {a2} = TACHYON_VAL_UNDEFINED;")?;
+                writeln!(self.out, "{p1}static TachyonPropIC _ic_{ic2} = TACHYON_PROP_IC_INIT;")?;
+                writeln!(self.out, "{p1}_st = tachyon_prop_get_shared(cx, {a1}, TACHYON_ABI_STR(\"map\"), &_ic_{ic2}, &{mp});")?;
+                self.emit_err_jump(ctx, indent + 1)?;
+                writeln!(self.out, "{p1}uint64_t _c2[1] = {{ {mf} }}; _st = tachyon_call(cx, {mp}, {a1}, _c2, 1U, &{a2});")?;
+                self.emit_err_jump(ctx, indent + 1)?;
+                writeln!(self.out, "{p1}uint64_t {rp} = TACHYON_VAL_UNDEFINED;")?;
+                writeln!(self.out, "{p1}static TachyonPropIC _ic_{ic3} = TACHYON_PROP_IC_INIT;")?;
+                writeln!(self.out, "{p1}_st = tachyon_prop_get_shared(cx, {a2}, TACHYON_ABI_STR(\"reduce\"), &_ic_{ic3}, &{rp});")?;
+                self.emit_err_jump(ctx, indent + 1)?;
+                writeln!(self.out, "{p1}uint64_t _c3[2] = {{ {rf}, {ibox} }}; _st = tachyon_call(cx, {rp}, {a2}, _c3, 2U, &{dst});")?;
+                self.emit_err_jump(ctx, indent + 1)?;
+                writeln!(self.out, "{pad}}}")?;
+                self.restore_temp_roots(ctx, saved_temps, indent)?;
+                self.emit_refresh_fast_arrays(ctx, indent)?;
+                self.emit_coerce(ctx, &dst, ValType::JsVal, expr.ty, indent)
             }
         }
     }

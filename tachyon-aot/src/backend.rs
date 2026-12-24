@@ -545,6 +545,38 @@ fn fmt_expr(module: &AotModule, expr: &Expr) -> String {
                 safepoint.map(|s| s.0)
             )
         }
+        ExprKind::ArrayFilterMapReduce {
+            array,
+            filter_cb,
+            map_cb,
+            reduce_cb,
+            init,
+            safepoint,
+            ..
+        } => {
+            format!(
+                "ArrayFilterMapReduce({}, f=fn{}, m=fn{}, r=fn{}, init={}, sp={:?})",
+                fmt_expr(module, array),
+                filter_cb.0,
+                map_cb.0,
+                reduce_cb.0,
+                fmt_expr(module, init),
+                safepoint.map(|s| s.0)
+            )
+        }
+        ExprKind::ArrayFilterLen {
+            array,
+            filter_cb,
+            safepoint,
+            ..
+        } => {
+            format!(
+                "ArrayFilterLen({}, f=fn{}, sp={:?})",
+                fmt_expr(module, array),
+                filter_cb.0,
+                safepoint.map(|s| s.0)
+            )
+        }
     };
     format!("{core}:{}[{}]", expr.ty, expr.fx)
 }

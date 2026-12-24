@@ -386,6 +386,28 @@ pub(super) fn collect_referenced_globals_expr(
             collect_referenced_globals_expr(string, strings, out);
             collect_referenced_globals_expr(index, strings, out);
         }
+        crate::ir::ExprKind::ArrayFilterMapReduce {
+            array,
+            filter_caps,
+            map_caps,
+            reduce_caps,
+            init,
+            ..
+        } => {
+            collect_referenced_globals_expr(array, strings, out);
+            for c in filter_caps.iter().chain(map_caps.iter()).chain(reduce_caps.iter()) {
+                collect_referenced_globals_expr(c, strings, out);
+            }
+            collect_referenced_globals_expr(init, strings, out);
+        }
+        crate::ir::ExprKind::ArrayFilterLen {
+            array, filter_caps, ..
+        } => {
+            collect_referenced_globals_expr(array, strings, out);
+            for c in filter_caps {
+                collect_referenced_globals_expr(c, strings, out);
+            }
+        }
         _ => {}
     }
 }

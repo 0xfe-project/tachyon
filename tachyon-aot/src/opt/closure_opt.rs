@@ -358,6 +358,30 @@ fn devirt_expr(expr: &mut Expr, devirt: &HashMap<LocalId, (FuncId, ValType)>) {
             devirt_expr(index, devirt);
             return;
         }
+        ExprKind::ArrayFilterMapReduce {
+            array,
+            filter_caps,
+            map_caps,
+            reduce_caps,
+            init,
+            ..
+        } => {
+            devirt_expr(array, devirt);
+            for c in filter_caps.iter_mut().chain(map_caps.iter_mut()).chain(reduce_caps.iter_mut()) {
+                devirt_expr(c, devirt);
+            }
+            devirt_expr(init, devirt);
+            return;
+        }
+        ExprKind::ArrayFilterLen {
+            array, filter_caps, ..
+        } => {
+            devirt_expr(array, devirt);
+            for c in filter_caps {
+                devirt_expr(c, devirt);
+            }
+            return;
+        }
         ExprKind::CallDynamic {
             callee,
             this_arg,

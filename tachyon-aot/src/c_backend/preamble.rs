@@ -280,6 +280,26 @@ TACHYON_ALWAYS_INLINE bool tachyon_known_slot_get(
     return false;
 }
 
+TACHYON_ALWAYS_INLINE uint64_t *tachyon_hoist_obj_slots(
+    const void *cx,
+    uint64_t obj,
+    uint32_t cached_shape,
+    uint32_t cached_epoch,
+    uint32_t min_slots)
+{
+    if (__builtin_expect((obj >> 48) == 0xFFFBULL, 1)) {
+        const TachyonHeapView *hv = tachyon_heap_view(cx);
+        uint32_t oid = (uint32_t)obj;
+        if (__builtin_expect(cached_epoch != 0U && cached_epoch == hv->shape_epoch && oid < hv->objects_len, 1)) {
+            const TachyonObjHeader *hdr = &hv->objects_ptr[oid];
+            if (__builtin_expect(hdr->shape == cached_shape && hdr->slots_log != 0xFFU && min_slots <= (1U << hdr->slots_log), 1)) {
+                return &hv->values_ptr[hdr->slots_start];
+            }
+        }
+    }
+    return NULL;
+}
+
 TACHYON_ALWAYS_INLINE bool tachyon_known_slot_set(
     const void *cx,
     uint64_t obj,

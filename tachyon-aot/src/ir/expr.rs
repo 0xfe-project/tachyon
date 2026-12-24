@@ -125,6 +125,25 @@ pub enum ExprKind {
         index: Box<Expr>,
         safepoint: Option<SafepointId>,
     },
+    /// Fused `arr.filter(f).map(m).reduce(r, init)` single-pass loop with zero intermediate arrays.
+    ArrayFilterMapReduce {
+        array: Box<Expr>,
+        filter_cb: FuncId,
+        filter_caps: Vec<Expr>,
+        map_cb: FuncId,
+        map_caps: Vec<Expr>,
+        reduce_cb: FuncId,
+        reduce_caps: Vec<Expr>,
+        init: Box<Expr>,
+        safepoint: Option<SafepointId>,
+    },
+    /// Fused `arr.filter(f).length` single-pass count with zero intermediate array allocation.
+    ArrayFilterLen {
+        array: Box<Expr>,
+        filter_cb: FuncId,
+        filter_caps: Vec<Expr>,
+        safepoint: Option<SafepointId>,
+    },
 }
 
 impl Expr {

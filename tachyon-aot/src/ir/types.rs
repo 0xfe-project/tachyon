@@ -356,6 +356,14 @@ pub struct HoistedContainer {
     pub typed: Option<tachyon_frontend::TypedArrayKind>,
 }
 
+/// Shape-guarded object local whose slots pointer is hoisted once before a `Loop`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct HoistedObject {
+    pub local: LocalId,
+    pub shape: ShapeDescId,
+    pub min_slots: u32,
+}
+
 /// Property access key: static interned name or computed expression.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PropKey {
