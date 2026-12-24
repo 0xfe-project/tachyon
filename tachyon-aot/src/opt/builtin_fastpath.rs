@@ -288,6 +288,15 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool]) {
             rewrite_expr(value, strings, compiled);
             return;
         }
+        ExprKind::NumStrLen { value, .. } => {
+            rewrite_expr(value, strings, compiled);
+            return;
+        }
+        ExprKind::NumStrCharCodeAt { value, index, .. } => {
+            rewrite_expr(value, strings, compiled);
+            rewrite_expr(index, strings, compiled);
+            return;
+        }
         ExprKind::CallDynamic {
             callee,
             this_arg,

@@ -636,6 +636,11 @@ fn annotate_expr(
             annotate_expr(offset, shapes, known_shapes);
             annotate_expr(value, shapes, known_shapes);
         }
+        ExprKind::NumStrLen { value, .. } => annotate_expr(value, shapes, known_shapes),
+        ExprKind::NumStrCharCodeAt { value, index, .. } => {
+            annotate_expr(value, shapes, known_shapes);
+            annotate_expr(index, shapes, known_shapes);
+        }
     }
 }
 

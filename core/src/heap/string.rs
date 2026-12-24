@@ -12,16 +12,57 @@ use core::cell::{Cell, OnceCell};
 use super::arena::Record;
 use super::object::NONE;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Inline storage capacity for short one-byte strings (fits inside the existing
+/// 16-byte `Box<[u8]>` payload of `StringRepr` with zero heap allocation).
+pub const INLINE_MAX: usize = 15;
+
+#[derive(Clone, Debug)]
 pub enum StringRepr {
+    /// Short one-byte string stored inline (0..=15 bytes, zero malloc).
+    Inline([u8; INLINE_MAX], u8),
     OneByte(Box<[u8]>),
     TwoByte(Box<[u16]>),
 }
 
+impl PartialEq for StringRepr {
+    fn eq(&self, other: &Self) -> bool {
+        match (self.as_one_byte(), other.as_one_byte()) {
+            (Some(a), Some(b)) => a == b,
+            (None, None) => match (self, other) {
+                (StringRepr::TwoByte(a), StringRepr::TwoByte(b)) => a == b,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
+impl Eq for StringRepr {}
+
 impl StringRepr {
+    #[inline]
+    pub fn from_one_byte_slice(bytes: &[u8]) -> StringRepr {
+        if bytes.len() <= INLINE_MAX {
+            let mut buf = [0u8; INLINE_MAX];
+            buf[..bytes.len()].copy_from_slice(bytes);
+            StringRepr::Inline(buf, bytes.len() as u8)
+        } else {
+            StringRepr::OneByte(bytes.into())
+        }
+    }
+
+    #[inline]
+    pub fn as_one_byte(&self) -> Option<&[u8]> {
+        match self {
+            StringRepr::Inline(buf, len) => Some(&buf[..usize::from(*len)]),
+            StringRepr::OneByte(bytes) => Some(bytes),
+            StringRepr::TwoByte(_) => None,
+        }
+    }
+
     pub fn from_text(text: &str) -> StringRepr {
         if text.is_ascii() {
-            return StringRepr::OneByte(text.as_bytes().into());
+            return StringRepr::from_one_byte_slice(text.as_bytes());
         }
         let units: Vec<u16> = text.encode_utf16().collect();
         StringRepr::from_units(&units)
@@ -29,25 +70,38 @@ impl StringRepr {
 
     pub fn from_units(units: &[u16]) -> StringRepr {
         if units.iter().all(|&unit| unit <= 0xFF) {
-            StringRepr::OneByte(units.iter().map(|&unit| unit as u8).collect())
+            if units.len() <= INLINE_MAX {
+                let mut buf = [0u8; INLINE_MAX];
+                for (dst, &u) in buf.iter_mut().zip(units.iter()) {
+                    *dst = u as u8;
+                }
+                StringRepr::Inline(buf, units.len() as u8)
+            } else {
+                StringRepr::OneByte(units.iter().map(|&unit| unit as u8).collect())
+            }
         } else {
             StringRepr::TwoByte(units.into())
         }
     }
 
+    #[inline]
     pub fn len(&self) -> usize {
         match self {
+            StringRepr::Inline(_, len) => usize::from(*len),
             StringRepr::OneByte(bytes) => bytes.len(),
             StringRepr::TwoByte(units) => units.len(),
         }
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
+    #[inline]
     pub fn unit(&self, index: usize) -> u16 {
         match self {
+            StringRepr::Inline(buf, _) => u16::from(buf[index]),
             StringRepr::OneByte(bytes) => u16::from(bytes[index]),
             StringRepr::TwoByte(units) => units[index],
         }
@@ -57,8 +111,10 @@ impl StringRepr {
         (0..self.len()).map(|index| self.unit(index))
     }
 
+    #[inline]
     pub fn content_bytes(&self) -> usize {
         match self {
+            StringRepr::Inline(_, _) => 0,
             StringRepr::OneByte(bytes) => bytes.len(),
             StringRepr::TwoByte(units) => units.len() * 2,
         }
@@ -67,6 +123,10 @@ impl StringRepr {
     /// Lossy conversion for diagnostics and tests.
     pub fn to_rust_string(&self) -> String {
         match self {
+            StringRepr::Inline(buf, len) => buf[..usize::from(*len)]
+                .iter()
+                .map(|&byte| char::from(byte))
+                .collect(),
             StringRepr::OneByte(bytes) => bytes.iter().map(|&byte| char::from(byte)).collect(),
             StringRepr::TwoByte(units) => String::from_utf16_lossy(units),
         }
@@ -143,7 +203,7 @@ const _: () = assert!(size_of::<StringRecord>() <= 40);
 impl StringRecord {
     pub fn new(repr: StringRepr) -> Self {
         let len = repr.len() as u32;
-        let one_byte = matches!(repr, StringRepr::OneByte(_));
+        let one_byte = repr.as_one_byte().is_some();
         StringRecord {
             flat: OnceCell::from(repr),
             len,
@@ -221,7 +281,7 @@ impl StringRecord {
 
 impl Record for StringRecord {
     fn vacant() -> Self {
-        StringRecord::new(StringRepr::OneByte(Box::new([])))
+        StringRecord::new(StringRepr::Inline([0; INLINE_MAX], 0))
     }
 
     fn extra_bytes(&self) -> usize {

@@ -597,6 +597,10 @@ fn fmt_expr(module: &AotModule, expr: &Expr) -> String {
                 fmt_expr(module, value)
             )
         }
+        ExprKind::NumStrLen { value, .. } => format!("NumStrLen({})", fmt_expr(module, value)),
+        ExprKind::NumStrCharCodeAt { value, index, .. } => {
+            format!("NumStrCharCodeAt({}, {})", fmt_expr(module, value), fmt_expr(module, index))
+        }
     };
     format!("{core}:{}[{}]", expr.ty, expr.fx)
 }

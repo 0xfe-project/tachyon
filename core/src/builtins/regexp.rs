@@ -601,6 +601,13 @@ fn run(
         already_interrupted || flag.load(core::sync::atomic::Ordering::Relaxed) || hooks.interrupt()
     };
     let result = match &cx.heap.string(string).repr() {
+        StringRepr::Inline(buf, len) => tachyon_regexp::execute_latin1_with_interrupt(
+            scratch,
+            compiled,
+            &buf[..usize::from(*len)],
+            start,
+            &mut check_interrupt,
+        ),
         StringRepr::OneByte(bytes) => tachyon_regexp::execute_latin1_with_interrupt(
             scratch,
             compiled,

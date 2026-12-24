@@ -419,6 +419,13 @@ pub(super) fn collect_referenced_globals_expr(
             collect_referenced_globals_expr(offset, strings, out);
             collect_referenced_globals_expr(value, strings, out);
         }
+        crate::ir::ExprKind::NumStrLen { value, .. } => {
+            collect_referenced_globals_expr(value, strings, out);
+        }
+        crate::ir::ExprKind::NumStrCharCodeAt { value, index, .. } => {
+            collect_referenced_globals_expr(value, strings, out);
+            collect_referenced_globals_expr(index, strings, out);
+        }
         _ => {}
     }
 }

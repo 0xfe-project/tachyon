@@ -605,8 +605,18 @@ impl NativeCx<'_> {
                 && self.heap.object_kind(fn_id) == ObjectKind::Function
                 && self.heap.function_record(fn_id).native
                     == crate::builtins::Native::StringCharCodeAt.index()
-                && let Some(pos) = index.as_int32()
+                && let Some(pos) = index.as_int32().or_else(|| {
+                    index.as_f64().and_then(|d| {
+                        let i = d as i32;
+                        (f64::from(i) == d).then_some(i)
+                    })
+                })
             {
+                self.heap.set_str_char_code_at_cache(
+                    str_proto.index(),
+                    slot,
+                    Value::object(fn_id).bits(),
+                );
                 let repr = self.heap.string(sid).repr();
                 if pos < 0 || (pos as usize) >= repr.len() {
                     return Ok(Value::number(f64::NAN));

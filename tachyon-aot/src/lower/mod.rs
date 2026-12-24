@@ -357,6 +357,11 @@ fn collect_closure_targets_expr(expr: &Expr, out: &mut Vec<FuncId>) {
             collect_closure_targets_expr(offset, out);
             collect_closure_targets_expr(value, out);
         }
+        ExprKind::NumStrLen { value, .. } => collect_closure_targets_expr(value, out),
+        ExprKind::NumStrCharCodeAt { value, index, .. } => {
+            collect_closure_targets_expr(value, out);
+            collect_closure_targets_expr(index, out);
+        }
     }
 }
 

@@ -5,6 +5,7 @@
 
 pub mod builtin_fastpath;
 pub mod closure_opt;
+pub mod escape;
 pub mod inline;
 pub mod int_loop;
 pub mod loop_hoist;
@@ -18,6 +19,7 @@ pub fn optimize_module(module: &mut AotModule) {
     closure_opt::run(module);
     builtin_fastpath::run(module);
     inline::run(module);
+    escape::run(module);
     scalar_unbox::run(module);
     int_loop::run(module);
     shape_prop::run(module);

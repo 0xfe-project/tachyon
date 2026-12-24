@@ -641,6 +641,14 @@ typedef struct TachyonObjHeader {
     uint8_t  flags;
 } TachyonObjHeader;
 
+typedef struct TachyonStringEntry {
+    const uint8_t *bytes_ptr;
+    uint32_t len;
+    uint8_t is_inline;
+    uint8_t inline_bytes[15];
+    uint8_t _pad[4];
+} TachyonStringEntry;
+
 typedef struct TachyonHeapView {
     TachyonObjHeader *objects_ptr;
     uint32_t objects_len;
@@ -655,6 +663,12 @@ typedef struct TachyonHeapView {
         uint32_t id, env;
         TachyonAbiStatus_t (*entry)(void *, uint64_t, const uint64_t *, size_t, uint64_t *);
     } *closures;
+    const TachyonStringEntry *strings_ptr;
+    uint32_t strings_len;
+    uint32_t str_proto_id;
+    uint32_t str_char_code_at_slot;
+    uint32_t _str_pad;
+    uint64_t str_char_code_at_fn;
 } TachyonHeapView;
 
 typedef struct TachyonCxHead {
@@ -790,6 +804,66 @@ static inline bool tachyon_array_push1_fast(
                         }
                         return true;
                     }
+                }
+            }
+        }
+    }
+    return false;
+}
+
+static inline bool tachyon_str_len_fast(const void *cx, uint64_t val, uint64_t *out_val) {
+    if (__builtin_expect((val >> 48) == 0xFFFCULL, 1)) {
+        const TachyonHeapView *hv = tachyon_heap_view(cx);
+        uint32_t sid = (uint32_t)val;
+        if (__builtin_expect(sid < hv->strings_len, 1)) {
+            uint32_t len = hv->strings_ptr[sid].len;
+            *out_val = 0xFFF9000000000000ULL | (uint64_t)len;
+            return true;
+        }
+    }
+    return false;
+}
+
+static inline bool tachyon_str_char_code_at_fast(
+    const void *cx,
+    uint64_t recv,
+    uint64_t idx_val,
+    uint64_t *out_val)
+{
+    if (__builtin_expect((recv >> 48) == 0xFFFCULL, 1)) {
+        int32_t pos = 0;
+        bool has_pos = false;
+        if (__builtin_expect((idx_val >> 48) == 0xFFF9ULL, 1)) {
+            pos = (int32_t)(uint32_t)idx_val;
+            has_pos = true;
+        } else if (idx_val < 0xFFF9000000000000ULL) {
+            double d = 0.0;
+            memcpy(&d, &idx_val, sizeof(d));
+            int32_t i = (int32_t)d;
+            if ((double)i == d) {
+                pos = i;
+                has_pos = true;
+            }
+        }
+        const TachyonHeapView *hv = tachyon_heap_view(cx);
+        uint32_t sid = (uint32_t)recv;
+        if (__builtin_expect(has_pos, 1))
+        if (__builtin_expect(sid < hv->strings_len && hv->str_proto_id < hv->objects_len, 1)) {
+            const TachyonObjHeader *phdr = &hv->objects_ptr[hv->str_proto_id];
+            if (__builtin_expect(
+                phdr->slots_log != 0xFFU
+                && hv->str_char_code_at_slot < (1U << phdr->slots_log)
+                && hv->values_ptr[phdr->slots_start + hv->str_char_code_at_slot] == hv->str_char_code_at_fn, 1))
+            {
+                const TachyonStringEntry *se = &hv->strings_ptr[sid];
+                const uint8_t *bptr = se->is_inline ? se->inline_bytes : se->bytes_ptr;
+                if (__builtin_expect(bptr != NULL, 1)) {
+                    if (pos < 0 || (uint32_t)pos >= se->len) {
+                        *out_val = 0x7FF8000000000000ULL;
+                    } else {
+                        *out_val = 0xFFF9000000000000ULL | (uint64_t)bptr[(uint32_t)pos];
+                    }
+                    return true;
                 }
             }
         }

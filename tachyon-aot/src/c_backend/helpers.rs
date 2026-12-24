@@ -285,7 +285,9 @@ pub(super) fn expr_uses_this(e: &Expr) -> bool {
         ExprKind::RawMemLoad { ptr, offset, .. } => expr_uses_this(ptr) || expr_uses_this(offset),
         ExprKind::RawMemStore {
             ptr, offset, value, ..
-        } => expr_uses_this(ptr) || expr_uses_this(offset) || expr_uses_this(value)
+        } => expr_uses_this(ptr) || expr_uses_this(offset) || expr_uses_this(value),
+        ExprKind::NumStrLen { value, .. } => expr_uses_this(value),
+        ExprKind::NumStrCharCodeAt { value, index, .. } => expr_uses_this(value) || expr_uses_this(index)
     }
 }
 

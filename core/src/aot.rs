@@ -120,6 +120,18 @@ impl ShadowRootHead {
 /// Enables zero-FFI inline shape guards and direct property slot loads/stores
 /// in AOT-generated C code. `shape_epoch` increments whenever shapes are swept
 /// so cached ShapeIds never alias recycled shape slots.
+/// Compact C-visible fast view for a string record (indexed by StringId).
+/// `bytes_ptr` is non-null only when the string is flat OneByte (ASCII/Latin-1).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct AotStringEntry {
+    pub bytes_ptr: *const u8,
+    pub len: u32,
+    pub is_inline: u8,
+    pub inline_bytes: [u8; 15],
+    pub _pad: [u8; 4],
+}
+
 #[repr(C)]
 pub struct AotHeapView {
     pub objects_ptr: *mut ObjectHeader,
@@ -132,6 +144,12 @@ pub struct AotHeapView {
     pub array_push_slot: u32,
     pub array_push_fn: u64,
     closures: *const ClosureSlot,
+    pub strings_ptr: *const AotStringEntry,
+    pub strings_len: u32,
+    pub str_proto_id: u32,
+    pub str_char_code_at_slot: u32,
+    pub _str_pad: u32,
+    pub str_char_code_at_fn: u64,
 }
 
 // Weak, direct-mapped cache. A sweep clears it before any object ID can be reused.
@@ -153,12 +171,14 @@ const EMPTY_SLOT: ClosureSlot = ClosureSlot {
 pub struct AotHeapViewCell {
     view: Box<UnsafeCell<AotHeapView>>,
     cache: Option<Box<[ClosureSlot; 2048]>>,
+    strings: Vec<AotStringEntry>,
 }
 
 impl Default for AotHeapViewCell {
     fn default() -> Self {
         AotHeapViewCell {
             cache: None,
+            strings: Vec::new(),
             view: Box::new(UnsafeCell::new(AotHeapView {
                 objects_ptr: ptr::null_mut(),
                 objects_len: 0,
@@ -170,6 +190,12 @@ impl Default for AotHeapViewCell {
                 array_push_slot: 0,
                 array_push_fn: 0,
                 closures: ptr::null(),
+                strings_ptr: ptr::null(),
+                strings_len: 0,
+                str_proto_id: u32::MAX,
+                str_char_code_at_slot: 0,
+                _str_pad: 0,
+                str_char_code_at_fn: 0,
             })),
         }
     }
@@ -223,6 +249,56 @@ impl AotHeapViewCell {
     }
 
     #[inline]
+    pub(crate) fn set_string_entry(
+        &mut self,
+        id: u32,
+        len: u32,
+        bytes_ptr: *const u8,
+        inline: Option<[u8; 15]>,
+    ) {
+        let idx = id as usize;
+        if idx >= self.strings.len() {
+            self.strings.resize(
+                idx + 1,
+                AotStringEntry {
+                    bytes_ptr: ptr::null(),
+                    len: 0,
+                    is_inline: 0,
+                    inline_bytes: [0; 15],
+                    _pad: [0; 4],
+                },
+            );
+            unsafe {
+                let v = &mut *self.view.get();
+                v.strings_ptr = self.strings.as_ptr();
+                v.strings_len = self.strings.len() as u32;
+            }
+        }
+        self.strings[idx] = AotStringEntry {
+            bytes_ptr,
+            len,
+            is_inline: u8::from(inline.is_some()),
+            inline_bytes: inline.unwrap_or([0; 15]),
+            _pad: [0; 4],
+        };
+    }
+
+    #[inline]
+    pub(crate) fn set_str_char_code_at_cache(
+        &self,
+        str_proto_id: u32,
+        slot: u32,
+        fn_bits: u64,
+    ) {
+        unsafe {
+            let v = &mut *self.view.get();
+            v.str_proto_id = str_proto_id;
+            v.str_char_code_at_slot = slot;
+            v.str_char_code_at_fn = fn_bits;
+        }
+    }
+
+    #[inline]
     pub(crate) fn set_array_push_cache(
         &self,
         default_array_shape: u32,
@@ -255,6 +331,7 @@ impl AotHeapViewCell {
                 v.shape_epoch = 1;
             }
             v.default_array_shape = u32::MAX;
+            v.str_proto_id = u32::MAX;
         }
     }
 }

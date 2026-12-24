@@ -160,7 +160,8 @@ pub(crate) fn substring_value(
         return Ok(Value::string(string));
     }
     let repr = match &cx.heap.string(string).repr() {
-        StringRepr::OneByte(bytes) => StringRepr::OneByte(bytes[start..end].into()),
+        StringRepr::Inline(buf, _) => StringRepr::from_one_byte_slice(&buf[start..end]),
+        StringRepr::OneByte(bytes) => StringRepr::from_one_byte_slice(&bytes[start..end]),
         StringRepr::TwoByte(units) => StringRepr::from_units(&units[start..end]),
     };
     string_repr(cx, repr)
@@ -526,7 +527,8 @@ pub(super) fn repeat(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     }
     let repr = &cx.heap.string(string).repr();
     let repr = match repr {
-        StringRepr::OneByte(bytes) => StringRepr::OneByte(bytes.repeat(count as usize).into()),
+        StringRepr::Inline(buf, len) => StringRepr::from_one_byte_slice(&buf[..usize::from(*len)].repeat(count as usize)),
+        StringRepr::OneByte(bytes) => StringRepr::from_one_byte_slice(&bytes.repeat(count as usize)),
         StringRepr::TwoByte(units) => StringRepr::from_units(&units.repeat(count as usize)),
     };
     string_repr(cx, repr)
@@ -975,7 +977,7 @@ pub(super) fn search(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
 fn map_case(cx: &mut Cx<'_>, site: CallSite, upper: bool) -> Result<Value, Throw> {
     let string = this_string(cx, &site)?;
     let repr = &cx.heap.string(string).repr();
-    if let StringRepr::OneByte(bytes) = repr
+    if let Some(bytes) = repr.as_one_byte()
         && bytes.is_ascii()
     {
         let changes = bytes.iter().any(|byte| {

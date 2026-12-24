@@ -514,6 +514,11 @@ fn rewrite_expr(expr: &mut Expr, demoted: &HashSet<LocalId>) {
             rewrite_expr(offset, demoted);
             rewrite_expr(value, demoted);
         }
+        ExprKind::NumStrLen { value, .. } => rewrite_expr(value, demoted),
+        ExprKind::NumStrCharCodeAt { value, index, .. } => {
+            rewrite_expr(value, demoted);
+            rewrite_expr(index, demoted);
+        }
         ExprKind::Const(_) | ExprKind::GlobalGet { .. } | ExprKind::UpvalueGet { .. } | ExprKind::This => {}
     }
 }

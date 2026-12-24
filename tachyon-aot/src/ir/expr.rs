@@ -158,6 +158,17 @@ pub enum ExprKind {
         value: Box<Expr>,
         kind: RawScalarKind,
     },
+    /// Scalar-replaced `(num + "").length` for non-escaping numeric-to-string temporaries.
+    NumStrLen {
+        value: Box<Expr>,
+        safepoint: Option<SafepointId>,
+    },
+    /// Scalar-replaced `(num + "").charCodeAt(index)` for non-escaping numeric-to-string temporaries.
+    NumStrCharCodeAt {
+        value: Box<Expr>,
+        index: Box<Expr>,
+        safepoint: Option<SafepointId>,
+    },
 }
 
 impl Expr {

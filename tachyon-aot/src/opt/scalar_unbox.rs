@@ -490,6 +490,15 @@ fn rewrite_expr(expr: &mut Expr, promoted: &HashSet<LocalId>) {
             rewrite_expr(value, promoted);
             return;
         }
+        ExprKind::NumStrLen { value, .. } => {
+            rewrite_expr(value, promoted);
+            return;
+        }
+        ExprKind::NumStrCharCodeAt { value, index, .. } => {
+            rewrite_expr(value, promoted);
+            rewrite_expr(index, promoted);
+            return;
+        }
     }
 
     simplify_expr_node(expr);

@@ -64,6 +64,7 @@ impl View<'_> {
             Kind::Int32 => Value::Int(value.as_int32().unwrap_or(0)),
             Kind::Number => Value::Float(value.as_f64().unwrap_or(f64::NAN)),
             Kind::String => Value::String(match self.core.string_repr(value) {
+                Some(StringRepr::Inline(buf, len)) => JsString::try_from_latin1(&buf[..usize::from(*len)])?,
                 Some(StringRepr::OneByte(units)) => JsString::try_from_latin1(units)?,
                 Some(StringRepr::TwoByte(units)) => JsString::try_from_utf16_slice(units)?,
                 None => JsString::from_static(""),

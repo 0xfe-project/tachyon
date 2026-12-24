@@ -105,6 +105,56 @@ static inline double tachyon_js_round(double x) {
     return floor(x + 0.5);
 }
 
+static inline bool tachyon_i32_dec_len(double d, double *out_len) {
+    int32_t iv = (int32_t)d;
+    if (__builtin_expect((double)iv != d, 0)) return false;
+    uint32_t u = (iv < 0) ? (uint32_t)(-(int64_t)iv) : (uint32_t)iv;
+    int32_t len = (iv < 0) ? 1 : 0;
+    if (u < 10U) len += 1;
+    else if (u < 100U) len += 2;
+    else if (u < 1000U) len += 3;
+    else if (u < 10000U) len += 4;
+    else if (u < 100000U) len += 5;
+    else if (u < 1000000U) len += 6;
+    else if (u < 10000000U) len += 7;
+    else if (u < 100000000U) len += 8;
+    else if (u < 1000000000U) len += 9;
+    else len += 10;
+    *out_len = (double)len;
+    return true;
+}
+
+static inline bool tachyon_i32_dec_char_code_at(const void *cx, double d, double idx_d, double *out_code) {
+    int32_t iv = (int32_t)d;
+    int32_t pos = (int32_t)idx_d;
+    if (__builtin_expect((double)iv != d || (double)pos != idx_d, 0)) return false;
+    const TachyonHeapView *hv = tachyon_heap_view(cx);
+    if (__builtin_expect(hv->str_proto_id >= hv->objects_len, 0)) return false;
+    const TachyonObjHeader *phdr = &hv->objects_ptr[hv->str_proto_id];
+    if (__builtin_expect(
+        phdr->slots_log == 0xFFU
+        || hv->str_char_code_at_slot >= (1U << phdr->slots_log)
+        || hv->values_ptr[phdr->slots_start + hv->str_char_code_at_slot] != hv->str_char_code_at_fn, 0))
+    {
+        return false;
+    }
+    uint8_t buf[12];
+    int32_t p = 12;
+    uint32_t u = (iv < 0) ? (uint32_t)(-(int64_t)iv) : (uint32_t)iv;
+    do {
+        buf[--p] = (uint8_t)('0' + (u % 10U));
+        u /= 10U;
+    } while (u != 0U);
+    if (iv < 0) buf[--p] = (uint8_t)'-';
+    int32_t len = 12 - p;
+    if (pos < 0 || pos >= len) {
+        *out_code = NAN;
+    } else {
+        *out_code = (double)buf[p + pos];
+    }
+    return true;
+}
+
 static inline double tachyon_fmod_fast(double a, double b) {
     if (__builtin_expect(a >= 0.0 && b > 0.0 && a < 9007199254740992.0 && b < 9007199254740992.0, 1)) {
         int64_t ia = (int64_t)a;

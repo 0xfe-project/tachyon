@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use tsrs_ast::{Kind as K, Node, SourceFile};
+use tsrs_ast::{Kind as K, SourceFile};
 use tsrs_core::P;
 
 /// POD scalar or nested-struct field type allowed inside a `//@tachyon-struct`.

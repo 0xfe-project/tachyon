@@ -193,6 +193,8 @@ pub fn expr_may_call(e: &Expr) -> bool {
         ExprKind::RawMemStore {
             ptr, offset, value, ..
         } => expr_may_call(ptr) || expr_may_call(offset) || expr_may_call(value),
+        ExprKind::NumStrLen { value, .. } => expr_may_call(value),
+        ExprKind::NumStrCharCodeAt { value, index, .. } => expr_may_call(value) || expr_may_call(index),
         ExprKind::Const(_)
         | ExprKind::Local(_)
         | ExprKind::GlobalGet { .. }

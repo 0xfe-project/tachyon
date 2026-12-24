@@ -169,13 +169,22 @@ pub(crate) fn concat(cx: &mut Cx<'_>, a: StringId, b: StringId) -> Result<Value,
     }
     let (left, right) = (cx.heap.string(a).repr(), cx.heap.string(b).repr());
     // Two one-byte strings join as bytes; the result is canonical as is.
-    if let (StringRepr::OneByte(left), StringRepr::OneByte(right)) = (left, right) {
-        let mut joined = Vec::with_capacity(left.len() + right.len());
-        joined.extend_from_slice(left);
-        joined.extend_from_slice(right);
+    if let (Some(left), Some(right)) = (left.as_one_byte(), right.as_one_byte()) {
+        let total = left.len() + right.len();
+        let repr = if total <= crate::heap::string::INLINE_MAX {
+            let mut buf = [0u8; crate::heap::string::INLINE_MAX];
+            buf[..left.len()].copy_from_slice(left);
+            buf[left.len()..total].copy_from_slice(right);
+            StringRepr::Inline(buf, total as u8)
+        } else {
+            let mut joined = Vec::with_capacity(total);
+            joined.extend_from_slice(left);
+            joined.extend_from_slice(right);
+            StringRepr::OneByte(joined.into())
+        };
         return cx
             .heap
-            .alloc_string_repr(StringRepr::OneByte(joined.into()))
+            .alloc_string_repr(repr)
             .map(Value::string)
             .map_err(|error| heap_error(cx, error));
     }
@@ -277,7 +286,7 @@ pub(crate) fn join_short_strings(
     let mut bytes = Vec::with_capacity(len);
     for register in registers {
         let id = heap.vm.registers[register].as_string()?;
-        let Some(StringRepr::OneByte(part)) = heap.string(id).flat() else {
+        let Some(part) = heap.string(id).flat().and_then(StringRepr::as_one_byte) else {
             return None;
         };
         bytes.extend_from_slice(part);
@@ -303,7 +312,9 @@ fn join(cx: &mut Cx<'_>, first: Option<StringId>, pieces: &[Piece]) -> Result<Va
     for piece in first.iter().chain(pieces) {
         match piece {
             Piece::String(id) => match heap.string(*id).repr() {
-                StringRepr::OneByte(part) if one_byte => bytes.extend_from_slice(part),
+                repr if one_byte && repr.as_one_byte().is_some() => {
+                    bytes.extend_from_slice(repr.as_one_byte().unwrap());
+                }
                 repr => units.extend(repr.units()),
             },
             Piece::Digits(digits) if one_byte => bytes.extend_from_slice(digits.as_bytes()),

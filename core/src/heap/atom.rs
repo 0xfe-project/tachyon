@@ -150,7 +150,7 @@ impl AtomTable {
         hash: u32,
     ) -> Option<StringId> {
         self.find_by(hash, |id| {
-            matches!(strings.get(id.0).flat(), Some(StringRepr::OneByte(atom)) if **atom == *bytes)
+            matches!(strings.get(id.0).flat().and_then(StringRepr::as_one_byte), Some(atom) if atom == bytes)
         })
     }
 

@@ -658,6 +658,37 @@ impl<'a> CEmitter<'a> {
                             return self.emit_coerce(ctx, &dst, ValType::JsVal, expr.ty, indent);
                         }
 
+                        if self.module.strings.get(sid.0 as usize).map(String::as_str) == Some("length") {
+                            writeln!(
+                                self.out,
+                                "{pad}if (__builtin_expect(!tachyon_str_len_fast(cx, {obj_box}, &{dst}), 0)) {{"
+                            )?;
+                            let ic_id = self.fresh_ic();
+                            writeln!(
+                                self.out,
+                                "{pad}    static TachyonPropIC _ic_{ic_id} = TACHYON_PROP_IC_INIT;"
+                            )?;
+                            let mark = self.emit_root_enter(
+                                ctx,
+                                *safepoint,
+                                std::slice::from_ref(&obj_box),
+                                indent + 1,
+                            )?;
+                            let helper = if ctx.loop_depth > 0 {
+                                "tachyon_prop_get_inline"
+                            } else {
+                                "tachyon_prop_get_shared"
+                            };
+                            writeln!(
+                                self.out,
+                                "{pad}    _st = {helper}(cx, {obj_box}, tachyon_str_{}, &_ic_{ic_id}, &{dst});",
+                                sid.0
+                            )?;
+                            self.emit_root_exit(ctx, mark, indent + 1)?;
+                            self.emit_err_jump(ctx, indent + 1)?;
+                            writeln!(self.out, "{pad}}}")?;
+                            return self.emit_coerce(ctx, &dst, ValType::JsVal, expr.ty, indent);
+                        }
                         let ic_id = self.fresh_ic();
                         writeln!(
                             self.out,
@@ -1194,18 +1225,23 @@ impl<'a> CEmitter<'a> {
                 self.restore_temp_roots(ctx, saved_temps, indent)?;
                 let dst = self.fresh_tmp("cc");
                 writeln!(self.out, "{pad}uint64_t {dst} = TACHYON_VAL_UNDEFINED;")?;
+                writeln!(
+                    self.out,
+                    "{pad}if (__builtin_expect(!tachyon_str_char_code_at_fast(cx, {rbox}, {abox}, &{dst}), 0)) {{"
+                )?;
                 let mark = self.emit_root_enter(
                     ctx,
                     *safepoint,
                     &[rbox.clone(), abox.clone()],
-                    indent,
+                    indent + 1,
                 )?;
                 writeln!(
                     self.out,
-                    "{pad}_st = tachyon_str_char_code_at(cx, {rbox}, {abox}, &{dst});"
+                    "{pad}    _st = tachyon_str_char_code_at(cx, {rbox}, {abox}, &{dst});"
                 )?;
-                self.emit_root_exit(ctx, mark, indent)?;
-                self.emit_err_jump(ctx, indent)?;
+                self.emit_root_exit(ctx, mark, indent + 1)?;
+                self.emit_err_jump(ctx, indent + 1)?;
+                writeln!(self.out, "{pad}}}")?;
                 self.emit_coerce(ctx, &dst, ValType::JsVal, expr.ty, indent)
             }
             ExprKind::ArrayPush1 {
@@ -1952,6 +1988,55 @@ impl<'a> CEmitter<'a> {
                     }
                 }
                 Ok("TACHYON_VAL_UNDEFINED".to_owned())
+            }
+            ExprKind::NumStrLen { value, safepoint } => {
+                let v = self.emit_expr(ctx, value, indent)?;
+                let vf = self.emit_coerce(ctx, &v, value.ty, ValType::F64, indent)?;
+                let dst = self.fresh_tmp("nslen");
+                writeln!(self.out, "{pad}double {dst} = 0.0;")?;
+                writeln!(self.out, "{pad}if (__builtin_expect(!tachyon_i32_dec_len({vf}, &{dst}), 0)) {{")?;
+                let tmp_s = self.fresh_tmp("nsstr");
+                let empty_s = self.fresh_tmp("nsemp");
+                let box_v = self.fresh_tmp("nsbox");
+                writeln!(self.out, "{pad}    uint64_t {box_v} = tachyon_box_f64({vf});")?;
+                writeln!(self.out, "{pad}    uint64_t {empty_s} = TACHYON_VAL_UNDEFINED;")?;
+                writeln!(self.out, "{pad}    uint64_t {tmp_s} = TACHYON_VAL_UNDEFINED;")?;
+                let mark = self.emit_root_enter(ctx, *safepoint, std::slice::from_ref(&box_v), indent + 1)?;
+                writeln!(self.out, "{pad}    _st = tachyon_const_string(cx, TACHYON_ABI_STR(\"\"), &{empty_s});")?;
+                writeln!(self.out, "{pad}    if (_st == TACHYON_ABI_STATUS_OK) _st = tachyon_add(cx, {box_v}, {empty_s}, &{tmp_s});")?;
+                writeln!(self.out, "{pad}    if (_st == TACHYON_ABI_STATUS_OK) {{ uint64_t _l = 0; if (tachyon_str_len_fast(cx, {tmp_s}, &_l)) {{ tachyon_try_unbox_f64(_l, &{dst}); }} }}")?;
+                self.emit_root_exit(ctx, mark, indent + 1)?;
+                self.emit_err_jump(ctx, indent + 1)?;
+                writeln!(self.out, "{pad}}}")?;
+                self.emit_coerce(ctx, &dst, ValType::F64, expr.ty, indent)
+            }
+            ExprKind::NumStrCharCodeAt { value, index, safepoint } => {
+                let v = self.emit_expr(ctx, value, indent)?;
+                let vf = self.emit_coerce(ctx, &v, value.ty, ValType::F64, indent)?;
+                let idx = self.emit_expr(ctx, index, indent)?;
+                let idxf = self.emit_coerce(ctx, &idx, index.ty, ValType::F64, indent)?;
+                let dst = self.fresh_tmp("nscc");
+                writeln!(self.out, "{pad}double {dst} = 0.0;")?;
+                writeln!(self.out, "{pad}if (__builtin_expect(!tachyon_i32_dec_char_code_at(cx, {vf}, {idxf}, &{dst}), 0)) {{")?;
+                let tmp_s = self.fresh_tmp("nsstr");
+                let empty_s = self.fresh_tmp("nsemp");
+                let box_v = self.fresh_tmp("nsbox");
+                let box_i = self.fresh_tmp("nsidx");
+                let out_cc = self.fresh_tmp("nsout");
+                writeln!(self.out, "{pad}    uint64_t {box_v} = tachyon_box_f64({vf});")?;
+                writeln!(self.out, "{pad}    uint64_t {box_i} = tachyon_box_f64({idxf});")?;
+                writeln!(self.out, "{pad}    uint64_t {empty_s} = TACHYON_VAL_UNDEFINED;")?;
+                writeln!(self.out, "{pad}    uint64_t {tmp_s} = TACHYON_VAL_UNDEFINED;")?;
+                writeln!(self.out, "{pad}    uint64_t {out_cc} = TACHYON_VAL_UNDEFINED;")?;
+                let mark = self.emit_root_enter(ctx, *safepoint, &[box_v.clone(), box_i.clone()], indent + 1)?;
+                writeln!(self.out, "{pad}    _st = tachyon_const_string(cx, TACHYON_ABI_STR(\"\"), &{empty_s});")?;
+                writeln!(self.out, "{pad}    if (_st == TACHYON_ABI_STATUS_OK) _st = tachyon_add(cx, {box_v}, {empty_s}, &{tmp_s});")?;
+                writeln!(self.out, "{pad}    if (_st == TACHYON_ABI_STATUS_OK) _st = tachyon_str_char_code_at(cx, {tmp_s}, {box_i}, &{out_cc});")?;
+                writeln!(self.out, "{pad}    if (_st == TACHYON_ABI_STATUS_OK) {{ tachyon_try_unbox_f64({out_cc}, &{dst}); }}")?;
+                self.emit_root_exit(ctx, mark, indent + 1)?;
+                self.emit_err_jump(ctx, indent + 1)?;
+                writeln!(self.out, "{pad}}}")?;
+                self.emit_coerce(ctx, &dst, ValType::F64, expr.ty, indent)
             }
         }
     }

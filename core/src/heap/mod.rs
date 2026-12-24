@@ -305,6 +305,11 @@ impl Heap {
     }
 
     #[inline]
+    pub(crate) fn set_str_char_code_at_cache(&self, str_proto_id: u32, slot: u32, fn_bits: u64) {
+        self.aot_view.set_str_char_code_at_cache(str_proto_id, slot, fn_bits);
+    }
+
+    #[inline]
     pub(crate) fn set_array_push_cache(
         &self,
         default_array_shape: u32,
@@ -1307,7 +1312,15 @@ impl Heap {
             ..Need::default()
         };
         self.safepoint(&need, &[])?;
-        Ok(StringId(self.strings.alloc(record, &mut self.gc.room)))
+        let len = record.len() as u32;
+        let (bytes_ptr, inline) = match record.flat() {
+            Some(StringRepr::Inline(buf, _)) => (core::ptr::null(), Some(*buf)),
+            Some(StringRepr::OneByte(b)) => (b.as_ptr(), None),
+            _ => (core::ptr::null(), None),
+        };
+        let id = self.strings.alloc(record, &mut self.gc.room);
+        self.aot_view.set_string_entry(id, len, bytes_ptr, inline);
+        Ok(StringId(id))
     }
 
     /// A string with a representation the caller made canonical.
@@ -1369,7 +1382,8 @@ impl Heap {
             while let Some(id) = stack.pop() {
                 let part = self.strings.get(id.0);
                 match (part.flat(), halves(id)) {
-                    (Some(StringRepr::OneByte(flat)), _) => bytes.extend_from_slice(flat),
+                    (Some(StringRepr::Inline(buf, len)), _) => bytes.extend_from_slice(&buf[..usize::from(*len)]),
+                (Some(StringRepr::OneByte(flat)), _) => bytes.extend_from_slice(flat),
                     (Some(StringRepr::TwoByte(_)), _) => unreachable!("a one-byte rope"),
                     (None, Some((left, right))) => {
                         stack.push(right);
@@ -1410,6 +1424,7 @@ impl Heap {
         self.safepoint(&need, &[Value::string(left), Value::string(right)])?;
         let record = StringRecord::rope(len as u32, one_byte);
         let id = self.strings.alloc(record, &mut self.gc.room);
+        self.aot_view.set_string_entry(id, len as u32, core::ptr::null(), None);
         self.ropes.insert(id, (left, right));
         Ok(StringId(id))
     }

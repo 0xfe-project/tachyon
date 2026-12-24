@@ -395,6 +395,15 @@ fn devirt_expr(expr: &mut Expr, devirt: &HashMap<LocalId, (FuncId, ValType)>) {
             devirt_expr(value, devirt);
             return;
         }
+        ExprKind::NumStrLen { value, .. } => {
+            devirt_expr(value, devirt);
+            return;
+        }
+        ExprKind::NumStrCharCodeAt { value, index, .. } => {
+            devirt_expr(value, devirt);
+            devirt_expr(index, devirt);
+            return;
+        }
         ExprKind::CallDynamic {
             callee,
             this_arg,
