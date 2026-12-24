@@ -98,6 +98,9 @@ pub enum ExprKind {
     MakeClosure {
         func: FuncId,
         captures: Vec<Expr>,
+        /// When `Some(slot)`, this zero-capture closure is cached in a per-module slot
+        /// so repeated executions reuse the same closure object (only valid when not mutated).
+        static_cache_slot: Option<u32>,
         safepoint: Option<SafepointId>,
     },
     /// Recognized `arr.filter/map/reduce/forEach(inline_closure[, init])` lowered by mid-end opt.
@@ -519,6 +522,7 @@ impl Expr {
             kind: ExprKind::MakeClosure {
                 func,
                 captures,
+                static_cache_slot: None,
                 safepoint: None,
             },
             ty: ValType::JsVal,

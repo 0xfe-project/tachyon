@@ -490,6 +490,7 @@ fn fmt_expr(module: &AotModule, expr: &Expr) -> String {
             func,
             captures,
             safepoint,
+            ..
         } => {
             let c: Vec<String> = captures.iter().map(|x| fmt_expr(module, x)).collect();
             format!(

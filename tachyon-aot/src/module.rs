@@ -22,6 +22,8 @@ pub struct UpvalueDecl {
     pub slot: u32,
     pub name: String,
     pub ty: ValType,
+    /// True when the closure never executes `AssignUpvalue` on this slot (pure value capture).
+    pub is_readonly: bool,
 }
 
 /// Reason a function cannot be AOT-compiled and must fall back to the interpreter.

@@ -1122,6 +1122,7 @@ impl<'a> CEmitter<'a> {
                 func,
                 captures,
                 safepoint,
+                ..
             } => {
                 let mut cap_vals = Vec::with_capacity(captures.len());
                 let saved_temps = ctx.active_temp_roots.len();

@@ -745,6 +745,7 @@ impl FnLowerer {
                     slot,
                     name: name.to_owned(),
                     ty,
+                    is_readonly: false,
                 });
                 self.upvalue_by_name.insert(name.to_owned(), (slot, ty));
                 let _ = outer_id;
