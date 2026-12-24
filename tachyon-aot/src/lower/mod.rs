@@ -346,6 +346,17 @@ fn collect_closure_targets_expr(expr: &Expr, out: &mut Vec<FuncId>) {
                 collect_closure_targets_expr(c, out);
             }
         }
+        ExprKind::RawMemLoad { ptr, offset, .. } => {
+            collect_closure_targets_expr(ptr, out);
+            collect_closure_targets_expr(offset, out);
+        }
+        ExprKind::RawMemStore {
+            ptr, offset, value, ..
+        } => {
+            collect_closure_targets_expr(ptr, out);
+            collect_closure_targets_expr(offset, out);
+            collect_closure_targets_expr(value, out);
+        }
     }
 }
 

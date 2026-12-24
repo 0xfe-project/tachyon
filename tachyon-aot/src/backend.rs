@@ -577,6 +577,26 @@ fn fmt_expr(module: &AotModule, expr: &Expr) -> String {
                 safepoint.map(|s| s.0)
             )
         }
+        ExprKind::RawMemLoad { ptr, offset, kind } => {
+            format!(
+                "RawMemLoad({kind:?}, {}, {})",
+                fmt_expr(module, ptr),
+                fmt_expr(module, offset)
+            )
+        }
+        ExprKind::RawMemStore {
+            ptr,
+            offset,
+            value,
+            kind,
+        } => {
+            format!(
+                "RawMemStore({kind:?}, {}, {}, {})",
+                fmt_expr(module, ptr),
+                fmt_expr(module, offset),
+                fmt_expr(module, value)
+            )
+        }
     };
     format!("{core}:{}[{}]", expr.ty, expr.fx)
 }

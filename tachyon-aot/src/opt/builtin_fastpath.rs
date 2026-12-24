@@ -6,7 +6,7 @@
 //! Keeping this recognition in `opt` ensures every backend (C11, NJVM, etc.)
 //! receives explicit IR nodes instead of duplicating AST/method-name matching.
 
-use crate::ir::{ArrayHoMethod, Expr, ExprKind, PropKey, Stmt, StmtKind};
+use crate::ir::{ArrayHoMethod, Expr, ExprKind, PropKey, RawScalarKind, Stmt, StmtKind};
 use crate::module::{AotModule, FunctionLowering};
 
 pub fn run(module: &mut AotModule) {
@@ -275,6 +275,19 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool]) {
             }
             return;
         }
+        ExprKind::RawMemLoad { ptr, offset, .. } => {
+            rewrite_expr(ptr, strings, compiled);
+            rewrite_expr(offset, strings, compiled);
+            return;
+        }
+        ExprKind::RawMemStore {
+            ptr, offset, value, ..
+        } => {
+            rewrite_expr(ptr, strings, compiled);
+            rewrite_expr(offset, strings, compiled);
+            rewrite_expr(value, strings, compiled);
+            return;
+        }
         ExprKind::CallDynamic {
             callee,
             this_arg,
@@ -308,7 +321,58 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool]) {
                 && object.as_ref() == this_expr.as_ref()
                 && let Some(method_name) = strings.get(sid.0 as usize).map(String::as_str)
             {
-                if method_name == "charCodeAt" && args.len() == 1 {
+                if let ExprKind::GlobalGet { name: recv_sid } = object.kind
+                    && strings.get(recv_sid.0 as usize).map(String::as_str) == Some("tachyonUnsafe")
+                {
+                    let read_kind = match method_name {
+                        "readI8" => Some(RawScalarKind::I8),
+                        "readU8" => Some(RawScalarKind::U8),
+                        "readI16" => Some(RawScalarKind::I16),
+                        "readU16" => Some(RawScalarKind::U16),
+                        "readI32" => Some(RawScalarKind::I32),
+                        "readU32" => Some(RawScalarKind::U32),
+                        "readI64" => Some(RawScalarKind::I64),
+                        "readU64" => Some(RawScalarKind::U64),
+                        "readF32" => Some(RawScalarKind::F32),
+                        "readF64" => Some(RawScalarKind::F64),
+                        "readBool" => Some(RawScalarKind::Bool),
+                        "readPtr" => Some(RawScalarKind::Ptr),
+                        _ => None,
+                    };
+                    if let Some(kind) = read_kind && args.len() == 2 {
+                        Some(ExprKind::RawMemLoad {
+                            ptr: Box::new(args[0].clone()),
+                            offset: Box::new(args[1].clone()),
+                            kind,
+                        })
+                    } else {
+                        let write_kind = match method_name {
+                            "writeI8" => Some(RawScalarKind::I8),
+                            "writeU8" => Some(RawScalarKind::U8),
+                            "writeI16" => Some(RawScalarKind::I16),
+                            "writeU16" => Some(RawScalarKind::U16),
+                            "writeI32" => Some(RawScalarKind::I32),
+                            "writeU32" => Some(RawScalarKind::U32),
+                            "writeI64" => Some(RawScalarKind::I64),
+                            "writeU64" => Some(RawScalarKind::U64),
+                            "writeF32" => Some(RawScalarKind::F32),
+                            "writeF64" => Some(RawScalarKind::F64),
+                            "writeBool" => Some(RawScalarKind::Bool),
+                            "writePtr" => Some(RawScalarKind::Ptr),
+                            _ => None,
+                        };
+                        if let Some(kind) = write_kind && args.len() == 3 {
+                            Some(ExprKind::RawMemStore {
+                                ptr: Box::new(args[0].clone()),
+                                offset: Box::new(args[1].clone()),
+                                value: Box::new(args[2].clone()),
+                                kind,
+                            })
+                        } else {
+                            None
+                        }
+                    }
+                } else if method_name == "charCodeAt" && args.len() == 1 {
                     Some(ExprKind::StrCharCodeAt {
                         string: this_expr.clone(),
                         index: Box::new(args[0].clone()),
@@ -363,6 +427,17 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool]) {
     };
 
     if let Some(kind) = new_kind {
+        match &kind {
+            ExprKind::RawMemLoad { kind: rk, .. } => {
+                expr.ty = rk.val_type();
+                expr.fx = crate::ir::Effects::READ_MEM;
+            }
+            ExprKind::RawMemStore { .. } => {
+                expr.ty = crate::ir::ValType::None;
+                expr.fx = crate::ir::Effects::WRITE_MEM;
+            }
+            _ => {}
+        }
         expr.kind = kind;
     }
 

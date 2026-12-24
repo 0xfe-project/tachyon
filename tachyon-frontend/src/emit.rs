@@ -12,6 +12,7 @@ fn end(n: N) -> usize {
 struct Edits<'a> {
     source: &'a str,
     direct: bool,
+    structs: &'a [crate::struct_layout::StructLayout],
     changes: Vec<(usize, usize, String)>,
 }
 pub(super) fn javascript(
@@ -20,11 +21,13 @@ pub(super) fn javascript(
     _kind: SourceKind,
     file: P<SourceFile>,
     reuse: bool,
+    structs: &[crate::struct_layout::StructLayout],
 ) -> Result<(String, Option<Vec<(u32, u32)>>), Diagnostic> {
     let mut edits = Edits {
         source,
+        structs,
         changes: Vec::new(),
-        direct: reuse && !source.contains(['\\', '\u{2028}', '\u{2029}']) && !source.contains("/*"),
+        direct: reuse && structs.is_empty() && !source.contains(['\\', '\u{2028}', '\u{2029}']) && !source.contains("/*"),
     };
     for &s in file.statements().nodes() {
         edits.visit(s)
@@ -91,9 +94,131 @@ impl<'a> Edits<'a> {
             source: self.source,
             changes: vec![],
             direct: false,
+            structs: self.structs,
         };
         edits.visit(n);
         edits.render(self.start(n), end(n))
+    }
+    fn try_lower_unsafe_generic_call(&mut self, n: N) -> bool {
+        let Some(callee) = n.expression() else {
+            return false;
+        };
+        if callee.kind() != K::PropertyAccessExpression {
+            return false;
+        }
+        let pa = callee.as_property_access_expression();
+        let recv = self.text(pa.expression).trim();
+        if recv != "unsafe" && recv != "tachyonUnsafe" {
+            return false;
+        }
+        let method = pa.name.text();
+        let type_args = n.type_arguments();
+        let Some(&first_ta) = type_args.first() else {
+            return false;
+        };
+        let tname = self.text(first_ta).trim();
+        let Some(layout) = self.structs.iter().find(|s| s.name == tname) else {
+            return false;
+        };
+        let args = n.arguments();
+        match method {
+            "sizeof" if args.is_empty() => {
+                self.replace(n, layout.size.to_string());
+                true
+            }
+            "alignof" if args.is_empty() => {
+                self.replace(n, layout.align.to_string());
+                true
+            }
+            "offsetof" if args.len() == 1 => {
+                let raw = self.text(args[0]).trim();
+                let fname = raw.trim_matches(|c| c == '"' || c == '\'' || c == '`');
+                let Some(field) = layout.field(fname) else {
+                    return false;
+                };
+                self.replace(n, field.offset.to_string());
+                true
+            }
+            "cast" if args.len() == 1 => {
+                let ptr_js = self.nested(args[0]);
+                let mut desc_fields = String::new();
+                for (i, f) in layout.fields.iter().enumerate() {
+                    if i > 0 {
+                        desc_fields.push(',');
+                    }
+                    desc_fields.push_str(&format!(
+                        "{}:{{offset:{},size:{},type:{:?}}}",
+                        f.name,
+                        f.offset,
+                        f.size,
+                        f.ty.tag_name()
+                    ));
+                }
+                self.replace(
+                    n,
+                    format!(
+                        "{recv}._cast({ptr_js},{{name:{:?},size:{},align:{},fields:{{{desc_fields}}}}})",
+                        layout.name, layout.size, layout.align
+                    ),
+                );
+                true
+            }
+            "readField" if args.len() == 2 => {
+                let ptr_js = self.nested(args[0]);
+                let raw = self.text(args[1]).trim();
+                let fname = raw.trim_matches(|c| c == '"' || c == '\'' || c == '`');
+                let Some(field) = layout.field(fname) else {
+                    return false;
+                };
+                let reader = match field.ty {
+                    crate::struct_layout::StructFieldType::I8 => "readI8",
+                    crate::struct_layout::StructFieldType::U8 => "readU8",
+                    crate::struct_layout::StructFieldType::I16 => "readI16",
+                    crate::struct_layout::StructFieldType::U16 => "readU16",
+                    crate::struct_layout::StructFieldType::I32 => "readI32",
+                    crate::struct_layout::StructFieldType::U32 => "readU32",
+                    crate::struct_layout::StructFieldType::I64 => "readI64",
+                    crate::struct_layout::StructFieldType::U64 => "readU64",
+                    crate::struct_layout::StructFieldType::F32 => "readF32",
+                    crate::struct_layout::StructFieldType::F64 => "readF64",
+                    crate::struct_layout::StructFieldType::Bool => "readBool",
+                    crate::struct_layout::StructFieldType::Ptr => "readPtr",
+                    crate::struct_layout::StructFieldType::Struct(_) => return false,
+                };
+                self.replace(n, format!("{recv}.{reader}({ptr_js}, {})", field.offset));
+                true
+            }
+            "writeField" if args.len() == 3 => {
+                let ptr_js = self.nested(args[0]);
+                let raw = self.text(args[1]).trim();
+                let fname = raw.trim_matches(|c| c == '"' || c == '\'' || c == '`');
+                let Some(field) = layout.field(fname) else {
+                    return false;
+                };
+                let val_js = self.nested(args[2]);
+                let writer = match field.ty {
+                    crate::struct_layout::StructFieldType::I8 => "writeI8",
+                    crate::struct_layout::StructFieldType::U8 => "writeU8",
+                    crate::struct_layout::StructFieldType::I16 => "writeI16",
+                    crate::struct_layout::StructFieldType::U16 => "writeU16",
+                    crate::struct_layout::StructFieldType::I32 => "writeI32",
+                    crate::struct_layout::StructFieldType::U32 => "writeU32",
+                    crate::struct_layout::StructFieldType::I64 => "writeI64",
+                    crate::struct_layout::StructFieldType::U64 => "writeU64",
+                    crate::struct_layout::StructFieldType::F32 => "writeF32",
+                    crate::struct_layout::StructFieldType::F64 => "writeF64",
+                    crate::struct_layout::StructFieldType::Bool => "writeBool",
+                    crate::struct_layout::StructFieldType::Ptr => "writePtr",
+                    crate::struct_layout::StructFieldType::Struct(_) => return false,
+                };
+                self.replace(
+                    n,
+                    format!("{recv}.{writer}({ptr_js}, {}, {val_js})", field.offset),
+                );
+                true
+            }
+            _ => false,
+        }
     }
     fn remove(&mut self, a: usize, b: usize) {
         self.changes.push((a, b, String::new()));
@@ -276,8 +401,16 @@ impl<'a> Edits<'a> {
             | K::FunctionExpression
             | K::ArrowFunction
             | K::MethodDeclaration => self.angles(n.type_parameters()),
+            K::CallExpression => {
+                if !self.structs.is_empty()
+                    && !n.type_arguments().is_empty()
+                    && self.try_lower_unsafe_generic_call(n)
+                {
+                    return;
+                }
+                self.angles(n.type_arguments());
+            }
             K::NewExpression
-            | K::CallExpression
             | K::TaggedTemplateExpression
             | K::ExpressionWithTypeArguments => self.angles(n.type_arguments()),
             K::Parameter if n.name().is_some_and(|s| self.text(s) == "this") => {
@@ -398,6 +531,7 @@ impl<'a> Edits<'a> {
                         source: self.source,
                         changes: vec![],
                         direct: false,
+                        structs: self.structs,
                     };
                     sub.visit(e);
                     fn qualify(

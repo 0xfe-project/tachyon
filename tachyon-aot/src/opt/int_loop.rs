@@ -503,6 +503,17 @@ fn rewrite_expr(expr: &mut Expr, demoted: &HashSet<LocalId>) {
                 rewrite_expr(c, demoted);
             }
         }
+        ExprKind::RawMemLoad { ptr, offset, .. } => {
+            rewrite_expr(ptr, demoted);
+            rewrite_expr(offset, demoted);
+        }
+        ExprKind::RawMemStore {
+            ptr, offset, value, ..
+        } => {
+            rewrite_expr(ptr, demoted);
+            rewrite_expr(offset, demoted);
+            rewrite_expr(value, demoted);
+        }
         ExprKind::Const(_) | ExprKind::GlobalGet { .. } | ExprKind::UpvalueGet { .. } | ExprKind::This => {}
     }
 }

@@ -408,6 +408,17 @@ pub(super) fn collect_referenced_globals_expr(
                 collect_referenced_globals_expr(c, strings, out);
             }
         }
+        crate::ir::ExprKind::RawMemLoad { ptr, offset, .. } => {
+            collect_referenced_globals_expr(ptr, strings, out);
+            collect_referenced_globals_expr(offset, strings, out);
+        }
+        crate::ir::ExprKind::RawMemStore {
+            ptr, offset, value, ..
+        } => {
+            collect_referenced_globals_expr(ptr, strings, out);
+            collect_referenced_globals_expr(offset, strings, out);
+            collect_referenced_globals_expr(value, strings, out);
+        }
         _ => {}
     }
 }

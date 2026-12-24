@@ -356,6 +356,34 @@ pub struct HoistedContainer {
     pub typed: Option<tachyon_frontend::TypedArrayKind>,
 }
 
+/// Scalar type for raw memory load/store (`tachyonUnsafe.read*/write*` & `//@tachyon-struct`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum RawScalarKind {
+    I8,
+    U8,
+    I16,
+    U16,
+    I32,
+    U32,
+    I64,
+    U64,
+    F32,
+    F64,
+    Bool,
+    Ptr,
+}
+
+impl RawScalarKind {
+    #[must_use]
+    pub const fn val_type(self) -> ValType {
+        match self {
+            Self::I8 | Self::U8 | Self::I16 | Self::U16 | Self::I32 | Self::Bool => ValType::I32,
+            Self::U32 => ValType::U32,
+            Self::I64 | Self::U64 | Self::F32 | Self::F64 | Self::Ptr => ValType::F64,
+        }
+    }
+}
+
 /// Shape-guarded object local whose slots pointer is hoisted once before a `Loop`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct HoistedObject {

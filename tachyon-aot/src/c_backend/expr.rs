@@ -5,7 +5,7 @@ use std::fmt::Write;
 use tachyon_frontend::TypedArrayKind;
 
 use crate::ir::{
-    BinOp, ConstLit, ConvertOp, Expr, ExprKind, PropKey, UnOp, ValType,
+    BinOp, ConstLit, ConvertOp, Expr, ExprKind, PropKey, RawScalarKind, UnOp, ValType,
 };
 
 use super::helpers::{
@@ -1832,6 +1832,126 @@ impl<'a> CEmitter<'a> {
                 self.restore_temp_roots(ctx, saved_temps, indent)?;
                 self.emit_refresh_fast_arrays(ctx, indent)?;
                 self.emit_coerce(ctx, &dst, ValType::JsVal, expr.ty, indent)
+            }
+            ExprKind::RawMemLoad { ptr, offset, kind } => {
+                let pv = self.emit_expr(ctx, ptr, indent)?;
+                let pf = self.emit_coerce(ctx, &pv, ptr.ty, ValType::F64, indent)?;
+                let ov = self.emit_expr(ctx, offset, indent)?;
+                let of = self.emit_coerce(ctx, &ov, offset.ty, ValType::F64, indent)?;
+                let addr = self.fresh_tmp("rptr");
+                writeln!(
+                    self.out,
+                    "{pad}const uint8_t *{addr} = (const uint8_t *)(uintptr_t)((uint64_t)({pf}) + (uint64_t)(int64_t)({of}));"
+                )?;
+                let dst = self.fresh_tmp("rload");
+                match kind {
+                    RawScalarKind::I8 => {
+                        writeln!(self.out, "{pad}int8_t {dst}_raw = 0; memcpy(&{dst}_raw, {addr}, 1); int32_t {dst} = (int32_t){dst}_raw;")?;
+                    }
+                    RawScalarKind::U8 => {
+                        writeln!(self.out, "{pad}uint8_t {dst}_raw = 0; memcpy(&{dst}_raw, {addr}, 1); int32_t {dst} = (int32_t){dst}_raw;")?;
+                    }
+                    RawScalarKind::I16 => {
+                        writeln!(self.out, "{pad}int16_t {dst}_raw = 0; memcpy(&{dst}_raw, {addr}, 2); int32_t {dst} = (int32_t){dst}_raw;")?;
+                    }
+                    RawScalarKind::U16 => {
+                        writeln!(self.out, "{pad}uint16_t {dst}_raw = 0; memcpy(&{dst}_raw, {addr}, 2); int32_t {dst} = (int32_t){dst}_raw;")?;
+                    }
+                    RawScalarKind::I32 => {
+                        writeln!(self.out, "{pad}int32_t {dst} = 0; memcpy(&{dst}, {addr}, 4);")?;
+                    }
+                    RawScalarKind::U32 => {
+                        writeln!(self.out, "{pad}uint32_t {dst} = 0; memcpy(&{dst}, {addr}, 4);")?;
+                    }
+                    RawScalarKind::I64 => {
+                        writeln!(self.out, "{pad}int64_t {dst}_raw = 0; memcpy(&{dst}_raw, {addr}, 8); double {dst} = (double){dst}_raw;")?;
+                    }
+                    RawScalarKind::U64 => {
+                        writeln!(self.out, "{pad}uint64_t {dst}_raw = 0; memcpy(&{dst}_raw, {addr}, 8); double {dst} = (double){dst}_raw;")?;
+                    }
+                    RawScalarKind::F32 => {
+                        writeln!(self.out, "{pad}float {dst}_raw = 0.0f; memcpy(&{dst}_raw, {addr}, 4); double {dst} = (double){dst}_raw;")?;
+                    }
+                    RawScalarKind::F64 => {
+                        writeln!(self.out, "{pad}double {dst} = 0.0; memcpy(&{dst}, {addr}, 8);")?;
+                    }
+                    RawScalarKind::Bool => {
+                        writeln!(self.out, "{pad}uint8_t {dst}_raw = 0; memcpy(&{dst}_raw, {addr}, 1); int32_t {dst} = ({dst}_raw != 0) ? 1 : 0;")?;
+                    }
+                    RawScalarKind::Ptr => {
+                        writeln!(self.out, "{pad}uintptr_t {dst}_raw = 0; memcpy(&{dst}_raw, {addr}, sizeof(uintptr_t)); double {dst} = (double)(uint64_t){dst}_raw;")?;
+                    }
+                }
+                Ok(dst)
+            }
+            ExprKind::RawMemStore {
+                ptr,
+                offset,
+                value,
+                kind,
+            } => {
+                let pv = self.emit_expr(ctx, ptr, indent)?;
+                let pf = self.emit_coerce(ctx, &pv, ptr.ty, ValType::F64, indent)?;
+                let ov = self.emit_expr(ctx, offset, indent)?;
+                let of = self.emit_coerce(ctx, &ov, offset.ty, ValType::F64, indent)?;
+                let vv = self.emit_expr(ctx, value, indent)?;
+                let addr = self.fresh_tmp("wptr");
+                writeln!(
+                    self.out,
+                    "{pad}uint8_t *{addr} = (uint8_t *)(uintptr_t)((uint64_t)({pf}) + (uint64_t)(int64_t)({of}));"
+                )?;
+                let tmp = self.fresh_tmp("wval");
+                match kind {
+                    RawScalarKind::I8 => {
+                        let vi = self.emit_coerce(ctx, &vv, value.ty, ValType::I32, indent)?;
+                        writeln!(self.out, "{pad}int8_t {tmp} = (int8_t)({vi}); memcpy({addr}, &{tmp}, 1);")?;
+                    }
+                    RawScalarKind::U8 => {
+                        let vi = self.emit_coerce(ctx, &vv, value.ty, ValType::I32, indent)?;
+                        writeln!(self.out, "{pad}uint8_t {tmp} = (uint8_t)({vi}); memcpy({addr}, &{tmp}, 1);")?;
+                    }
+                    RawScalarKind::I16 => {
+                        let vi = self.emit_coerce(ctx, &vv, value.ty, ValType::I32, indent)?;
+                        writeln!(self.out, "{pad}int16_t {tmp} = (int16_t)({vi}); memcpy({addr}, &{tmp}, 2);")?;
+                    }
+                    RawScalarKind::U16 => {
+                        let vi = self.emit_coerce(ctx, &vv, value.ty, ValType::I32, indent)?;
+                        writeln!(self.out, "{pad}uint16_t {tmp} = (uint16_t)({vi}); memcpy({addr}, &{tmp}, 2);")?;
+                    }
+                    RawScalarKind::I32 => {
+                        let vi = self.emit_coerce(ctx, &vv, value.ty, ValType::I32, indent)?;
+                        writeln!(self.out, "{pad}int32_t {tmp} = ({vi}); memcpy({addr}, &{tmp}, 4);")?;
+                    }
+                    RawScalarKind::U32 => {
+                        let vu = self.emit_coerce(ctx, &vv, value.ty, ValType::U32, indent)?;
+                        writeln!(self.out, "{pad}uint32_t {tmp} = ({vu}); memcpy({addr}, &{tmp}, 4);")?;
+                    }
+                    RawScalarKind::I64 => {
+                        let vf = self.emit_coerce(ctx, &vv, value.ty, ValType::F64, indent)?;
+                        writeln!(self.out, "{pad}int64_t {tmp} = (int64_t)({vf}); memcpy({addr}, &{tmp}, 8);")?;
+                    }
+                    RawScalarKind::U64 => {
+                        let vf = self.emit_coerce(ctx, &vv, value.ty, ValType::F64, indent)?;
+                        writeln!(self.out, "{pad}uint64_t {tmp} = (uint64_t)({vf}); memcpy({addr}, &{tmp}, 8);")?;
+                    }
+                    RawScalarKind::F32 => {
+                        let vf = self.emit_coerce(ctx, &vv, value.ty, ValType::F64, indent)?;
+                        writeln!(self.out, "{pad}float {tmp} = (float)({vf}); memcpy({addr}, &{tmp}, 4);")?;
+                    }
+                    RawScalarKind::F64 => {
+                        let vf = self.emit_coerce(ctx, &vv, value.ty, ValType::F64, indent)?;
+                        writeln!(self.out, "{pad}double {tmp} = ({vf}); memcpy({addr}, &{tmp}, 8);")?;
+                    }
+                    RawScalarKind::Bool => {
+                        let vb = self.emit_truthy(ctx, &vv, value.ty, indent)?;
+                        writeln!(self.out, "{pad}uint8_t {tmp} = ({vb} != 0) ? 1U : 0U; memcpy({addr}, &{tmp}, 1);")?;
+                    }
+                    RawScalarKind::Ptr => {
+                        let vf = self.emit_coerce(ctx, &vv, value.ty, ValType::F64, indent)?;
+                        writeln!(self.out, "{pad}uintptr_t {tmp} = (uintptr_t)(uint64_t)({vf}); memcpy({addr}, &{tmp}, sizeof(uintptr_t));")?;
+                    }
+                }
+                Ok("TACHYON_VAL_UNDEFINED".to_owned())
             }
         }
     }

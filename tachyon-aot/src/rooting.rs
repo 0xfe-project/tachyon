@@ -375,6 +375,17 @@ fn assign_safepoints_expr(expr: &mut Expr, abi_may_gc: &[bool], next_id: &mut u3
             }
             *safepoint = Some(alloc_sp(next_id));
         }
+        ExprKind::RawMemLoad { ptr, offset, .. } => {
+            assign_safepoints_expr(ptr, abi_may_gc, next_id);
+            assign_safepoints_expr(offset, abi_may_gc, next_id);
+        }
+        ExprKind::RawMemStore {
+            ptr, offset, value, ..
+        } => {
+            assign_safepoints_expr(ptr, abi_may_gc, next_id);
+            assign_safepoints_expr(offset, abi_may_gc, next_id);
+            assign_safepoints_expr(value, abi_may_gc, next_id);
+        }
     }
 }
 
@@ -746,6 +757,17 @@ fn analyze_expr_backward(
                 analyze_expr_backward(c, locals_jsval, live, live_at_sp);
             }
             analyze_expr_backward(array, locals_jsval, live, live_at_sp);
+        }
+        ExprKind::RawMemLoad { ptr, offset, .. } => {
+            analyze_expr_backward(offset, locals_jsval, live, live_at_sp);
+            analyze_expr_backward(ptr, locals_jsval, live, live_at_sp);
+        }
+        ExprKind::RawMemStore {
+            ptr, offset, value, ..
+        } => {
+            analyze_expr_backward(value, locals_jsval, live, live_at_sp);
+            analyze_expr_backward(offset, locals_jsval, live, live_at_sp);
+            analyze_expr_backward(ptr, locals_jsval, live, live_at_sp);
         }
     }
 }

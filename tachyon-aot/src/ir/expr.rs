@@ -5,6 +5,7 @@ use tachyon_frontend::TypedArrayKind;
 use super::fold::{const_truthiness, fold_binary, fold_convert, fold_unary};
 use super::types::{
     AbiSymbolId, ArrayHoMethod, BinOp, ConstLit, ConvertOp, Effects, FuncId, LocalId, PropKey,
+    RawScalarKind,
     SafepointId, ShapeDescId, ShapeSlotHint, StringId, UnOp, ValType,
 };
 
@@ -143,6 +144,19 @@ pub enum ExprKind {
         filter_cb: FuncId,
         filter_caps: Vec<Expr>,
         safepoint: Option<SafepointId>,
+    },
+    /// Direct raw-pointer scalar load `*(T*)((uint8_t*)(uintptr_t)ptr + offset)` (zero FFI).
+    RawMemLoad {
+        ptr: Box<Expr>,
+        offset: Box<Expr>,
+        kind: RawScalarKind,
+    },
+    /// Direct raw-pointer scalar store `*(T*)((uint8_t*)(uintptr_t)ptr + offset) = val` (zero FFI).
+    RawMemStore {
+        ptr: Box<Expr>,
+        offset: Box<Expr>,
+        value: Box<Expr>,
+        kind: RawScalarKind,
     },
 }
 

@@ -189,6 +189,10 @@ pub fn expr_may_call(e: &Expr) -> bool {
         ExprKind::ElemGet {
             container, index, ..
         } => expr_may_call(container) || expr_may_call(index),
+        ExprKind::RawMemLoad { ptr, offset, .. } => expr_may_call(ptr) || expr_may_call(offset),
+        ExprKind::RawMemStore {
+            ptr, offset, value, ..
+        } => expr_may_call(ptr) || expr_may_call(offset) || expr_may_call(value),
         ExprKind::Const(_)
         | ExprKind::Local(_)
         | ExprKind::GlobalGet { .. }

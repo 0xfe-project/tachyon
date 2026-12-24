@@ -477,6 +477,19 @@ fn rewrite_expr(expr: &mut Expr, promoted: &HashSet<LocalId>) {
             }
             return;
         }
+        ExprKind::RawMemLoad { ptr, offset, .. } => {
+            rewrite_expr(ptr, promoted);
+            rewrite_expr(offset, promoted);
+            return;
+        }
+        ExprKind::RawMemStore {
+            ptr, offset, value, ..
+        } => {
+            rewrite_expr(ptr, promoted);
+            rewrite_expr(offset, promoted);
+            rewrite_expr(value, promoted);
+            return;
+        }
     }
 
     simplify_expr_node(expr);

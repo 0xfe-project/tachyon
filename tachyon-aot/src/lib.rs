@@ -18,7 +18,7 @@ pub use driver::{
 };
 pub use ir::{
     AbiSymbolId, ArrayHoMethod, BinOp, ConstLit, ConvertOp, Effects, Expr, ExprKind, FX, FuncId,
-    HoistedContainer, HoistedObject, LabelId, LocalId, PropKey, SafepointId, ShapeDescId, ShapeSlotHint, Stmt,
+    HoistedContainer, HoistedObject, LabelId, LocalId, PropKey, RawScalarKind, SafepointId, ShapeDescId, ShapeSlotHint, Stmt,
     StmtKind, StringId, SwitchCase, UnOp, ValType,
 };
 pub use lower::{lower_program, lower_source};

@@ -424,3 +424,73 @@ for (let i=0;i<20;i++) { let a = [f(i),make(i)(2)]; console.log(a[0],a[1]); }"#,
         SourceKind::JavaScript,
     );
 }
+
+#[test]
+fn diff_tachyon_struct_and_unsafe_raw_memory() {
+    let src = r#"
+        //@tachyon-struct repr(C, align(64))
+        interface Body {
+            //@tachyon-field f64
+            x: number;
+            //@tachyon-field f64
+            y: number;
+            //@tachyon-field i32
+            id: number;
+            //@tachyon-field u8
+            flag: number;
+        }
+
+        //@tachyon-struct repr(packed)
+        interface PackedPair {
+            //@tachyon-field u8
+            tag: number;
+            //@tachyon-field i32
+            val: number;
+        }
+
+        const sz = tachyonUnsafe.sizeof<Body>();
+        const al = tachyonUnsafe.alignof<Body>();
+        const ox = tachyonUnsafe.offsetof<Body>("x");
+        const oy = tachyonUnsafe.offsetof<Body>("y");
+        const oid = tachyonUnsafe.offsetof<Body>("id");
+        const oflag = tachyonUnsafe.offsetof<Body>("flag");
+        const psz = tachyonUnsafe.sizeof<PackedPair>();
+        const pvalOff = tachyonUnsafe.offsetof<PackedPair>("val");
+
+        const ptr = tachyonUnsafe.alloc(sz * 2, al);
+        tachyonUnsafe.writeField<Body>(ptr, "x", 1.5);
+        tachyonUnsafe.writeField<Body>(ptr, "y", -2.25);
+        tachyonUnsafe.writeField<Body>(ptr, "id", 42);
+        tachyonUnsafe.writeField<Body>(ptr, "flag", 7);
+
+        const ptr2 = tachyonUnsafe.add(ptr, sz);
+        tachyonUnsafe.copy(ptr2, ptr, sz);
+        tachyonUnsafe.writeField<Body>(ptr2, "id", 99);
+
+        const view = tachyonUnsafe.cast<Body>(ptr2);
+        const rx = tachyonUnsafe.readField<Body>(ptr2, "x");
+        const ry = tachyonUnsafe.readField<Body>(ptr2, "y");
+        const rid1 = tachyonUnsafe.readField<Body>(ptr, "id");
+        const rid2 = tachyonUnsafe.readField<Body>(ptr2, "id");
+        const rflag = tachyonUnsafe.readField<Body>(ptr2, "flag");
+
+        const pp = tachyonUnsafe.alloc(psz, 1);
+        tachyonUnsafe.writeField<PackedPair>(pp, "tag", 3);
+        tachyonUnsafe.writeField<PackedPair>(pp, "val", 123456);
+        const rpt = tachyonUnsafe.readField<PackedPair>(pp, "tag");
+        const rpv = tachyonUnsafe.readField<PackedPair>(pp, "val");
+
+        tachyonUnsafe.free(pp, psz, 1);
+        tachyonUnsafe.free(ptr, sz * 2, al);
+
+        console.log(
+            "struct_unsafe",
+            sz, al, ox, oy, oid, oflag,
+            psz, pvalOff,
+            view.layout.name, view.layout.size,
+            rx, ry, rid1, rid2, rflag,
+            rpt, rpv
+        );
+    "#;
+    assert_diff("tachyon_struct_unsafe", src, SourceKind::TypeScript);
+}

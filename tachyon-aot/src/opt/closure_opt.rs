@@ -382,6 +382,19 @@ fn devirt_expr(expr: &mut Expr, devirt: &HashMap<LocalId, (FuncId, ValType)>) {
             }
             return;
         }
+        ExprKind::RawMemLoad { ptr, offset, .. } => {
+            devirt_expr(ptr, devirt);
+            devirt_expr(offset, devirt);
+            return;
+        }
+        ExprKind::RawMemStore {
+            ptr, offset, value, ..
+        } => {
+            devirt_expr(ptr, devirt);
+            devirt_expr(offset, devirt);
+            devirt_expr(value, devirt);
+            return;
+        }
         ExprKind::CallDynamic {
             callee,
             this_arg,

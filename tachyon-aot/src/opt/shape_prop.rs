@@ -625,6 +625,17 @@ fn annotate_expr(
                 annotate_expr(c, shapes, known_shapes);
             }
         }
+        ExprKind::RawMemLoad { ptr, offset, .. } => {
+            annotate_expr(ptr, shapes, known_shapes);
+            annotate_expr(offset, shapes, known_shapes);
+        }
+        ExprKind::RawMemStore {
+            ptr, offset, value, ..
+        } => {
+            annotate_expr(ptr, shapes, known_shapes);
+            annotate_expr(offset, shapes, known_shapes);
+            annotate_expr(value, shapes, known_shapes);
+        }
     }
 }
 

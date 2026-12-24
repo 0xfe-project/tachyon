@@ -281,7 +281,11 @@ pub(super) fn expr_uses_this(e: &Expr) -> bool {
         }
         ExprKind::ArrayFilterLen {
             array, filter_caps, ..
-        } => expr_uses_this(array) || filter_caps.iter().any(expr_uses_this)
+        } => expr_uses_this(array) || filter_caps.iter().any(expr_uses_this),
+        ExprKind::RawMemLoad { ptr, offset, .. } => expr_uses_this(ptr) || expr_uses_this(offset),
+        ExprKind::RawMemStore {
+            ptr, offset, value, ..
+        } => expr_uses_this(ptr) || expr_uses_this(offset) || expr_uses_this(value)
     }
 }
 

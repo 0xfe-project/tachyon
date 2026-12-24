@@ -25,12 +25,14 @@ mod checks;
 mod emit;
 mod metadata;
 mod project;
+pub mod struct_layout;
 pub use project::ProgramView;
 pub mod syntax;
 pub use metadata::{
     BindingMetadata, ConstValue, FunctionTypeMetadata, NodeId, NodeMetadata, ParamTypeMetadata,
     PrimitiveType, SourceSpan, TachyonMetadata, TsTypeHint, TypedArrayKind,
 };
+pub use struct_layout::{StructFieldLayout, StructFieldType, StructLayout, StructRepr};
 use tsrs_ast::{SourceFile, SourceFileParseOptions};
 use tsrs_core::{P, ScriptKind};
 
@@ -274,12 +276,19 @@ fn prepare<'a, T>(
     let (mut metadata, symbols) =
         analysis::run(file, source, filename, goal, !transformed, true, false)?;
     metadata.transformed = transformed;
+    if transformed {
+        metadata.struct_layouts = struct_layout::collect_struct_layouts(source, file);
+    }
     let (code, cuts) = if transformed {
         let reuse = visitor.is_some()
             && kind == SourceKind::TypeScript
             && goal == ParseGoal::Script
-            && sanitized.is_none();
-        let (js, cuts) = phase!(5, emit::javascript(filename, source, kind, file, reuse))?;
+            && sanitized.is_none()
+            && metadata.struct_layouts.is_empty();
+        let (js, cuts) = phase!(
+            5,
+            emit::javascript(filename, source, kind, file, reuse, &metadata.struct_layouts)
+        )?;
         (Cow::Owned(js), cuts)
     } else {
         (Cow::Borrowed(source), None)

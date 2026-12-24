@@ -153,6 +153,8 @@ pub struct TachyonMetadata {
     pub transformed: bool,
     /// Function parameter and return type hints collected before transformation.
     pub functions: Vec<FunctionTypeMetadata>,
+    /// C-ABI POD struct layouts parsed from `//@tachyon-struct` / `//@tachyon-field` directives.
+    pub struct_layouts: Vec<crate::struct_layout::StructLayout>,
 }
 
 impl TachyonMetadata {
