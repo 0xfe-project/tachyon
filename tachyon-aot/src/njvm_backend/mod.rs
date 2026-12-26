@@ -21,7 +21,7 @@ use njvm_ir::{Export, ExportKind, Expr as NExpr, MemType, Op, TargetLayout, Type
 use crate::backend::AotBackend;
 use crate::ir::{LabelId, LocalId, ShapeDescId, SoaId, StringId, ValType};
 use crate::module::{AotFunction, AotModule, FunctionLowering};
-use crate::c_backend::helpers::stmts_use_this;
+use crate::helpers::stmts_use_this;
 
 use abi::{
     ModuleBuilder, PROP_IC_SIZE, ROOT_FRAME_COUNT, ROOT_FRAME_SIZE, SHAPE_NONE, SOA_BUF_SIZE,

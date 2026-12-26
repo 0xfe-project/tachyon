@@ -2,7 +2,7 @@
 
 use njvm_ir::{BinaryOp, Expr as NExpr, MemType, Op, Type, UnaryOp};
 
-use crate::c_backend::helpers::is_bool_expr;
+use crate::helpers::is_bool_expr;
 use crate::ir::{BinOp, ConstLit, ConvertOp, Expr, ExprKind, RawScalarKind, UnOp, ValType};
 
 use super::abi::{

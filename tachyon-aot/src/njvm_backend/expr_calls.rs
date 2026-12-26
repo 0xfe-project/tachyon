@@ -73,7 +73,7 @@ impl<'a> NjvmEmitter<'a> {
         ));
     }
 
-    /// Inline cached closure dispatch matching `tachyon_call_cached` in CBackend.
+    /// Inline cached closure dispatch (`TachyonClosureSlot` table lookup + indirect call).
     pub(super) fn emit_call_cached(
         &mut self,
         fb: &mut FnBuilder,

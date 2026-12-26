@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use tachyon::engine::api::core::{CliHelpers, EvalOptions, Host, Runtime, RuntimeOptions, Stream};
 use tachyon_aot::{
-    NativeBackendKind, NativeBuildConfig, NjvmBackend, NjvmBackendConfig, ParseGoal, SourceKind, compile_source_to_native,
-    compile_with_backend, lower_source,
+    NativeBuildConfig, NjvmBackend, NjvmBackendConfig, ParseGoal, SourceKind,
+    compile_source_to_native, compile_with_backend, lower_source,
 };
 
 struct CaptureHost {
@@ -89,7 +89,6 @@ fn run_native_aot(case_name: &str, source: &str, source_kind: SourceKind) -> (bo
     let lib = ensure_tachyon_abi_staticlib();
     let mut cfg = NativeBuildConfig::for_workspace(&root, false);
     cfg.abi_static_lib = lib;
-    cfg.backend = NativeBackendKind::Njvm;
     cfg.gc_stress_interval = if cfg!(feature = "gc-stress") { 1 } else { 0 };
     let ext = if matches!(source_kind, SourceKind::TypeScript) {
         "ts"
@@ -118,13 +117,13 @@ fn run_native_aot(case_name: &str, source: &str, source_kind: SourceKind) -> (bo
     )
     .unwrap_or_else(|e| panic!("native build failed for {case_name}: {e}"));
 
-    assert!(artifact.njvm_output.is_some(), "expected NjvmBackendOutput");
+    assert!(!artifact.njvm_output.object_bytes.is_empty(), "expected non-empty NjvmBackendOutput");
 
     let run = Command::new(&artifact.executable)
         .output()
         .unwrap_or_else(|e| panic!("failed to run {}: {e}", artifact.executable.display()));
     let _ = std::fs::remove_file(&artifact.executable);
-    let _ = std::fs::remove_file(&artifact.c_source_path);
+    let _ = std::fs::remove_file(&artifact.object_path);
     let out = String::from_utf8_lossy(&run.stdout).into_owned();
     (run.status.success(), out)
 }

@@ -1,7 +1,7 @@
 //! Target-independent mid-end optimization passes over `AotModule`.
 //!
 //! All AOT optimizations live here before `AotBackend::emit`, so both
-//! `CBackend` and future backends (e.g. `NjvmBackend`) inherit them.
+//! `NjvmBackend` and any future `AotBackend` implementations inherit them.
 
 pub mod builtin_fastpath;
 pub mod closure_opt;

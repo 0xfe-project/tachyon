@@ -15,7 +15,7 @@
 
 Write JavaScript. Embed it in Rust, C or WebAssembly. Or compile it to a native executable.
 
-Tachyon is a JavaScript engine in Rust. It has two ways to run a program, and both share one heap, one object model and one garbage collector: the `tachyon` interpreter evaluates JavaScript directly, and the `tachyonc` native compiler lowers supported functions to C11 and a host compiler turns them into a native binary. A Rust host, a C host and a WebAssembly build can embed the same engine. TypeScript files are accepted too: their type annotations are erased before compilation.
+Tachyon is a JavaScript engine in Rust. It has two ways to run a program, and both share one heap, one object model and one garbage collector: the `tachyon` interpreter evaluates JavaScript directly, and the `tachyonc` native compiler lowers supported functions directly to native object code via NJVM and links them into a native binary. A Rust host, a C host and a WebAssembly build can embed the same engine. TypeScript files are accepted too: their type annotations are erased before compilation.
 
 ---
 
@@ -23,7 +23,7 @@ Tachyon is a JavaScript engine in Rust. It has two ways to run a program, and bo
 
 - **The AOT compiler compiles JavaScript — not a TypeScript subset.** There is no static type checker in the pipeline, no language restriction and no `tsconfig.json`. Any JavaScript program is a native compile target: dynamic objects, closures, prototypes, exceptions and the standard built-in objects all compile. When a function is outside what the backend can lower, that function falls back to the interpreter at run time through the same dispatch path, the program keeps running, and the compiler report counts each compiled and fallback function. A TypeScript-only AOT tool has to define a language subset before it can compile; Tachyon starts from JavaScript.
 - **Faster than Tachyon is bigger. Smaller than Tachyon is not faster.** On the 13-program suite a natively compiled Tachyon program is a **2.0 MB** executable (4.4 MB when the program has a function the AOT backend falls back to the interpreter for). Node 26.14 is a 153 MB runtime and Bun 1.4.5 is a 107 MB runtime; both are faster than Tachyon on some programs. The `tachyon` interpreter is 4.1 MB and is slower than the compiled Tachyon program on every benchmark. [Benchmarks ↓](#benchmarks)
-- **One engine, four hosts.** The interpreter is a standalone executable with no C compiler at run time; the native compiler emits a C file, a C header and one static library; the Rust API and the C API (`tachyon-ffi`) embed the interpreter in a Rust or C application; and a WebAssembly build runs the same interpreter in a browser (the home page computes a Mandelbrot set with it).
+- **One engine, four hosts.** The interpreter is a standalone executable with no C compiler at run time; the native compiler emits native object code directly (no C compiler required) and links one static library; the Rust API and the C API (`tachyon-ffi`) embed the interpreter in a Rust or C application; and a WebAssembly build runs the same interpreter in a browser (the home page computes a Mandelbrot set with it).
 - **Native and interpreted code are one program.** Objects, functions, exceptions and roots are shared. A native function calls an interpreted one, an interpreted function calls a native one, and pointers never leave the shared heap. Native code keeps values visible to the collector at allocation and call sites, so collection runs during native execution.
 - **Small, predictable footprint.** Values are eight bytes, objects use hidden shapes with inline-cache guards on native property reads, and the collector is non-moving mark-and-sweep over typed arenas with a heap cap in MiB.
 
@@ -117,11 +117,11 @@ target/release/tachyonc hello.js --release -o hello
 ./hello
 # fib(30) = 832040
 
-target/release/tachyonc hello.js --release --emit-c /tmp/hello.c -o hello   # inspect the generated C11
+target/release/tachyonc hello.js --release --emit-obj /tmp/hello.o -o hello # keep the emitted object file
 target/release/tachyonc hello.js --release --emit-js /tmp/hello.js -o hello # inspect the source after TypeScript erasure
 ~~~
 
-`tachyonc` prints a report such as `compiled=1, fallback=0, hybrid=false`: the functions lowered to C, the functions that fall back to the interpreter at run time, and whether the program uses both paths. Read `/tmp/hello.c` to see what runs natively. See [Compile a native program](docs/compiler.md).
+`tachyonc` prints a report such as `compiled=1, fallback=0, hybrid=false`: the functions lowered directly to native machine code, the functions that fall back to the interpreter at run time, and whether the program uses both paths. See [Compile a native program](docs/compiler.md).
 
 ---
 
@@ -164,7 +164,7 @@ The generated compiler interface in `tachyon-abi` is internal and is not a repla
 | --- | --- |
 | **[Build from source](docs/install.md)** | Prerequisites, the three release targets and optional libraries |
 | **[Command line](apps/web/docs/cli.md)** | Running scripts and modules, diagnostics, heap limits |
-| **[Native compiler](docs/compiler.md)** | `tachyonc`, the emitted C11, the compiler report, hybrid fallback |
+| **[Native compiler](docs/compiler.md)** | `tachyonc`, direct NJVM native object emission, the compiler report, hybrid fallback |
 | **[Embed Tachyon](docs/embedding.md)** | Rust host, C host, host services and callbacks |
 | **[Rust API](docs/api.md)** | `Runtime`, `Context`, `Value`, calls and exceptions |
 | **[Values and calls](apps/web/docs/values.md)** | Values that cross between Rust and JavaScript |

@@ -471,7 +471,7 @@ impl<'a> AotCx<'a> {
     }
 }
 
-/// Compile-time ABI layout assertions for 64-bit native AOT backends (CBackend & NjvmBackend).
+/// Compile-time ABI layout assertions for 64-bit native AOT backend (`NjvmBackend`).
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     use core::mem::{offset_of, size_of};

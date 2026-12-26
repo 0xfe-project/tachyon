@@ -3,7 +3,7 @@
 use njvm_ir::{BinaryOp, Expr as NExpr, MemType, Op, Type};
 use tachyon_frontend::TypedArrayKind;
 
-use crate::c_backend::helpers::typed_array_ctor_name;
+use crate::helpers::typed_array_ctor_name;
 use crate::ir::{Expr, ExprKind, PropKey, ShapeDescId, ShapeSlotHint, StringId, ValType};
 
 use super::abi::{

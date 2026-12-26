@@ -1404,7 +1404,7 @@ impl<'a> NjvmEmitter<'a> {
         out
     }
 
-    /// Emits a vectorizable unboxed-f64 AXPY fast path matching CBackend dense_axpy.
+    /// Emits a vectorizable unboxed-f64 AXPY fast path for `DenseAxpyHint` loops.
     fn emit_dense_axpy_fast_loop(
         &mut self,
         fb: &mut FnBuilder,

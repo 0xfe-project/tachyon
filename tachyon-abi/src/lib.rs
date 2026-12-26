@@ -1806,7 +1806,7 @@ pub extern "C" fn tachyon_fmod(a: f64, b: f64) -> f64 {
     a % b
 }
 
-/// Direct-mapped 4-way property IC state (matches `TachyonPropIC` in CBackend).
+/// Direct-mapped 4-way property IC state used by `NjvmBackend` inline caches.
 #[repr(C)]
 pub struct TachyonPropIcState {
     pub epoch: u32,
@@ -1934,7 +1934,7 @@ pub extern "C" fn tachyon_rt_run_main_raw(
     )
 }
 
-/// Escape-analyzed SoA buffer descriptor (matches `TachyonSoaBuf` in CBackend).
+/// Escape-analyzed SoA buffer descriptor used by `NjvmBackend`.
 #[repr(C)]
 pub struct TachyonSoaBuf {
     pub data: *mut f64,

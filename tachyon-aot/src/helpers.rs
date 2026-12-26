@@ -1,82 +1,10 @@
-//! C formatting and IR query helpers for `CBackend`.
-
-use std::fmt::Write;
+//! Target-agnostic AOT IR query helpers shared across backends.
 
 use tachyon_frontend::TypedArrayKind;
 
 use crate::ir::{
-    BinOp, ConstLit, ConvertOp, Expr, ExprKind, LabelId, PropKey, Stmt, StmtKind, UnOp,
-    ValType,
+    BinOp, ConstLit, ConvertOp, Expr, ExprKind, PropKey, Stmt, StmtKind, UnOp,
 };
-
-pub(super) fn c_type(ty: ValType) -> &'static str {
-    match ty {
-        ValType::None => "void",
-        ValType::I32 => "int32_t",
-        ValType::U32 => "uint32_t",
-        ValType::F64 => "double",
-        ValType::JsVal => "uint64_t",
-        ValType::Ptr => "void *",
-    }
-}
-
-pub(super) fn c_zero(ty: ValType) -> &'static str {
-    match ty {
-        ValType::None => "0",
-        ValType::I32 => "0",
-        ValType::U32 => "0U",
-        ValType::F64 => "0.0",
-        ValType::JsVal => "TACHYON_VAL_UNDEFINED",
-        ValType::Ptr => "NULL",
-    }
-}
-
-pub(super) fn fmt_c_f64(v: f64) -> String {
-    if v.is_nan() {
-        "((double)NAN)".to_owned()
-    } else if v.is_infinite() {
-        if v.is_sign_positive() {
-            "((double)INFINITY)".to_owned()
-        } else {
-            "(-((double)INFINITY))".to_owned()
-        }
-    } else if v == 0.0 && v.is_sign_negative() {
-        "(-0.0)".to_owned()
-    } else {
-        let s = format!("{v:.17e}");
-        format!("({s})")
-    }
-}
-
-pub(super) fn escape_c_bytes(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() + 8);
-    for &b in bytes {
-        match b {
-            b'\\' => out.push_str("\\\\"),
-            b'"' => out.push_str("\\\""),
-            b'\n' => out.push_str("\\n"),
-            b'\r' => out.push_str("\\r"),
-            b'\t' => out.push_str("\\t"),
-            0x20..=0x7E => out.push(b as char),
-            _ => {
-                // Split hex escape with string literal concatenation so following hex digits are not eaten.
-                let _ = write!(out, "\\x{b:02x}\"\"");
-            }
-        }
-    }
-    out
-}
-
-pub(super) fn find_target(stack: &[(Option<LabelId>, String)], label: Option<LabelId>) -> Option<String> {
-    match label {
-        None => stack.last().map(|(_, s)| s.clone()),
-        Some(l) => stack
-            .iter()
-            .rev()
-            .find(|(lbl, _)| *lbl == Some(l))
-            .map(|(_, s)| s.clone()),
-    }
-}
 
 pub(crate) fn typed_array_ctor_name(kind: TypedArrayKind) -> &'static str {
     match kind {
@@ -91,20 +19,6 @@ pub(crate) fn typed_array_ctor_name(kind: TypedArrayKind) -> &'static str {
         TypedArrayKind::Float64 => "Float64Array",
         TypedArrayKind::BigInt64 => "BigInt64Array",
         TypedArrayKind::BigUint64 => "BigUint64Array",
-    }
-}
-
-pub(crate) fn typed_array_val_type(kind: TypedArrayKind) -> ValType {
-    match kind {
-        TypedArrayKind::Int8
-        | TypedArrayKind::Uint8
-        | TypedArrayKind::Uint8Clamped
-        | TypedArrayKind::Int16
-        | TypedArrayKind::Uint16
-        | TypedArrayKind::Int32 => ValType::I32,
-        TypedArrayKind::Uint32 => ValType::U32,
-        TypedArrayKind::Float32 | TypedArrayKind::Float64 => ValType::F64,
-        TypedArrayKind::BigInt64 | TypedArrayKind::BigUint64 => ValType::JsVal,
     }
 }
 
@@ -148,7 +62,7 @@ pub(crate) fn stmts_use_this(stmts: &[Stmt]) -> bool {
     stmts.iter().any(stmt_uses_this)
 }
 
-pub(super) fn stmt_uses_this(s: &Stmt) -> bool {
+fn stmt_uses_this(s: &Stmt) -> bool {
     match &s.kind {
         StmtKind::Expr(e)
         | StmtKind::AssignLocal { value: e, .. }
@@ -213,7 +127,7 @@ pub(super) fn stmt_uses_this(s: &Stmt) -> bool {
     }
 }
 
-pub(super) fn expr_uses_this(e: &Expr) -> bool {
+fn expr_uses_this(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::This => true,
         ExprKind::Const(_)
@@ -288,10 +202,11 @@ pub(super) fn expr_uses_this(e: &Expr) -> bool {
             ptr, offset, value, ..
         } => expr_uses_this(ptr) || expr_uses_this(offset) || expr_uses_this(value),
         ExprKind::NumStrLen { value, .. } => expr_uses_this(value),
-        ExprKind::NumStrCharCodeAt { value, index, .. } => expr_uses_this(value) || expr_uses_this(index),
+        ExprKind::NumStrCharCodeAt { value, index, .. } => {
+            expr_uses_this(value) || expr_uses_this(index)
+        }
         ExprKind::SoaPush { fields, .. } => fields.iter().any(expr_uses_this),
         ExprKind::SoaGet { index, .. } => expr_uses_this(index),
-        ExprKind::SoaReset { .. } | ExprKind::SoaLen { .. } => false
+        ExprKind::SoaReset { .. } | ExprKind::SoaLen { .. } => false,
     }
 }
-
