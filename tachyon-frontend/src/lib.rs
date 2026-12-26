@@ -32,7 +32,10 @@ pub use metadata::{
     BindingMetadata, ConstValue, FunctionTypeMetadata, NodeId, NodeMetadata, ParamTypeMetadata,
     PrimitiveType, SourceSpan, TachyonMetadata, TsTypeHint, TypedArrayKind,
 };
-pub use struct_layout::{StructFieldLayout, StructFieldType, StructLayout, StructRepr};
+pub use struct_layout::{
+    FnSigSpec, SigType, StructFieldLayout, StructFieldType, StructLayout, StructLayoutError,
+    StructRepr, parse_field_type_expr, parse_fn_sig, parse_repr_clause, parse_sig_type,
+};
 use tsrs_ast::{SourceFile, SourceFileParseOptions};
 use tsrs_core::{P, ScriptKind};
 
@@ -277,7 +280,20 @@ fn prepare<'a, T>(
         analysis::run(file, source, filename, goal, !transformed, true, false)?;
     metadata.transformed = transformed;
     if transformed {
-        metadata.struct_layouts = struct_layout::collect_struct_layouts(source, file);
+        metadata.struct_layouts =
+            struct_layout::collect_struct_layouts_checked(source, file).map_err(|err| {
+                let (line, column) = position(source, err.offset);
+                Diagnostic {
+                    message: err.message,
+                    filename: filename.into(),
+                    span: Some(SourceSpan {
+                        start: err.offset as u32,
+                        end: err.offset as u32,
+                    }),
+                    line,
+                    column,
+                }
+            })?;
     }
     let (code, cuts) = if transformed {
         let reuse = visitor.is_some()

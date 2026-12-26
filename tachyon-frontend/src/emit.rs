@@ -27,7 +27,11 @@ pub(super) fn javascript(
         source,
         structs,
         changes: Vec::new(),
-        direct: reuse && structs.is_empty() && !source.contains(['\\', '\u{2028}', '\u{2029}']) && !source.contains("/*"),
+        direct: reuse
+            && structs.is_empty()
+            && !source.contains("tachyon:unsafe")
+            && !source.contains(['\\', '\u{2028}', '\u{2029}'])
+            && !source.contains("/*"),
     };
     for &s in file.statements().nodes() {
         edits.visit(s)
@@ -99,6 +103,164 @@ impl<'a> Edits<'a> {
         edits.visit(n);
         edits.render(self.start(n), end(n))
     }
+    fn encode_field_type_js(&self, ty: &crate::struct_layout::StructFieldType) -> String {
+        use crate::struct_layout::StructFieldType as SFT;
+        match ty {
+            SFT::I8 => r#"{kind:"scalar",tag:"i8",size:1,align:1}"#.to_owned(),
+            SFT::U8 => r#"{kind:"scalar",tag:"u8",size:1,align:1}"#.to_owned(),
+            SFT::I16 => r#"{kind:"scalar",tag:"i16",size:2,align:2}"#.to_owned(),
+            SFT::U16 => r#"{kind:"scalar",tag:"u16",size:2,align:2}"#.to_owned(),
+            SFT::I32 => r#"{kind:"scalar",tag:"i32",size:4,align:4}"#.to_owned(),
+            SFT::U32 => r#"{kind:"scalar",tag:"u32",size:4,align:4}"#.to_owned(),
+            SFT::I64 => r#"{kind:"scalar",tag:"i64",size:8,align:8}"#.to_owned(),
+            SFT::U64 => r#"{kind:"scalar",tag:"u64",size:8,align:8}"#.to_owned(),
+            SFT::F32 => r#"{kind:"scalar",tag:"f32",size:4,align:4}"#.to_owned(),
+            SFT::F64 => r#"{kind:"scalar",tag:"f64",size:8,align:8}"#.to_owned(),
+            SFT::Bool => r#"{kind:"scalar",tag:"bool",size:1,align:1}"#.to_owned(),
+            SFT::Ptr => r#"{kind:"scalar",tag:"ptr",size:8,align:8}"#.to_owned(),
+            SFT::TypedPtr(target) => format!(r#"{{kind:"ptr",target:{target:?},size:8,align:8}}"#),
+            SFT::FnPtr => r#"{kind:"scalar",tag:"fnptr",size:8,align:8}"#.to_owned(),
+            SFT::TypedFnPtr(sig) => {
+                let dsl = sig.to_dsl();
+                format!(r#"{{kind:"fnptr",sig:{dsl:?},size:8,align:8}}"#)
+            }
+            SFT::Struct(name) => {
+                if let Some(sub) = self.structs.iter().find(|s| s.name == *name) {
+                    format!(r#"{{kind:"struct",layout:{}}}"#, self.encode_layout_js(sub))
+                } else {
+                    format!(r#"{{kind:"struct",name:{name:?}}}"#)
+                }
+            }
+            SFT::FixedArray(elem, len) => {
+                let elem_js = self.encode_field_type_js(elem);
+                format!(r#"{{kind:"array",len:{len},elem:{elem_js}}}"#)
+            }
+        }
+    }
+    fn lower_struct_class(&self, n: N, layout: &crate::struct_layout::StructLayout) -> String {
+        let name = &layout.name;
+        let export = if n.modifier_flags().contains(M::Export) {
+            "export "
+        } else {
+            ""
+        };
+        let desc = self.encode_layout_js(layout);
+        // Collect field initializers, optional constructor, and methods.
+        let mut init_stmts = String::new();
+        let mut ctor_params = String::new();
+        let mut ctor_body = String::new();
+        let mut method_defs = String::new();
+        for &m in n.members() {
+            match m.kind() {
+                K::PropertyDeclaration => {
+                    if m.modifier_flags().contains(M::Static) {
+                        continue;
+                    }
+                    if let Some(mname) = m.name()
+                        && let Some(init) = m.initializer()
+                    {
+                        let fname = mname.text();
+                        let init_js = self.nested(init);
+                        init_stmts.push_str(&format!("__s.{fname} = ({init_js});"));
+                    }
+                }
+                K::Constructor => {
+                    let mut pnames = Vec::new();
+                    for &p in m.parameters() {
+                        if let Some(pid) = p.name() {
+                            let pn = self.text(pid);
+                            if pn == "this" {
+                                continue;
+                            }
+                            if let Some(pinit) = p.initializer() {
+                                pnames.push(format!("{pn} = {}", self.nested(pinit)));
+                            } else {
+                                pnames.push(pn.to_owned());
+                            }
+                        }
+                    }
+                    ctor_params = pnames.join(", ");
+                    if let Some(body) = m.body() {
+                        let b = self.nested(body);
+                        // Strip outer { ... } from constructor block
+                        let inner = b.trim().strip_prefix('{').and_then(|s| s.strip_suffix('}')).unwrap_or(&b);
+                        ctor_body = inner.to_owned();
+                    }
+                }
+                K::MethodDeclaration => {
+                    if let Some(mname) = m.name()
+                        && let Some(body) = m.body()
+                    {
+                        let mn = mname.text();
+                        let mut pnames = Vec::new();
+                        for &p in m.parameters() {
+                            if let Some(pid) = p.name() {
+                                let pn = self.text(pid);
+                                if pn == "this" {
+                                    continue;
+                                }
+                                if let Some(pinit) = p.initializer() {
+                                    pnames.push(format!("{pn} = {}", self.nested(pinit)));
+                                } else {
+                                    pnames.push(pn.to_owned());
+                                }
+                            }
+                        }
+                        let b = self.nested(body);
+                        if m.modifier_flags().contains(M::Static) {
+                            method_defs.push_str(&format!(
+                                "{name}.{mn} = function({}) {b};",
+                                pnames.join(", ")
+                            ));
+                        } else {
+                            method_defs.push_str(&format!(
+                                "{name}.prototype.{mn} = function({}) {b};",
+                                pnames.join(", ")
+                            ));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let body_call = if ctor_body.trim().is_empty() {
+            String::new()
+        } else {
+            format!("(function({ctor_params}){{{ctor_body}}}).call(__s{});",
+                if ctor_params.is_empty() {
+                    String::new()
+                } else {
+                    // Forward argument names without default expressions
+                    let fwd = ctor_params
+                        .split(',')
+                        .map(|s| s.split('=').next().unwrap_or(s).trim())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!(", {fwd}")
+                })
+        };
+        format!(
+            r#"{export}function {name}({ctor_params}) {{ if (!(this instanceof {name})) throw new TypeError("Class constructor {name} cannot be invoked without new"); var __s = tachyonUnsafe._newStruct({name}.__layout, {name}.prototype); {init_stmts} {body_call} return __s; }} {name}.__layout = tachyonUnsafe._layout({desc}); tachyonUnsafe.registerStruct({name}.__layout); {method_defs}"#
+        )
+    }
+    fn encode_layout_js(&self, layout: &crate::struct_layout::StructLayout) -> String {
+        let mut fields_js = String::new();
+        for (i, f) in layout.fields.iter().enumerate() {
+            if i > 0 {
+                fields_js.push(',');
+            }
+            let ty_js = self.encode_field_type_js(&f.ty);
+            let tag = f.ty.tag_name();
+            fields_js.push_str(&format!(
+                "{{name:{:?},offset:{},size:{},align:{},type:{:?},spec:{}}}",
+                f.name, f.offset, f.size, f.align, tag, ty_js
+            ));
+        }
+        format!(
+            "{{name:{:?},size:{},align:{},packed:{},fields:[{}]}}",
+            layout.name, layout.size, layout.align, layout.repr.packed, fields_js
+        )
+    }
     fn try_lower_unsafe_generic_call(&mut self, n: N) -> bool {
         let Some(callee) = n.expression() else {
             return false;
@@ -139,28 +301,45 @@ impl<'a> Edits<'a> {
                 self.replace(n, field.offset.to_string());
                 true
             }
-            "cast" if args.len() == 1 => {
-                let ptr_js = self.nested(args[0]);
-                let mut desc_fields = String::new();
-                for (i, f) in layout.fields.iter().enumerate() {
-                    if i > 0 {
-                        desc_fields.push(',');
-                    }
-                    desc_fields.push_str(&format!(
-                        "{}:{{offset:{},size:{},type:{:?}}}",
-                        f.name,
-                        f.offset,
-                        f.size,
-                        f.ty.tag_name()
-                    ));
-                }
+            "layout" if args.is_empty() => {
+                let desc = self.encode_layout_js(layout);
+                self.replace(n, format!("{recv}._layout({desc})"));
+                true
+            }
+            "alloc" if args.is_empty() => {
+                self.replace(n, format!("{recv}.alloc({}, {})", layout.size, layout.align));
+                true
+            }
+            "alloc" if args.len() == 1 => {
+                let count_js = self.nested(args[0]);
                 self.replace(
                     n,
-                    format!(
-                        "{recv}._cast({ptr_js},{{name:{:?},size:{},align:{},fields:{{{desc_fields}}}}})",
-                        layout.name, layout.size, layout.align
-                    ),
+                    format!("{recv}.alloc(({}) * ({count_js}), {})", layout.size, layout.align),
                 );
+                true
+            }
+            "allocArray" if args.len() == 1 => {
+                let len_js = self.nested(args[0]);
+                let desc = self.encode_layout_js(layout);
+                self.replace(n, format!("{recv}._allocArray({desc}, {len_js})"));
+                true
+            }
+            "cast" if args.len() == 1 => {
+                let ptr_js = self.nested(args[0]);
+                let desc = self.encode_layout_js(layout);
+                self.replace(n, format!("{recv}._cast({ptr_js}, {desc})"));
+                true
+            }
+            "castArray" if args.len() == 2 => {
+                let ptr_js = self.nested(args[0]);
+                let len_js = self.nested(args[1]);
+                let desc = self.encode_layout_js(layout);
+                self.replace(n, format!("{recv}._castArray({ptr_js}, {desc}, {len_js})"));
+                true
+            }
+            "castPtr" if args.len() == 1 => {
+                let ptr_js = self.nested(args[0]);
+                self.replace(n, ptr_js);
                 true
             }
             "readField" if args.len() == 2 => {
@@ -182,8 +361,12 @@ impl<'a> Edits<'a> {
                     crate::struct_layout::StructFieldType::F32 => "readF32",
                     crate::struct_layout::StructFieldType::F64 => "readF64",
                     crate::struct_layout::StructFieldType::Bool => "readBool",
-                    crate::struct_layout::StructFieldType::Ptr => "readPtr",
-                    crate::struct_layout::StructFieldType::Struct(_) => return false,
+                    crate::struct_layout::StructFieldType::Ptr
+                    | crate::struct_layout::StructFieldType::TypedPtr(_)
+                    | crate::struct_layout::StructFieldType::FnPtr
+                    | crate::struct_layout::StructFieldType::TypedFnPtr(_) => "readPtr",
+                    crate::struct_layout::StructFieldType::Struct(_)
+                    | crate::struct_layout::StructFieldType::FixedArray(_, _) => return false,
                 };
                 self.replace(n, format!("{recv}.{reader}({ptr_js}, {})", field.offset));
                 true
@@ -208,8 +391,12 @@ impl<'a> Edits<'a> {
                     crate::struct_layout::StructFieldType::F32 => "writeF32",
                     crate::struct_layout::StructFieldType::F64 => "writeF64",
                     crate::struct_layout::StructFieldType::Bool => "writeBool",
-                    crate::struct_layout::StructFieldType::Ptr => "writePtr",
-                    crate::struct_layout::StructFieldType::Struct(_) => return false,
+                    crate::struct_layout::StructFieldType::Ptr
+                    | crate::struct_layout::StructFieldType::TypedPtr(_)
+                    | crate::struct_layout::StructFieldType::FnPtr
+                    | crate::struct_layout::StructFieldType::TypedFnPtr(_) => "writePtr",
+                    crate::struct_layout::StructFieldType::Struct(_)
+                    | crate::struct_layout::StructFieldType::FixedArray(_, _) => return false,
                 };
                 self.replace(
                     n,
@@ -366,6 +553,55 @@ impl<'a> Edits<'a> {
             return;
         }
         match k {
+            K::ImportDeclaration => {
+                if let Some(mod_spec) = n.module_specifier() {
+                    let spec = self.text(mod_spec).trim().trim_matches(|c| c == '"' || c == '\'');
+                    if spec == "tachyon:unsafe" {
+                        if let Some(ic) = n.import_clause() {
+                            let clause = ic.as_import_clause();
+                            let mut decls = String::new();
+                            if let Some(def_name) = clause.name {
+                                decls.push_str(&format!("const {} = tachyonUnsafe;", self.text(def_name)));
+                            }
+                            if let Some(nb) = clause.named_bindings {
+                                match nb.kind() {
+                                    K::NamespaceImport => {
+                                        let ns_name = nb.as_namespace_import().name();
+                                        decls.push_str(&format!("const {} = tachyonUnsafe;", self.text(ns_name)));
+                                    }
+                                    K::NamedImports => {
+                                        let mut parts = Vec::new();
+                                        for &el in nb.as_named_imports().elements.nodes() {
+                                            if el.is_type_only() {
+                                                continue;
+                                            }
+                                            let spec = el.as_import_specifier();
+                                            let local = self.text(spec.name());
+                                            let imported = spec
+                                                .property_name()
+                                                .map(|x| self.text(x))
+                                                .unwrap_or(local);
+                                            if !local.is_empty() {
+                                                if imported == local {
+                                                    parts.push(local.to_owned());
+                                                } else {
+                                                    parts.push(format!("{imported}: {local}"));
+                                                }
+                                            }
+                                        }
+                                        if !parts.is_empty() {
+                                            decls.push_str(&format!("const {{{}}} = tachyonUnsafe;", parts.join(", ")));
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            self.replace(n, decls);
+                            return;
+                        }
+                    }
+                }
+            }
             K::JsxElement | K::JsxSelfClosingElement | K::JsxFragment => {
                 self.replace(n, self.jsx(n));
                 return;
@@ -395,8 +631,19 @@ impl<'a> Edits<'a> {
                 }
                 return;
             }
-            K::ClassDeclaration
-            | K::ClassExpression
+            K::ClassDeclaration => {
+                if let Some(id) = n.name() {
+                    let cname = id.text();
+                    if let Some(layout) = self.structs.iter().find(|s| s.is_class && s.name == cname)
+                    {
+                        let lowered = self.lower_struct_class(n, layout);
+                        self.replace(n, lowered);
+                        return;
+                    }
+                }
+                self.angles(n.type_parameters());
+            }
+            K::ClassExpression
             | K::FunctionDeclaration
             | K::FunctionExpression
             | K::ArrowFunction
