@@ -326,6 +326,9 @@ impl Printer<'_, '_> {
             ObjectKind::Date => "Date",
             ObjectKind::TypedArray => super::typed::view(heap, object).0.kind.name(),
             ObjectKind::ModuleNamespace => "Module",
+            ObjectKind::Struct => "Struct",
+            ObjectKind::StructArray => "StructArray",
+            ObjectKind::Ref => "Ref",
             ObjectKind::Builtin => match heap.internal_tag(object) {
                 InternalTag::ArrayIterator => "Array Iterator",
                 InternalTag::StringIterator => "String Iterator",

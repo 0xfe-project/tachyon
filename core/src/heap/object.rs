@@ -59,6 +59,12 @@ pub enum ObjectKind {
     /// A module namespace: internal slot 0 the module, then per export (the
     /// data's sorted keys) its cell or, for a namespace export, its module.
     ModuleNamespace,
+    /// A `//@tachyon-struct` instance or `unsafe.cast<T>(ptr)` view.
+    Struct,
+    /// A contiguous C-ABI array (`unsafe.allocArray<T>`, `castArray`, fixed-array field).
+    StructArray,
+    /// A GC-managed single-value C-ABI reference box (`unsafe.ref`).
+    Ref,
     /// An object whose internal slots hold builtin state the natives read:
     /// iterators, promises, collections and the like. `Internal::tag` says
     /// which.
@@ -83,6 +89,9 @@ impl ObjectKind {
                 | ObjectKind::Proxy
                 | ObjectKind::TypedArray
                 | ObjectKind::ModuleNamespace
+                | ObjectKind::Struct
+                | ObjectKind::StructArray
+                | ObjectKind::Ref
                 | ObjectKind::Builtin
         )
     }
@@ -119,6 +128,9 @@ impl ObjectKind {
                 | ObjectKind::Proxy
                 | ObjectKind::TypedArray
                 | ObjectKind::ModuleNamespace
+                | ObjectKind::Struct
+                | ObjectKind::StructArray
+                | ObjectKind::Ref
         )
     }
 }
@@ -334,6 +346,12 @@ pub enum InternalTag {
     Iterator,
     /// An embedder's host object: its datum is `InternalData::HostData`.
     HostData,
+    /// A `StructLayout` descriptor object (`unsafe.layout<T>()`).
+    UnsafeLayout,
+    /// A compiled `FnSig` object (`unsafe.sig(...)`).
+    UnsafeSig,
+    /// A `PtrDescriptor` object (`unsafe.ptrOf(Layout)`).
+    UnsafePtrDesc,
 }
 
 /// Non-value state of an internal record.
@@ -365,6 +383,14 @@ pub enum InternalData {
     /// An embedder's value attached to a host object
     /// (`InternalTag::HostData`).
     HostData(alloc::rc::Rc<dyn core::any::Any>),
+    /// Backing state for `ObjectKind::Struct`.
+    Struct(Box<crate::vm::unsafe_struct::StructData>),
+    /// Backing state for `ObjectKind::StructArray`.
+    StructArray(Box<crate::vm::unsafe_struct::StructArrayData>),
+    /// Backing state for `ObjectKind::Ref`.
+    Ref(Box<crate::vm::unsafe_struct::RefData>),
+    /// Backing layout for `InternalTag::UnsafeLayout` / `UnsafePtrDesc`.
+    UnsafeLayout(alloc::rc::Rc<crate::vm::unsafe_struct::CStructLayout>),
 }
 
 /// The internal slots of a suspended activation before its registers: the
@@ -410,7 +436,11 @@ impl Internal {
                 | InternalData::Module(_)
                 | InternalData::HostFn(_)
                 | InternalData::AotClosure(_)
-                | InternalData::HostData(_) => 0,
+                | InternalData::HostData(_)
+                | InternalData::UnsafeLayout(_) => 0,
+                InternalData::Struct(sd) => sd.owned.as_ref().map_or(0, |b| b.size),
+                InternalData::StructArray(sa) => sa.owned.as_ref().map_or(0, |b| b.size),
+                InternalData::Ref(rd) => rd.buf.size,
                 InternalData::Exports(keys) => keys.len() * 8,
                 InternalData::Buffer(buffer) => buffer.owned_bytes(),
                 InternalData::Bytes(bytes) => bytes.capacity(),

@@ -1,27 +1,53 @@
 #![allow(unsafe_code)]
 
-//! Go-style `tachyonUnsafe` builtin for raw pointer allocation, pointer arithmetic,
-//! typed scalar reads/writes, and C-ABI struct casting.
+//! `"tachyon:unsafe"` (and global `tachyonUnsafe` alias) builtin for:
+//! - Raw pointer allocation, pointer arithmetic, typed scalar reads/writes;
+//! - `//@tachyon-struct` runtime descriptors, `new` struct construction, `cast<T>`,
+//!   `allocArray<T>`, `castArray<T>`, `ref`, `addrOf`, `keepAlive`, `ptrOf`, `registerStruct`;
+//! - Dynamic C-ABI function signatures (`sig`, `call`, `bind`, `fnPtrOf`).
 //!
 //! Shared identically by both interpreter and AOT execution modes.
-//! All pointers are represented as exact 53-bit integer `uintptr` numbers (on 64-bit
-//! Linux user-space virtual addresses fit in 48 bits, well within IEEE-754 exact integer
-//! range `0 ..= 2^53 - 1`).
 
 use alloc::alloc::{Layout, alloc_zeroed, dealloc};
+use alloc::boxed::Box;
+use alloc::rc::Rc;
+use alloc::string::String;
+use alloc::vec::Vec;
 use core::ptr;
 
-use super::{Native, define, methods, plain_object, to_string_tag};
+use super::{Native, define, methods, native_closure, native_data, plain_object, symbol_method, to_string_tag};
 use crate::heap::HeapError;
+use crate::heap::atom::PropertyKey;
+use crate::heap::object::{InternalData, InternalTag, ObjectKind};
 use crate::runtime::Intrinsic;
 use crate::shape::PropertyFlags;
-use crate::value::Value;
+use crate::value::{ObjectId, Value};
 use crate::vm::native::CallSite;
+use crate::vm::object::{get as vm_get, root, to_integer_or_infinity};
+use crate::vm::unsafe_struct::{
+    CFieldType, CStructField, CStructLayout, alloc_ref, alloc_struct_array_owned,
+    alloc_struct_array_view, alloc_struct_owned, alloc_struct_view, coerce_pointer_value,
+};
 use crate::vm::{Cx, Throw, error, ops};
 
 pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
-    let prototype = cx.realm.intrinsic(Intrinsic::ObjectPrototype);
-    let obj = plain_object(cx, Some(prototype), 32)?;
+    let obj_proto = cx.realm.intrinsic(Intrinsic::ObjectPrototype);
+
+    // Install %StructArrayPrototype% with .at(i) and [Symbol.iterator]()
+    let sa_proto = plain_object(cx, Some(obj_proto), 4)?;
+    cx.set_intrinsic(Intrinsic::StructArrayPrototype, sa_proto);
+    methods(cx, sa_proto, &[Native::StructArrayAt])?;
+    let iter_sym = cx.realm.symbols.iterator;
+    symbol_method(
+        cx,
+        sa_proto,
+        iter_sym,
+        Native::ArrayValues,
+        PropertyFlags::data(true, false, true),
+    )?;
+    to_string_tag(cx, sa_proto, "StructArray")?;
+
+    let obj = plain_object(cx, Some(obj_proto), 48)?;
     methods(
         cx,
         obj,
@@ -56,8 +82,23 @@ pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
             Native::UnsafeCopy,
             Native::UnsafeZero,
             Native::UnsafeCast,
+            Native::UnsafeCastArray,
+            Native::UnsafeAllocArray,
+            Native::UnsafeNewStruct,
+            Native::UnsafeLayout,
+            Native::UnsafeRegisterStruct,
+            Native::UnsafeRef,
+            Native::UnsafeAddrOf,
+            Native::UnsafeKeepAlive,
+            Native::UnsafePtrOf,
+            Native::UnsafeSig,
+            Native::UnsafeCall,
+            Native::UnsafeBind,
+            Native::UnsafeFnPtrOf,
         ],
     )?;
+    let ro = PropertyFlags::data(false, true, false);
+    define(cx, obj, "NULL", Value::int32(0), ro)?;
     to_string_tag(cx, obj, "TachyonUnsafe")?;
     let global = cx.realm.global();
     let flags = PropertyFlags::data(true, false, true);
@@ -101,6 +142,423 @@ fn ptr_at(cx: &mut Cx<'_>, site: &CallSite) -> Result<*mut u8, Throw> {
     let addr = base.wrapping_add_signed(off);
     Ok(addr as *mut u8)
 }
+
+fn val_to_utf8(cx: &mut Cx<'_>, val: Value) -> Result<String, Throw> {
+    let s = ops::to_string(cx, val)?;
+    let sid = s.as_string().expect("to_string returns string");
+    Ok(cx.heap.string(sid).repr().to_rust_string())
+}
+
+fn get_prop_str(cx: &mut Cx<'_>, obj: ObjectId, name: &str) -> Result<Value, Throw> {
+    let sid = cx.heap.intern(name).map_err(|e| error::heap_error(cx, e))?;
+    vm_get(cx, obj, PropertyKey::atom(sid), Value::object(obj))
+}
+
+/// Parses a frontend-emitted JS layout descriptor object (or unwraps an existing
+/// `InternalTag::UnsafeLayout` object) into an `Rc<CStructLayout>`.
+pub(crate) fn decode_layout(cx: &mut Cx<'_>, val: Value) -> Result<Rc<CStructLayout>, Throw> {
+    let Some(obj) = val.as_object() else {
+        return Err(error::type_error(cx, "unsafe: expected struct layout descriptor"));
+    };
+    if cx.heap.object_kind(obj) == ObjectKind::Builtin
+        && cx.heap.internal_tag(obj) == InternalTag::UnsafeLayout
+    {
+        if let InternalData::UnsafeLayout(l) = &cx.heap.internal(obj).data {
+            return Ok(Rc::clone(l));
+        }
+    }
+    // Also accept a class constructor with `.__layout`
+    let maybe_ctor_layout = get_prop_str(cx, obj, "__layout")?;
+    if let Some(lo) = maybe_ctor_layout.as_object()
+        && cx.heap.object_kind(lo) == ObjectKind::Builtin
+        && cx.heap.internal_tag(lo) == InternalTag::UnsafeLayout
+        && let InternalData::UnsafeLayout(l) = &cx.heap.internal(lo).data
+    {
+        return Ok(Rc::clone(l));
+    }
+
+    let mark = cx.heap.roots().mark();
+    root(cx, val);
+    let res = (|| -> Result<Rc<CStructLayout>, Throw> {
+        let name_v = get_prop_str(cx, obj, "name")?;
+        let name = val_to_utf8(cx, name_v)?;
+        let size_v = get_prop_str(cx, obj, "size")?;
+        let size = ops::to_number(cx, size_v)? as u32;
+        let align_v = get_prop_str(cx, obj, "align")?;
+        let align = (ops::to_number(cx, align_v)? as u32).max(1);
+        let packed_v = get_prop_str(cx, obj, "packed")?;
+        let packed = ops::to_boolean(cx.heap, packed_v);
+        let fields_v = get_prop_str(cx, obj, "fields")?;
+        let mut fields = Vec::new();
+        if let Some(farr) = fields_v.as_object() {
+            let flen_v = get_prop_str(cx, farr, "length")?;
+            let flen = ops::to_number(cx, flen_v)? as u32;
+            for i in 0..flen {
+                let fv = vm_get(cx, farr, PropertyKey::index(i).unwrap(), fields_v)?;
+                let Some(fobj) = fv.as_object() else {
+                    continue;
+                };
+                let fname_v = get_prop_str(cx, fobj, "name")?;
+                let fname = val_to_utf8(cx, fname_v)?;
+                let foff_v = get_prop_str(cx, fobj, "offset")?;
+                let foff = ops::to_number(cx, foff_v)? as u32;
+                let fsize_v = get_prop_str(cx, fobj, "size")?;
+                let fsize = ops::to_number(cx, fsize_v)? as u32;
+                let falign_v = get_prop_str(cx, fobj, "align")?;
+                let falign = (ops::to_number(cx, falign_v)? as u32).max(1);
+                let spec_v = get_prop_str(cx, fobj, "spec")?;
+                let fty = decode_field_spec(cx, spec_v)?;
+                fields.push(CStructField {
+                    name: fname,
+                    ty: fty,
+                    offset: foff,
+                    size: fsize,
+                    align: falign,
+                });
+            }
+        }
+        Ok(Rc::new(CStructLayout {
+            name,
+            size,
+            align,
+            packed,
+            fields,
+        }))
+    })();
+    cx.heap.roots().truncate(mark);
+    res
+}
+
+fn decode_field_spec(cx: &mut Cx<'_>, val: Value) -> Result<CFieldType, Throw> {
+    let Some(obj) = val.as_object() else {
+        return Err(error::type_error(cx, "unsafe: invalid field type spec"));
+    };
+    let kind_v = get_prop_str(cx, obj, "kind")?;
+    let kind = val_to_utf8(cx, kind_v)?;
+    match kind.as_str() {
+        "scalar" => {
+            let tag_v = get_prop_str(cx, obj, "tag")?;
+            let tag = val_to_utf8(cx, tag_v)?;
+            CFieldType::parse_scalar(&tag)
+                .ok_or_else(|| error::range_error(cx, "unsafe: unknown scalar tag"))
+        }
+        "ptr" => {
+            let target_v = get_prop_str(cx, obj, "target")?;
+            let target = val_to_utf8(cx, target_v)?;
+            Ok(CFieldType::TypedPtr(target))
+        }
+        "fnptr" => {
+            let sig_v = get_prop_str(cx, obj, "sig")?;
+            let sig = val_to_utf8(cx, sig_v)?;
+            Ok(CFieldType::TypedFnPtr(sig))
+        }
+        "struct" => {
+            let sub_v = get_prop_str(cx, obj, "layout")?;
+            let sub = decode_layout(cx, sub_v)?;
+            Ok(CFieldType::Struct(sub))
+        }
+        "array" => {
+            let len_v = get_prop_str(cx, obj, "len")?;
+            let len = ops::to_number(cx, len_v)? as u32;
+            let elem_v = get_prop_str(cx, obj, "elem")?;
+            let elem = decode_field_spec(cx, elem_v)?;
+            Ok(CFieldType::FixedArray(Box::new(elem), len))
+        }
+        _ => Err(error::range_error(cx, "unsafe: unknown field spec kind")),
+    }
+}
+
+fn make_layout_object(cx: &mut Cx<'_>, layout: Rc<CStructLayout>) -> Result<Value, Throw> {
+    let proto = cx.realm.intrinsic(Intrinsic::ObjectPrototype);
+    let obj = cx
+        .heap
+        .alloc_internal(
+            ObjectKind::Builtin,
+            InternalTag::UnsafeLayout,
+            Some(proto),
+            5,
+            &[],
+            InternalData::UnsafeLayout(Rc::clone(&layout)),
+            0,
+        )
+        .map_err(|e| error::heap_error(cx, e))?;
+    let mark = cx.heap.roots().mark();
+    root(cx, Value::object(obj));
+    let res = (|| -> Result<Value, Throw> {
+        let ro = PropertyFlags::data(false, true, false);
+        let name_s = cx
+            .heap
+            .intern(&layout.name)
+            .map_err(|e| error::heap_error(cx, e))?;
+        define(cx, obj, "name", Value::string(name_s), ro)
+            .map_err(|e| error::heap_error(cx, e))?;
+        define(cx, obj, "size", Value::number(f64::from(layout.size)), ro)
+            .map_err(|e| error::heap_error(cx, e))?;
+        define(cx, obj, "align", Value::number(f64::from(layout.align)), ro)
+            .map_err(|e| error::heap_error(cx, e))?;
+        define(cx, obj, "packed", Value::bool(layout.packed), ro)
+            .map_err(|e| error::heap_error(cx, e))?;
+        // Build readonly fields array
+        let arr_proto = cx.realm.intrinsic(Intrinsic::ArrayPrototype);
+        let arr = cx
+            .heap
+            .alloc_array(Some(arr_proto), layout.fields.len() as u32)
+            .map_err(|e| error::heap_error(cx, e))?;
+        root(cx, Value::object(arr));
+        for (i, f) in layout.fields.iter().enumerate() {
+            let fobj = plain_object(cx, Some(proto), 5).map_err(|e| error::heap_error(cx, e))?;
+            root(cx, Value::object(fobj));
+            let fn_s = cx.heap.intern(&f.name).map_err(|e| error::heap_error(cx, e))?;
+            let ft_s = cx
+                .heap
+                .intern(&f.ty.type_name())
+                .map_err(|e| error::heap_error(cx, e))?;
+            define(cx, fobj, "name", Value::string(fn_s), ro)
+                .map_err(|e| error::heap_error(cx, e))?;
+            define(cx, fobj, "type", Value::string(ft_s), ro)
+                .map_err(|e| error::heap_error(cx, e))?;
+            define(cx, fobj, "offset", Value::number(f64::from(f.offset)), ro)
+                .map_err(|e| error::heap_error(cx, e))?;
+            define(cx, fobj, "size", Value::number(f64::from(f.size)), ro)
+                .map_err(|e| error::heap_error(cx, e))?;
+            define(cx, fobj, "align", Value::number(f64::from(f.align)), ro)
+                .map_err(|e| error::heap_error(cx, e))?;
+            cx.heap
+                .set_element(arr, i as u32, Value::object(fobj))
+                .map_err(|e| error::heap_error(cx, e))?;
+        }
+        define(cx, obj, "fields", Value::object(arr), ro)
+            .map_err(|e| error::heap_error(cx, e))?;
+        Ok(Value::object(obj))
+    })();
+    cx.heap.roots().truncate(mark);
+    res
+}
+
+// ---- StructArray.prototype.at ----
+
+pub(super) fn struct_array_at(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    let this = site.this(cx);
+    let Some(obj) = this.as_object() else {
+        return Err(error::type_error(cx, "StructArray.prototype.at requires a StructArray"));
+    };
+    if cx.heap.object_kind(obj) != ObjectKind::StructArray {
+        return Err(error::type_error(cx, "StructArray.prototype.at requires a StructArray"));
+    }
+    let len = {
+        let InternalData::StructArray(sa) = &cx.heap.internal(obj).data else {
+            return Ok(Value::UNDEFINED);
+        };
+        sa.length as i64
+    };
+    let rel = to_integer_or_infinity(cx, site.arg(cx, 0))? as i64;
+    let k = if rel >= 0 { rel } else { len + rel };
+    if k < 0 || k >= len {
+        return Ok(Value::UNDEFINED);
+    }
+    vm_get(cx, obj, PropertyKey::index(k as u32).unwrap(), this)
+}
+
+// ---- Struct / StructArray / Ref / Layout / AddrOf builtins ----
+
+pub(super) fn layout(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    let l = decode_layout(cx, site.arg(cx, 0))?;
+    make_layout_object(cx, l)
+}
+
+pub(super) fn register_struct(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    let l = decode_layout(cx, site.arg(cx, 0))?;
+    cx.realm
+        .struct_registry
+        .borrow_mut()
+        .insert(l.name.clone(), l);
+    Ok(Value::UNDEFINED)
+}
+
+pub(super) fn new_struct(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    let l = decode_layout(cx, site.arg(cx, 0))?;
+    let proto = site
+        .arg(cx, 1)
+        .as_object()
+        .or_else(|| Some(cx.realm.intrinsic(Intrinsic::ObjectPrototype)));
+    let obj = alloc_struct_owned(cx, l, proto)?;
+    Ok(Value::object(obj))
+}
+
+pub(super) fn cast(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    let ptr_val = arg_ptr(cx, &site, 0)?;
+    let l = decode_layout(cx, site.arg(cx, 1))?;
+    let proto = cx.realm.intrinsic(Intrinsic::ObjectPrototype);
+    let obj = alloc_struct_view(cx, l, ptr_val as *mut u8, Some(proto), None)?;
+    Ok(Value::object(obj))
+}
+
+pub(super) fn alloc_array(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    let l = decode_layout(cx, site.arg(cx, 0))?;
+    let len_f = arg_num(cx, &site, 1)?;
+    if !len_f.is_finite() || len_f < 0.0 {
+        return Err(error::range_error(cx, "unsafe.allocArray: invalid length"));
+    }
+    let obj = alloc_struct_array_owned(cx, CFieldType::Struct(l), len_f as usize)?;
+    Ok(Value::object(obj))
+}
+
+pub(super) fn cast_array(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    let ptr_val = arg_ptr(cx, &site, 0)?;
+    let l = decode_layout(cx, site.arg(cx, 1))?;
+    let len_f = arg_num(cx, &site, 2)?;
+    if !len_f.is_finite() || len_f < 0.0 {
+        return Err(error::range_error(cx, "unsafe.castArray: invalid length"));
+    }
+    let obj = alloc_struct_array_view(cx, CFieldType::Struct(l), len_f as usize, ptr_val as *mut u8, None)?;
+    Ok(Value::object(obj))
+}
+
+pub(super) fn make_ref(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    let ty_val = site.arg(cx, 0);
+    let ty = if ty_val.as_string().is_some() {
+        let s = val_to_utf8(cx, ty_val)?;
+        if let Some(sc) = CFieldType::parse_scalar(&s) {
+            sc
+        } else if let Some(reg) = cx.realm.struct_registry.borrow().get(&s).cloned() {
+            CFieldType::Struct(reg)
+        } else {
+            return Err(error::range_error(cx, "unsafe.ref: unknown type"));
+        }
+    } else {
+        let l = decode_layout(cx, ty_val)?;
+        CFieldType::Struct(l)
+    };
+    let init = if site.argc > 1 {
+        Some(site.arg(cx, 1))
+    } else {
+        None
+    };
+    let obj = alloc_ref(cx, ty, init)?;
+    Ok(Value::object(obj))
+}
+
+pub(super) fn addr_of(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    let target = site.arg(cx, 0);
+    let Some(obj) = target.as_object() else {
+        return Err(error::type_error(
+            cx,
+            "unsafe.addrOf: expected Struct, StructArray, Ref, TypedArray, or ArrayBuffer",
+        ));
+    };
+    let has_field = site.argc > 1 && !site.arg(cx, 1).is_undefined();
+    if has_field {
+        if cx.heap.object_kind(obj) != ObjectKind::Struct {
+            return Err(error::type_error(
+                cx,
+                "unsafe.addrOf(target, field) requires a Struct target",
+            ));
+        }
+        let fname = val_to_utf8(cx, site.arg(cx, 1))?;
+        let InternalData::Struct(sd) = &cx.heap.internal(obj).data else {
+            return Err(error::type_error(cx, "invalid struct"));
+        };
+        let Some(f) = sd.layout.field(&fname) else {
+            return Err(error::range_error(cx, "unsafe.addrOf: unknown struct field"));
+        };
+        let addr = unsafe { sd.ptr.add(f.offset as usize) } as usize;
+        return Ok(Value::number(addr as u64 as f64));
+    }
+    let addr = coerce_pointer_value(cx, target, None)?;
+    Ok(Value::number(addr as u64 as f64))
+}
+
+pub(super) fn keep_alive(_cx: &mut Cx<'_>, _site: CallSite) -> Result<Value, Throw> {
+    // Argument is already rooted on the VM register stack during this call.
+    Ok(Value::UNDEFINED)
+}
+
+pub(super) fn ptr_of(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    let l = decode_layout(cx, site.arg(cx, 0))?;
+    let proto = cx.realm.intrinsic(Intrinsic::ObjectPrototype);
+    let obj = cx
+        .heap
+        .alloc_internal(
+            ObjectKind::Builtin,
+            InternalTag::UnsafePtrDesc,
+            Some(proto),
+            2,
+            &[],
+            InternalData::UnsafeLayout(Rc::clone(&l)),
+            0,
+        )
+        .map_err(|e| error::heap_error(cx, e))?;
+    let mark = cx.heap.roots().mark();
+    root(cx, Value::object(obj));
+    let res = (|| -> Result<Value, Throw> {
+        let ro = PropertyFlags::data(false, true, false);
+        let ptr_s = cx.heap.intern("ptr").map_err(|e| error::heap_error(cx, e))?;
+        define(cx, obj, "kind", Value::string(ptr_s), ro).map_err(|e| error::heap_error(cx, e))?;
+        let lobj = make_layout_object(cx, l)?;
+        define(cx, obj, "target", lobj, ro).map_err(|e| error::heap_error(cx, e))?;
+        Ok(Value::object(obj))
+    })();
+    cx.heap.roots().truncate(mark);
+    res
+}
+
+// ---- Dynamic FFI stubs (implemented fully in Step t38) ----
+
+pub(crate) fn make_bound_fn(cx: &mut Cx<'_>, fn_addr: usize, sig_dsl: &str) -> Result<Value, Throw> {
+    let sig_s = cx.heap.intern(sig_dsl).map_err(|e| error::heap_error(cx, e))?;
+    let data = native_data(
+        cx,
+        &[Value::number(fn_addr as u64 as f64), Value::string(sig_s)],
+    )?;
+    let func = native_closure(cx, Native::UnsafeBoundCall, data)?;
+    Ok(Value::object(func))
+}
+
+pub(crate) fn extract_bound_fn_ptr(cx: &Cx<'_>, obj: ObjectId) -> Option<usize> {
+    if cx.heap.object_kind(obj) != ObjectKind::Function {
+        return None;
+    }
+    let rec = cx.heap.function_record(obj);
+    if rec.native != Native::UnsafeBoundCall.index() || rec.scope == crate::heap::object::NONE {
+        return None;
+    }
+    let data_obj = ObjectId(rec.scope);
+    let addr = cx.heap.internal_slot(data_obj, 0).as_f64()?;
+    Some(addr as u64 as usize)
+}
+
+pub(super) fn bound_call(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    let fn_addr = site.data(cx, 0);
+    let sig_val = site.data(cx, 1);
+    let _ = (fn_addr, sig_val);
+    Err(error::range_error(cx, "unsafe.call: trampoline not yet wired"))
+}
+
+pub(super) fn sig(cx: &mut Cx<'_>, _site: CallSite) -> Result<Value, Throw> {
+    Err(error::range_error(cx, "unsafe.sig: not yet wired"))
+}
+
+pub(super) fn call(cx: &mut Cx<'_>, _site: CallSite) -> Result<Value, Throw> {
+    Err(error::range_error(cx, "unsafe.call: not yet wired"))
+}
+
+pub(super) fn bind(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    let fn_addr = arg_ptr(cx, &site, 0)?;
+    let sig_s = val_to_utf8(cx, site.arg(cx, 1))?;
+    make_bound_fn(cx, fn_addr, &sig_s)
+}
+
+pub(super) fn fn_ptr_of(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    let Some(obj) = site.arg(cx, 0).as_object() else {
+        return Err(error::type_error(cx, "unsafe.fnPtrOf: expected bound unsafe function"));
+    };
+    let Some(addr) = extract_bound_fn_ptr(cx, obj) else {
+        return Err(error::type_error(cx, "unsafe.fnPtrOf: function is not a bound unsafe function"));
+    };
+    Ok(Value::number(addr as u64 as f64))
+}
+
+// ---- Raw pointer allocation / arithmetic / scalar reads & writes ----
 
 pub(super) fn alloc(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let size = arg_ptr(cx, &site, 0)?;
@@ -170,20 +628,6 @@ pub(super) fn zero(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         unsafe { ptr::write_bytes(dst as *mut u8, 0, len) };
     }
     Ok(Value::UNDEFINED)
-}
-
-pub(super) fn cast(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
-    // Returns a lightweight view object `{ ptr, layout }` carrying the raw address
-    // and layout descriptor lowered by the frontend.
-    let ptr_val = arg_ptr(cx, &site, 0)?;
-    let desc = site.arg(cx, 1);
-    let proto = cx.realm.intrinsic(Intrinsic::ObjectPrototype);
-    let view = plain_object(cx, Some(proto), 2).map_err(|e| error::heap_error(cx, e))?;
-    let flags = PropertyFlags::data(true, true, true);
-    define(cx, view, "ptr", Value::number(ptr_val as u64 as f64), flags)
-        .map_err(|e| error::heap_error(cx, e))?;
-    define(cx, view, "layout", desc, flags).map_err(|e| error::heap_error(cx, e))?;
-    Ok(Value::object(view))
 }
 
 pub(super) fn read_i8(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {

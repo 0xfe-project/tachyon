@@ -121,7 +121,7 @@ impl Descriptor {
 }
 
 #[inline]
-fn root(cx: &mut Cx<'_>, value: Value) {
+pub(crate) fn root(cx: &mut Cx<'_>, value: Value) {
     cx.heap.roots().push(value);
 }
 
@@ -185,6 +185,9 @@ pub(crate) fn get_own_property(
             }
             None => Ok(ordinary_get_own(cx, object, key)),
         },
+        ObjectKind::Struct => super::unsafe_struct::struct_get_own(cx, object, key),
+        ObjectKind::StructArray => super::unsafe_struct::array_get_own(cx, object, key),
+        ObjectKind::Ref => super::unsafe_struct::ref_get_own(cx, object, key),
         _ => Ok(ordinary_get_own(cx, object, key)),
     }
 }
@@ -313,6 +316,40 @@ pub(crate) fn define_own_property(
                 (Some(value), Some(existing)) => same_value(cx, value, existing),
                 _ => true,
             })
+        }
+        ObjectKind::Struct => super::unsafe_struct::struct_define(cx, object, key, descriptor),
+        ObjectKind::StructArray => {
+            // Non-extensible; only allow updating value of existing index if not frozen.
+            if let KeyKind::Index(_) = key.kind() {
+                if descriptor.is_accessor()
+                    || descriptor.configurable == Some(true)
+                    || descriptor.enumerable == Some(false)
+                {
+                    return Ok(false);
+                }
+                if let Some(v) = descriptor.value {
+                    return super::unsafe_struct::array_set(cx, object, key, v);
+                }
+                return Ok(super::unsafe_struct::array_has_own(cx, object, key));
+            }
+            Ok(false)
+        }
+        ObjectKind::Ref => {
+            if let KeyKind::String(sid) = key.kind()
+                && cx.heap.string(sid).repr().to_rust_string() == "value"
+            {
+                if descriptor.is_accessor()
+                    || descriptor.configurable == Some(true)
+                    || descriptor.enumerable == Some(false)
+                {
+                    return Ok(false);
+                }
+                if let Some(v) = descriptor.value {
+                    return super::unsafe_struct::ref_set(cx, object, key, v);
+                }
+                return Ok(true);
+            }
+            Ok(false)
         }
         _ => ordinary_define(cx, object, key, descriptor),
     }
@@ -784,6 +821,23 @@ pub(crate) fn has_property(
                     return Ok(true);
                 }
             }
+            ObjectKind::Struct => {
+                if super::unsafe_struct::struct_has_own(cx, current, key) {
+                    return Ok(true);
+                }
+            }
+            ObjectKind::StructArray => {
+                if super::unsafe_struct::array_has_own(cx, current, key) {
+                    return Ok(true);
+                }
+            }
+            ObjectKind::Ref => {
+                if let KeyKind::String(sid) = key.kind()
+                    && matches!(cx.heap.string(sid).repr().to_rust_string().as_str(), "value" | "ptr" | "type")
+                {
+                    return Ok(true);
+                }
+            }
             _ => {}
         }
         if ordinary_get_own(cx, current, key).is_some() {
@@ -822,6 +876,9 @@ pub(crate) fn get(
                 Some(position) => return module::namespace_value(cx, current, position),
                 None => ordinary_get_own(cx, current, key),
             },
+            ObjectKind::Struct => super::unsafe_struct::struct_get_own(cx, current, key)?,
+            ObjectKind::StructArray => super::unsafe_struct::array_get_own(cx, current, key)?,
+            ObjectKind::Ref => super::unsafe_struct::ref_get_own(cx, current, key)?,
             _ => ordinary_get_own(cx, current, key),
         };
         if let Some(descriptor) = descriptor {
@@ -874,6 +931,15 @@ pub(crate) fn set(
                 }
                 None => ordinary_get_own(cx, current, key),
             },
+            ObjectKind::Struct if receiver == Value::object(current) => {
+                return super::unsafe_struct::struct_set(cx, current, key, value);
+            }
+            ObjectKind::StructArray if receiver == Value::object(current) => {
+                return super::unsafe_struct::array_set(cx, current, key, value);
+            }
+            ObjectKind::Ref if receiver == Value::object(current) => {
+                return super::unsafe_struct::ref_set(cx, current, key, value);
+            }
             _ => ordinary_get_own(cx, current, key),
         };
         if let Some(descriptor) = descriptor {
@@ -937,6 +1003,20 @@ pub(crate) fn delete(cx: &mut Cx<'_>, object: ObjectId, key: PropertyKey) -> Res
             if module::namespace_position(cx, object, key).is_some() {
                 return Ok(false);
             }
+        }
+        ObjectKind::Struct => {
+            return Ok(!super::unsafe_struct::struct_has_own(cx, object, key));
+        }
+        ObjectKind::StructArray => {
+            return Ok(!super::unsafe_struct::array_has_own(cx, object, key));
+        }
+        ObjectKind::Ref => {
+            if let KeyKind::String(sid) = key.kind()
+                && matches!(cx.heap.string(sid).repr().to_rust_string().as_str(), "value" | "ptr" | "type")
+            {
+                return Ok(false);
+            }
+            return Ok(true);
         }
         _ => {}
     }
@@ -1044,6 +1124,9 @@ pub(crate) fn own_property_keys(
             keys.extend(ordinary_own_keys(cx, object));
             keys
         }
+        ObjectKind::Struct => super::unsafe_struct::struct_own_keys(cx, object)?,
+        ObjectKind::StructArray => super::unsafe_struct::array_own_keys(cx, object)?,
+        ObjectKind::Ref => super::unsafe_struct::ref_own_keys(cx)?,
         _ => ordinary_own_keys(cx, object),
     };
     root_keys(cx, &keys);
@@ -1786,6 +1869,12 @@ pub(crate) fn set_integrity_level(
     object: ObjectId,
     frozen: bool,
 ) -> Result<bool, Throw> {
+    if cx.heap.object_kind(object) == ObjectKind::Struct {
+        if frozen {
+            super::unsafe_struct::struct_freeze(cx, object);
+        }
+        return Ok(true);
+    }
     if !prevent_extensions(cx, object)? {
         return Ok(false);
     }

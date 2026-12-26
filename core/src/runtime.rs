@@ -128,6 +128,8 @@ intrinsics! {
     ArrayBuffer,
     /// `Array.prototype.values`, which is also `arguments[@@iterator]`.
     ArrayValues,
+    /// Prototype for `ObjectKind::StructArray` (`at`, `[Symbol.iterator]`).
+    StructArrayPrototype,
     /// The global lexical environment's dictionary.
     GlobalLexical,
 }
@@ -296,6 +298,8 @@ pub struct Realm {
     /// The shape of a fresh `%RegExp%` instance (only `lastIndex`) and the
     /// slot of `lastIndex`.
     pub(crate) regexp_instance_shape: core::cell::Cell<Option<(crate::value::ShapeId, u32)>>,
+    /// Runtime registry of named `//@tachyon-struct` layouts (for `unsafe.sig("Vec2(...)")`).
+    pub(crate) struct_registry: core::cell::RefCell<alloc::collections::BTreeMap<String, alloc::rc::Rc<crate::vm::unsafe_struct::CStructLayout>>>,
 }
 
 impl Realm {
@@ -485,6 +489,7 @@ impl Runtime {
             brand,
             regexp_flags: core::cell::Cell::new(None),
             regexp_instance_shape: core::cell::Cell::new(None),
+            struct_registry: core::cell::RefCell::new(alloc::collections::BTreeMap::new()),
         };
         let mut services = Services::default();
         if let Some(mut hooks) = hooks {
