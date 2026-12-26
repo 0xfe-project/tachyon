@@ -251,16 +251,39 @@ fn compile_module_with_njvm(
         });
     }
 
-    let mut linker_args = vec!["-Wl,--gc-sections".to_owned()];
-    if config.strip {
-        linker_args.push("-Wl,--strip-all".to_owned());
+    let mut linker_args = Vec::new();
+    let mut sys_libs: Vec<&str> = Vec::new();
+    #[cfg(target_os = "macos")]
+    {
+        linker_args.push("-Wl,-dead_strip".to_owned());
+        if config.strip {
+            linker_args.push("-Wl,-x".to_owned());
+        }
+        sys_libs.extend(["-lm", "-lpthread"]);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        linker_args.push("-Wl,--gc-sections".to_owned());
+        if config.strip {
+            linker_args.push("-Wl,--strip-all".to_owned());
+        }
+        sys_libs.extend(["-lws2_32", "-luserenv", "-lbcrypt", "-lntdll"]);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        linker_args.push("-Wl,--gc-sections".to_owned());
+        if config.strip {
+            linker_args.push("-Wl,--strip-all".to_owned());
+        }
+        sys_libs.extend(["-lm", "-lpthread", "-ldl"]);
     }
 
     let mut cmd = Command::new(&config.cc);
     cmd.arg(&obj_path)
         .arg(&config.abi_static_lib)
         .args(&linker_args)
-        .args(["-lm", "-lpthread", "-ldl", "-o"])
+        .args(&sys_libs)
+        .arg("-o")
         .arg(output_exe);
 
     let out = cmd.output().map_err(|e| NativeBuildError {

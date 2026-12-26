@@ -73,15 +73,19 @@ pub fn host_target_spec() -> TargetSpec {
     }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
-        TargetSpec::darwin_arm64_native()
+        TargetSpec::darwin_arm64_aot()
     }
     #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
     {
-        TargetSpec::darwin_x86_64_native()
+        TargetSpec::darwin_x86_64_aot()
     }
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     {
-        TargetSpec::windows_x86_64_native()
+        TargetSpec::windows_x86_64_aot()
+    }
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    {
+        TargetSpec::windows_arm64_aot()
     }
     #[cfg(not(any(
         all(target_os = "linux", target_arch = "x86_64"),
@@ -89,6 +93,7 @@ pub fn host_target_spec() -> TargetSpec {
         all(target_os = "macos", target_arch = "aarch64"),
         all(target_os = "macos", target_arch = "x86_64"),
         all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "windows", target_arch = "aarch64"),
     )))]
     {
         TargetSpec::linux_x86_64_native()
