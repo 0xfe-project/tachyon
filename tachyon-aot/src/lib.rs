@@ -8,13 +8,16 @@ pub mod driver;
 pub mod ir;
 pub mod lower;
 pub mod module;
+pub mod njvm_backend;
 pub mod opt;
 pub mod rooting;
 
 pub use backend::{AotBackend, CompileError, TextDumpBackend, compile_with_backend};
 pub use c_backend::{CBackend, CBackendConfig, CBackendError, CBackendOutput};
+pub use njvm_backend::{NjvmBackend, NjvmBackendConfig, NjvmBackendError, NjvmBackendOutput};
 pub use driver::{
-    NativeBuildArtifact, NativeBuildConfig, NativeBuildError, compile_source_to_native,
+    NativeBackendKind, NativeBuildArtifact, NativeBuildConfig, NativeBuildError,
+    compile_source_to_native,
 };
 pub use ir::{
     AbiSymbolId, ArrayHoMethod, BinOp, ConstLit, ConvertOp, Effects, Expr, ExprKind, FX, FuncId,

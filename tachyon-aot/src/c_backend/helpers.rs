@@ -78,7 +78,7 @@ pub(super) fn find_target(stack: &[(Option<LabelId>, String)], label: Option<Lab
     }
 }
 
-pub(super) fn typed_array_ctor_name(kind: TypedArrayKind) -> &'static str {
+pub(crate) fn typed_array_ctor_name(kind: TypedArrayKind) -> &'static str {
     match kind {
         TypedArrayKind::Int8 => "Int8Array",
         TypedArrayKind::Uint8 => "Uint8Array",
@@ -94,7 +94,7 @@ pub(super) fn typed_array_ctor_name(kind: TypedArrayKind) -> &'static str {
     }
 }
 
-pub(super) fn typed_array_val_type(kind: TypedArrayKind) -> ValType {
+pub(crate) fn typed_array_val_type(kind: TypedArrayKind) -> ValType {
     match kind {
         TypedArrayKind::Int8
         | TypedArrayKind::Uint8
@@ -108,7 +108,7 @@ pub(super) fn typed_array_val_type(kind: TypedArrayKind) -> ValType {
     }
 }
 
-pub(super) fn is_bool_expr(expr: &Expr) -> bool {
+pub(crate) fn is_bool_expr(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Const(ConstLit::Bool(_)) => true,
         ExprKind::Unary {
@@ -144,7 +144,7 @@ pub(super) fn is_bool_expr(expr: &Expr) -> bool {
     }
 }
 
-pub(super) fn stmts_use_this(stmts: &[Stmt]) -> bool {
+pub(crate) fn stmts_use_this(stmts: &[Stmt]) -> bool {
     stmts.iter().any(stmt_uses_this)
 }
 

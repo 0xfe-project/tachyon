@@ -1,13 +1,13 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use tachyon_aot::{NativeBuildConfig, ParseGoal, SourceKind, compile_source_to_native};
+use tachyon_aot::{NativeBackendKind, NativeBuildConfig, ParseGoal, SourceKind, compile_source_to_native};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         eprintln!(
-            "Usage: tachyonc <input.js|ts> [-o <output>] [--release] [--gc-stress=N] [--emit-c <path>] [--emit-js <path>]"
+            "Usage: tachyonc <input.js|ts> [-o <output>] [--release] [--backend=c|njvm] [--gc-stress=N] [--emit-c <path>] [--emit-js <path>]"
         );
         return ExitCode::from(2);
     }
@@ -15,6 +15,7 @@ fn main() -> ExitCode {
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
     let mut release = false;
+    let mut backend = NativeBackendKind::C;
     let mut gc_stress_interval = 0u32;
     let mut emit_c_path: Option<PathBuf> = None;
     let mut emit_js_path: Option<PathBuf> = None;
@@ -34,6 +35,27 @@ fn main() -> ExitCode {
             "--emit-js" => {
                 i += 1;
                 emit_js_path = args.get(i).map(PathBuf::from);
+            }
+            s if s.starts_with("--backend=") => {
+                match &s["--backend=".len()..] {
+                    "c" => backend = NativeBackendKind::C,
+                    "njvm" => backend = NativeBackendKind::Njvm,
+                    other => {
+                        eprintln!("unknown backend: {other} (expected 'c' or 'njvm')");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
+            "--backend" => {
+                i += 1;
+                match args.get(i).map(String::as_str) {
+                    Some("c") => backend = NativeBackendKind::C,
+                    Some("njvm") => backend = NativeBackendKind::Njvm,
+                    other => {
+                        eprintln!("unknown backend: {:?} (expected 'c' or 'njvm')", other);
+                        return ExitCode::from(2);
+                    }
+                }
             }
             s if s.starts_with("--gc-stress=") => {
                 gc_stress_interval = s["---gc-stress=".len() - 1..].parse().unwrap_or(1);
@@ -94,6 +116,7 @@ fn main() -> ExitCode {
         .expect("workspace root")
         .to_path_buf();
     let mut cfg = NativeBuildConfig::for_workspace(&workspace_root, release);
+    cfg.backend = backend;
     cfg.gc_stress_interval = gc_stress_interval;
     cfg.keep_c_path = emit_c_path;
 

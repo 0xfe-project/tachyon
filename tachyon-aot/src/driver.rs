@@ -9,9 +9,22 @@ use std::process::Command;
 
 use tachyon_frontend::{ParseGoal, SourceKind};
 
+use codegen_core::OptimizationLevel;
+
 use crate::backend::compile_with_backend;
 use crate::c_backend::{CBackend, CBackendConfig, CBackendOutput};
 use crate::lower::lower_with_source;
+use crate::njvm_backend::{NjvmBackend, NjvmBackendConfig, NjvmBackendOutput, host_target_spec};
+
+/// Code generation backend selected for native compilation.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum NativeBackendKind {
+    /// Emit C11 source and compile via clang/cc (default).
+    #[default]
+    C,
+    /// Emit relocatable ELF64/Mach-O/COFF object code directly via NJVM-IR v2 + aot-core.
+    Njvm,
+}
 
 /// Build configuration for compiling JS/TS source into a Linux native executable.
 #[derive(Clone, Debug)]
@@ -28,8 +41,10 @@ pub struct NativeBuildConfig {
     pub gc_stress_interval: u32,
     /// Strip the symbols and debug sections from the linked executable.
     pub strip: bool,
-    /// Optional path to keep the generated C file for inspection.
+    /// Optional path to keep the generated C file for inspection (or `.o` path for NJVM).
     pub keep_c_path: Option<PathBuf>,
+    /// Backend used to lower AOT IR to native code (`C` or `Njvm`).
+    pub backend: NativeBackendKind,
 }
 
 impl NativeBuildConfig {
@@ -54,6 +69,7 @@ impl NativeBuildConfig {
             gc_stress_interval: 0,
             strip: release,
             keep_c_path: None,
+            backend: NativeBackendKind::C,
         }
     }
 }
@@ -65,6 +81,7 @@ pub struct NativeBuildArtifact {
     pub c_source_path: PathBuf,
     pub cflags: Vec<String>,
     pub c_output: CBackendOutput,
+    pub njvm_output: Option<NjvmBackendOutput>,
 }
 
 /// Error returned by the native build driver.
@@ -94,6 +111,15 @@ pub fn compile_source_to_native(
         lower_with_source(filename, source, source_kind, goal).map_err(|e| NativeBuildError {
             message: format!("AOT IR lowering failed: {e}"),
         })?;
+
+    if config.backend == NativeBackendKind::Njvm {
+        return compile_module_with_njvm(
+            &module,
+            Some(fallback_js.into_owned()),
+            output_exe,
+            config,
+        );
+    }
 
     let c_cfg = CBackendConfig {
         emit_main: true,
@@ -175,5 +201,94 @@ pub fn compile_source_to_native(
         c_source_path,
         cflags,
         c_output,
+        njvm_output: None,
+    })
+}
+
+fn compile_module_with_njvm(
+    module: &crate::module::AotModule,
+    fallback_js_source: Option<String>,
+    output_exe: &Path,
+    config: &NativeBuildConfig,
+) -> Result<NativeBuildArtifact, NativeBuildError> {
+    let opt_level = match config.opt_level.as_str() {
+        "-O0" => OptimizationLevel::O0,
+        "-O1" => OptimizationLevel::O1,
+        _ => OptimizationLevel::O2,
+    };
+    let njvm_cfg = NjvmBackendConfig {
+        emit_main: true,
+        fallback_js_source,
+        gc_stress_interval: config.gc_stress_interval,
+        target: host_target_spec(),
+        opt_level,
+    };
+    let njvm_output =
+        compile_with_backend(module, &NjvmBackend::new(njvm_cfg)).map_err(|e| NativeBuildError {
+            message: format!("NjvmBackend emission failed: {e}"),
+        })?;
+
+    let obj_path = config
+        .keep_c_path
+        .clone()
+        .unwrap_or_else(|| output_exe.with_extension("o"));
+    if let Some(parent) = obj_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Some(parent) = output_exe.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(&obj_path, &njvm_output.object_bytes).map_err(|e| NativeBuildError {
+        message: format!("failed to write {}: {e}", obj_path.display()),
+    })?;
+
+    if !config.abi_static_lib.exists() {
+        return Err(NativeBuildError {
+            message: format!(
+                "static ABI library not found at {} (run cargo build -p tachyon-abi)",
+                config.abi_static_lib.display()
+            ),
+        });
+    }
+
+    let mut linker_args = vec!["-Wl,--gc-sections".to_owned()];
+    if config.strip {
+        linker_args.push("-Wl,--strip-all".to_owned());
+    }
+
+    let mut cmd = Command::new(&config.cc);
+    cmd.arg(&obj_path)
+        .arg(&config.abi_static_lib)
+        .args(&linker_args)
+        .args(["-lm", "-lpthread", "-ldl", "-o"])
+        .arg(output_exe);
+
+    let out = cmd.output().map_err(|e| NativeBuildError {
+        message: format!("failed to invoke linker {}: {e}", config.cc.display()),
+    })?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(NativeBuildError {
+            message: format!(
+                "NJVM object linking failed (status {:?}):\n{stderr}",
+                out.status.code()
+            ),
+        });
+    }
+
+    let c_output = CBackendOutput {
+        source: String::new(),
+        required_cflags: Vec::new(),
+        compiled_functions: njvm_output.compiled_functions,
+        fallback_functions: njvm_output.fallback_functions,
+        uses_hybrid_fallback: njvm_output.uses_hybrid_fallback,
+    };
+
+    Ok(NativeBuildArtifact {
+        executable: output_exe.to_path_buf(),
+        c_source_path: obj_path,
+        cflags: Vec::new(),
+        c_output,
+        njvm_output: Some(njvm_output),
     })
 }

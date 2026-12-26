@@ -1768,6 +1768,321 @@ pub extern "C" fn tachyon_rt_eval_interp(
     }
 }
 
+// ---- Cold / Numeric / Pointer-String / SoA helpers (shared by NjvmBackend) ----
+
+/// JS `ToInt32(d)` full-range fallback for doubles outside `[-2^31, 2^31 - 1]` or non-finite.
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_to_i32_slow(d: f64) -> i32 {
+    if !d.is_finite() || d == 0.0 {
+        return 0;
+    }
+    let t = d.trunc();
+    let mut m = t % 4_294_967_296.0;
+    if m < 0.0 {
+        m += 4_294_967_296.0;
+    }
+    let u = m as u32;
+    u as i32
+}
+
+/// JS `Math.round(x)` exact ECMA-262 semantics (handles -0.0, half-to-+inf, >= 2^52).
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_js_round(x: f64) -> f64 {
+    if x.is_nan() || x.is_infinite() || x == 0.0 || x.abs() >= 4_503_599_627_370_496.0 {
+        return x;
+    }
+    if x < 0.0 && x >= -0.5 {
+        return -0.0;
+    }
+    if x > 0.0 && x < 0.5 {
+        return 0.0;
+    }
+    (x + 0.5).floor()
+}
+
+/// IEEE-754 `fmod(a, b)` for non-integer / out-of-range JS `%` operands.
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_fmod(a: f64, b: f64) -> f64 {
+    a % b
+}
+
+/// Direct-mapped 4-way property IC state (matches `TachyonPropIC` in CBackend).
+#[repr(C)]
+pub struct TachyonPropIcState {
+    pub epoch: u32,
+    pub _pad: u32,
+    pub shapes: [u32; 4],
+    pub slots: [u32; 4],
+}
+
+/// Cold slow-path property read with 4-way IC update (takes `(ptr, len)` instead of by-value struct).
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_prop_get_slow_raw(
+    cx: *mut c_void,
+    obj: u64,
+    key_ptr: *const u8,
+    key_len: usize,
+    ic: *mut TachyonPropIcState,
+    out_val: *mut u64,
+) -> TachyonAbiStatus {
+    let mut new_shape = u32::MAX;
+    let mut new_slot = 0u32;
+    let key = TachyonAbiStr {
+        ptr: key_ptr,
+        len: key_len,
+    };
+    let st = tachyon_prop_ic_get(cx, obj, key, &mut new_shape, &mut new_slot, out_val);
+    if st == TachyonAbiStatus::Ok && new_shape != u32::MAX && !ic.is_null() {
+        let cur_epoch = unsafe { cx_ref(cx).heap_view_epoch() };
+        let ic = unsafe { &mut *ic };
+        if ic.epoch != cur_epoch {
+            ic.shapes = [u32::MAX; 4];
+            ic.epoch = cur_epoch;
+        }
+        let idx = (new_shape & 3) as usize;
+        ic.shapes[idx] = new_shape;
+        ic.slots[idx] = new_slot;
+    }
+    st
+}
+
+/// Cold slow-path property write with 4-way IC update (takes `(ptr, len)` instead of by-value struct).
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_prop_set_slow_raw(
+    cx: *mut c_void,
+    obj: u64,
+    key_ptr: *const u8,
+    key_len: usize,
+    val: u64,
+    ic: *mut TachyonPropIcState,
+) -> TachyonAbiStatus {
+    let mut new_shape = u32::MAX;
+    let mut new_slot = 0u32;
+    let key = TachyonAbiStr {
+        ptr: key_ptr,
+        len: key_len,
+    };
+    let st = tachyon_prop_ic_set(cx, obj, key, val, &mut new_shape, &mut new_slot);
+    if st == TachyonAbiStatus::Ok && new_shape != u32::MAX && !ic.is_null() {
+        let cur_epoch = unsafe { cx_ref(cx).heap_view_epoch() };
+        let ic = unsafe { &mut *ic };
+        if ic.epoch != cur_epoch {
+            ic.shapes = [u32::MAX; 4];
+            ic.epoch = cur_epoch;
+        }
+        let idx = (new_shape & 3) as usize;
+        ic.shapes[idx] = new_shape;
+        ic.slots[idx] = new_slot;
+    }
+    st
+}
+
+/// Pointer+length wrappers for `TachyonAbiStr`-taking functions so backends can pass scalar args
+/// cleanly across all C ABIs (SysV x86_64, AAPCS64, Win64) without aggregate parameter lowering.
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_const_string_raw(
+    cx: *mut c_void,
+    ptr: *const u8,
+    len: usize,
+    out_val: *mut u64,
+) -> TachyonAbiStatus {
+    tachyon_const_string(cx, TachyonAbiStr { ptr, len }, out_val)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_get_global_raw(
+    cx: *mut c_void,
+    ptr: *const u8,
+    len: usize,
+    out_val: *mut u64,
+) -> TachyonAbiStatus {
+    tachyon_get_global(cx, TachyonAbiStr { ptr, len }, out_val)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_set_global_raw(
+    cx: *mut c_void,
+    ptr: *const u8,
+    len: usize,
+    value: u64,
+) -> TachyonAbiStatus {
+    tachyon_set_global(cx, TachyonAbiStr { ptr, len }, value)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_rt_run_main_raw(
+    rt_ptr: *mut c_void,
+    entry: *const c_void,
+    fallback_ptr: *const u8,
+    fallback_len: usize,
+    bindings: *const TachyonAbiFuncBinding,
+    binding_count: usize,
+    use_hybrid: i32,
+    out_val: *mut u64,
+) -> i32 {
+    tachyon_rt_run_main(
+        rt_ptr,
+        entry,
+        TachyonAbiStr {
+            ptr: fallback_ptr,
+            len: fallback_len,
+        },
+        bindings,
+        binding_count,
+        use_hybrid,
+        out_val,
+    )
+}
+
+/// Escape-analyzed SoA buffer descriptor (matches `TachyonSoaBuf` in CBackend).
+#[repr(C)]
+pub struct TachyonSoaBuf {
+    pub data: *mut f64,
+    pub len: u32,
+    pub cap: u32,
+    pub fields: u32,
+    pub _pad: u32,
+    pub inline_ptr: *mut f64,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_soa_grow(b: *mut TachyonSoaBuf) {
+    if b.is_null() {
+        return;
+    }
+    let b = unsafe { &mut *b };
+    let new_cap = if b.cap == 0 { 256u32 } else { b.cap.saturating_mul(2) };
+    let total = (new_cap as usize) * (b.fields as usize);
+    let layout = core::alloc::Layout::array::<f64>(total).expect("soa layout");
+    let nd = unsafe { alloc::alloc::alloc(layout).cast::<f64>() };
+    if nd.is_null() {
+        alloc::alloc::handle_alloc_error(layout);
+    }
+    if b.len > 0 && !b.data.is_null() {
+        for f in 0..(b.fields as usize) {
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    b.data.add(f * (b.cap as usize)),
+                    nd.add(f * (new_cap as usize)),
+                    b.len as usize,
+                );
+            }
+        }
+    }
+    if !b.data.is_null() && b.data != b.inline_ptr {
+        let old_total = (b.cap as usize) * (b.fields as usize);
+        if let Ok(old_layout) = core::alloc::Layout::array::<f64>(old_total) {
+            unsafe { alloc::alloc::dealloc(b.data.cast::<u8>(), old_layout) };
+        }
+    }
+    b.data = nd;
+    b.cap = new_cap;
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_soa_free(b: *mut TachyonSoaBuf) {
+    if b.is_null() {
+        return;
+    }
+    let b = unsafe { &mut *b };
+    if !b.data.is_null() && b.data != b.inline_ptr {
+        let old_total = (b.cap as usize) * (b.fields as usize);
+        if let Ok(old_layout) = core::alloc::Layout::array::<f64>(old_total) {
+            unsafe { alloc::alloc::dealloc(b.data.cast::<u8>(), old_layout) };
+        }
+        b.data = b.inline_ptr;
+    }
+}
+
+/// Decimal length of an integer-valued `f64` (`(num + "").length` fast path).
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_i32_dec_len(d: f64, out_len: *mut f64) -> bool {
+    let iv = d as i32;
+    if (iv as f64) != d {
+        return false;
+    }
+    let u = iv.unsigned_abs();
+    let mut len = if iv < 0 { 1i32 } else { 0i32 };
+    len += if u < 10 {
+        1
+    } else if u < 100 {
+        2
+    } else if u < 1_000 {
+        3
+    } else if u < 10_000 {
+        4
+    } else if u < 100_000 {
+        5
+    } else if u < 1_000_000 {
+        6
+    } else if u < 10_000_000 {
+        7
+    } else if u < 100_000_000 {
+        8
+    } else if u < 1_000_000_000 {
+        9
+    } else {
+        10
+    };
+    if !out_len.is_null() {
+        unsafe { *out_len = len as f64 };
+    }
+    true
+}
+
+/// `(num + "").charCodeAt(idx)` scalar-replaced fast path.
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_i32_dec_char_code_at(
+    cx: *const c_void,
+    d: f64,
+    idx_d: f64,
+    out_code: *mut f64,
+) -> bool {
+    let iv = d as i32;
+    let pos = idx_d as i32;
+    if (iv as f64) != d || (pos as f64) != idx_d {
+        return false;
+    }
+    let hv = unsafe { &*cx_ref(cx).heap_view_ptr() };
+    if hv.str_proto_id >= hv.objects_len || hv.objects_ptr.is_null() || hv.values_ptr.is_null() {
+        return false;
+    }
+    let phdr = unsafe { &*hv.objects_ptr.add(hv.str_proto_id as usize) };
+    if phdr.slots_log == 0xFF
+        || hv.str_char_code_at_slot >= (1u32 << phdr.slots_log)
+        || unsafe { *hv.values_ptr.add((phdr.slots_start + hv.str_char_code_at_slot) as usize) }
+            != hv.str_char_code_at_fn
+    {
+        return false;
+    }
+    let mut buf = [0u8; 12];
+    let mut p = 12usize;
+    let mut u = iv.unsigned_abs();
+    loop {
+        p -= 1;
+        buf[p] = b'0' + (u % 10) as u8;
+        u /= 10;
+        if u == 0 {
+            break;
+        }
+    }
+    if iv < 0 {
+        p -= 1;
+        buf[p] = b'-';
+    }
+    let len = (12 - p) as i32;
+    if !out_code.is_null() {
+        unsafe {
+            *out_code = if pos < 0 || pos >= len {
+                f64::NAN
+            } else {
+                buf[p + pos as usize] as f64
+            };
+        }
+    }
+    true
+}
+
 #[cfg(feature = "headers")]
 #[test]
 fn generate_c_header() -> std::io::Result<()> {

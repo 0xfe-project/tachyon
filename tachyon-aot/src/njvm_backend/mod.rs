@@ -1,0 +1,1545 @@
+//! Direct native AOT backend targeting NJVM-IR v2 + `aot-core` (no C compiler needed
+//! to emit object code).
+//!
+//! Implements `AotBackend` and compiles a validated `AotModule` into a relocatable
+//! object file (`.o`) ready to link against `libtachyon_abi.a`.
+
+mod abi;
+mod expr;
+mod expr_access;
+mod expr_calls;
+mod ir_helpers;
+mod stmt;
+
+use std::collections::HashMap;
+use std::fmt;
+
+use aot_core::emit_artifact_object;
+use codegen_core::{OptimizationLevel, TargetSpec};
+use njvm_ir::{Export, ExportKind, Expr as NExpr, MemType, Op, TargetLayout, Type};
+
+use crate::backend::AotBackend;
+use crate::ir::{LabelId, LocalId, ShapeDescId, SoaId, StringId, ValType};
+use crate::module::{AotFunction, AotModule, FunctionLowering};
+use crate::c_backend::helpers::stmts_use_this;
+
+use abi::{
+    ModuleBuilder, PROP_IC_SIZE, ROOT_FRAME_COUNT, ROOT_FRAME_SIZE, SHAPE_NONE, SOA_BUF_SIZE,
+    SOA_CAP, SOA_DATA, SOA_FIELDS, SOA_INLINE_CAP, SOA_INLINE_PTR, SOA_LEN, STATUS_OK,
+    VAL_UNDEFINED, val_type_to_njvm,
+};
+use ir_helpers::{
+    FnBuilder, bin, box_f64_expr, box_i32_expr, box_u32_expr, c_f64, c_i32, c_null, c_u32, c_u64,
+    call_c_op, conv, lget, lset, ptr_add_const, store,
+};
+
+/// Configuration for `NjvmBackend`.
+#[derive(Clone, Debug)]
+pub struct NjvmBackendConfig {
+    /// Emit a standalone C-ABI `main()` symbol that boots the Tachyon runtime.
+    pub emit_main: bool,
+    /// Original JavaScript source embedded when hybrid fallback is needed.
+    pub fallback_js_source: Option<String>,
+    /// GC stress collection interval passed to `tachyon_rt_new`.
+    pub gc_stress_interval: u32,
+    /// Target platform spec (defaults to host Linux x86_64/arm64).
+    pub target: TargetSpec,
+    /// NJVM optimization level.
+    pub opt_level: OptimizationLevel,
+}
+
+impl Default for NjvmBackendConfig {
+    fn default() -> Self {
+        Self {
+            emit_main: false,
+            fallback_js_source: None,
+            gc_stress_interval: 0,
+            target: host_target_spec(),
+            opt_level: OptimizationLevel::O2,
+        }
+    }
+}
+
+/// Returns the default native `TargetSpec` for the current compilation host.
+#[must_use]
+pub fn host_target_spec() -> TargetSpec {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        TargetSpec::linux_x86_64_native()
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        TargetSpec::linux_arm64_native()
+    }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        TargetSpec::darwin_arm64_native()
+    }
+    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
+    {
+        TargetSpec::darwin_x86_64_native()
+    }
+    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+    {
+        TargetSpec::windows_x86_64_native()
+    }
+    #[cfg(not(any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "linux", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "macos", target_arch = "x86_64"),
+        all(target_os = "windows", target_arch = "x86_64"),
+    )))]
+    {
+        TargetSpec::linux_x86_64_native()
+    }
+}
+
+fn target_layout_for(spec: TargetSpec) -> TargetLayout {
+    use codegen_core::target::{TargetArch, TargetOs};
+    match (spec.os, spec.arch) {
+        (TargetOs::Linux, TargetArch::X86_64) => TargetLayout::linux_x86_64(),
+        (TargetOs::Linux, TargetArch::AArch64) => TargetLayout::linux_arm64(),
+        (TargetOs::Darwin, TargetArch::X86_64) => TargetLayout::darwin_x86_64(),
+        (TargetOs::Darwin, TargetArch::AArch64) => TargetLayout::darwin_arm64(),
+        (TargetOs::Ios, TargetArch::AArch64) => TargetLayout::ios_arm64(),
+        (TargetOs::Windows, TargetArch::X86_64) => TargetLayout::windows_x86_64(),
+        (TargetOs::Windows, TargetArch::AArch64) => TargetLayout::windows_arm64(),
+        _ => TargetLayout::linux_x86_64(),
+    }
+}
+
+/// Output produced by `NjvmBackend::emit`.
+#[derive(Clone, Debug)]
+pub struct NjvmBackendOutput {
+    /// Relocatable object file bytes (ELF64 / Mach-O 64 / PE-COFF 64).
+    pub object_bytes: Vec<u8>,
+    pub compiled_functions: usize,
+    pub fallback_functions: usize,
+    pub uses_hybrid_fallback: bool,
+}
+
+/// Errors emitted by `NjvmBackend`.
+#[derive(Clone, Debug)]
+pub struct NjvmBackendError {
+    pub message: String,
+}
+
+impl fmt::Display for NjvmBackendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for NjvmBackendError {}
+
+impl From<String> for NjvmBackendError {
+    fn from(message: String) -> Self {
+        Self { message }
+    }
+}
+
+/// Native NJVM-IR AOT backend implementing `AotBackend`.
+#[derive(Clone, Debug, Default)]
+pub struct NjvmBackend {
+    pub config: NjvmBackendConfig,
+}
+
+impl NjvmBackend {
+    #[must_use]
+    pub fn new(config: NjvmBackendConfig) -> Self {
+        Self { config }
+    }
+}
+
+impl AotBackend for NjvmBackend {
+    type Output = NjvmBackendOutput;
+    type Error = NjvmBackendError;
+
+    fn name(&self) -> &'static str {
+        "njvm"
+    }
+
+    fn emit(&self, module: &AotModule) -> Result<Self::Output, Self::Error> {
+        let mut emitter = NjvmEmitter::new(module, &self.config);
+        emitter.emit_module()
+    }
+}
+
+/// Per-string static storage globals in the NJVM module.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::njvm_backend) struct StringGlobals {
+    pub(in crate::njvm_backend) bytes_gid: u32,
+    pub(in crate::njvm_backend) len: u64,
+    pub(in crate::njvm_backend) cached_val_gid: u32,
+    pub(in crate::njvm_backend) cached_hv_gid: u32,
+}
+
+/// Per-shape static storage globals in the NJVM module.
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
+pub(in crate::njvm_backend) struct ShapeGlobals {
+    pub(in crate::njvm_backend) keys_count: usize,
+    pub(in crate::njvm_backend) shape_cache_gid: u32,
+    pub(in crate::njvm_backend) shape_epoch_gid: u32,
+}
+
+/// Hoisted dense array / typed-array buffer locals inside a loop.
+#[derive(Clone, Debug)]
+pub(in crate::njvm_backend) struct FastBufLocals {
+    pub(in crate::njvm_backend) ptr_local: u32,
+    pub(in crate::njvm_backend) len_local: u32,
+    pub(in crate::njvm_backend) typed: Option<tachyon_frontend::TypedArrayKind>,
+}
+
+/// Hoisted shape-guarded object slots pointer inside a loop.
+#[derive(Clone, Debug)]
+pub(in crate::njvm_backend) struct FastObjLocals {
+    pub(in crate::njvm_backend) ptr_local: u32,
+    pub(in crate::njvm_backend) shape: ShapeDescId,
+    pub(in crate::njvm_backend) min_slots: u32,
+}
+
+/// Stack-frame offsets for an escape-analyzed SoA buffer in a function.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::njvm_backend) struct SoaFrameBinding {
+    pub(in crate::njvm_backend) buf_off: u32,
+    pub(in crate::njvm_backend) inline_off: u32,
+    pub(in crate::njvm_backend) fields: u32,
+}
+
+/// Per-function emission state.
+#[allow(dead_code)]
+pub(in crate::njvm_backend) struct FnCtx<'a> {
+    pub(in crate::njvm_backend) func: &'a AotFunction,
+    pub(in crate::njvm_backend) cx_local: u32,
+    pub(in crate::njvm_backend) this_local: u32,
+    /// Optional out-pointer param (for functions returning non-void).
+    pub(in crate::njvm_backend) out_ptr_local: Option<u32>,
+    /// Local holding the current `TachyonAbiStatus` (`i32`).
+    pub(in crate::njvm_backend) st_local: u32,
+    /// Local holding the return value before jumping to `done_label`.
+    pub(in crate::njvm_backend) ret_val_local: Option<u32>,
+    /// Jump target for normal return (cleans up SoA + pops shadow frame + writes `*_out`).
+    pub(in crate::njvm_backend) done_label: njvm_ir::LabelId,
+    /// Jump target for error propagation (cleans up SoA + pops shadow frame + returns `_st`).
+    pub(in crate::njvm_backend) err_label: njvm_ir::LabelId,
+    /// Non-JsVal IR locals mapped to NJVM local indices.
+    pub(in crate::njvm_backend) scalar_locals: HashMap<LocalId, u32>,
+    /// JsVal IR locals stored directly in `_rslots[slot]` in the stack frame.
+    pub(in crate::njvm_backend) jsval_root_slots: HashMap<LocalId, u32>,
+    /// Optional fixed slot in `_rslots` for `_this`.
+    pub(in crate::njvm_backend) this_root_slot: Option<u32>,
+    /// Frame byte offset of `TachyonRootFrame` (when `total_root_slots > 0`).
+    pub(in crate::njvm_backend) root_frame_off: Option<u32>,
+    /// Frame byte offset of `uint64_t _rslots[N]`.
+    pub(in crate::njvm_backend) root_slots_off: Option<u32>,
+    pub(in crate::njvm_backend) fixed_root_slots: u32,
+    pub(in crate::njvm_backend) active_temp_roots: u32,
+    pub(in crate::njvm_backend) max_temp_roots: u32,
+    /// Total reserved root slots capacity in `_rslots`.
+    pub(in crate::njvm_backend) total_root_capacity: u32,
+    /// Reusable scratch stack slots for passing pointers to C runtime helpers.
+    pub(in crate::njvm_backend) scratch_u64_off: u32,
+    pub(in crate::njvm_backend) scratch_f64_off: u32,
+    pub(in crate::njvm_backend) scratch_u32_off: u32,
+    pub(in crate::njvm_backend) scratch_ptr_off: u32,
+    pub(in crate::njvm_backend) scratch_u8_off: u32,
+    /// Break / continue / catch label stacks.
+    pub(in crate::njvm_backend) break_targets: Vec<(Option<LabelId>, njvm_ir::LabelId)>,
+    pub(in crate::njvm_backend) continue_targets: Vec<(Option<LabelId>, njvm_ir::LabelId)>,
+    pub(in crate::njvm_backend) catch_targets: Vec<njvm_ir::LabelId>,
+    /// Hoisted buffers active in the current loop nest.
+    pub(in crate::njvm_backend) fast_arrays: HashMap<LocalId, FastBufLocals>,
+    pub(in crate::njvm_backend) fast_objects: HashMap<LocalId, FastObjLocals>,
+    /// Escape-analyzed SoA buffers in this function.
+    pub(in crate::njvm_backend) soa_bindings: HashMap<SoaId, SoaFrameBinding>,
+}
+
+impl<'a> FnCtx<'a> {
+    pub(in crate::njvm_backend) fn err_target(&self) -> njvm_ir::LabelId {
+        self.catch_targets.last().copied().unwrap_or(self.err_label)
+    }
+
+    pub(in crate::njvm_backend) fn find_break(&self, label: Option<LabelId>) -> Option<njvm_ir::LabelId> {
+        match label {
+            None => self.break_targets.last().map(|(_, l)| *l),
+            Some(target) => self
+                .break_targets
+                .iter()
+                .rev()
+                .find(|(lbl, _)| *lbl == Some(target))
+                .map(|(_, l)| *l),
+        }
+    }
+
+    pub(in crate::njvm_backend) fn find_continue(&self, label: Option<LabelId>) -> Option<njvm_ir::LabelId> {
+        match label {
+            None => self.continue_targets.last().map(|(_, l)| *l),
+            Some(target) => self
+                .continue_targets
+                .iter()
+                .rev()
+                .find(|(lbl, _)| *lbl == Some(target))
+                .map(|(_, l)| *l),
+        }
+    }
+
+    /// Reads an IR local as an NJVM `Expr`.
+    pub(in crate::njvm_backend) fn read_local(&self, fb: &FnBuilder, lid: LocalId) -> NExpr {
+        if let Some(&slot) = self.jsval_root_slots.get(&lid) {
+            let slots_off = self.root_slots_off.expect("root_slots_off");
+            ir_helpers::load_u64(fb.frame_ptr(slots_off + slot * 8), 0)
+        } else {
+            let idx = *self
+                .scalar_locals
+                .get(&lid)
+                .unwrap_or_else(|| panic!("missing scalar local {:?}", lid));
+            lget(idx)
+        }
+    }
+
+    /// Writes an NJVM `Expr` into an IR local.
+    pub(in crate::njvm_backend) fn write_local(&self, fb: &mut FnBuilder, lid: LocalId, val: NExpr) {
+        if let Some(&slot) = self.jsval_root_slots.get(&lid) {
+            let slots_off = self.root_slots_off.expect("root_slots_off");
+            fb.emit(store(
+                MemType::I64,
+                fb.frame_ptr(slots_off + slot * 8),
+                val,
+                0,
+                8,
+            ));
+        } else {
+            let idx = *self
+                .scalar_locals
+                .get(&lid)
+                .unwrap_or_else(|| panic!("missing scalar local {:?}", lid));
+            fb.emit(lset(idx, val));
+        }
+    }
+
+    /// Reads `_this` (from root slot if rooted, otherwise from param).
+    pub(in crate::njvm_backend) fn read_this(&self, fb: &FnBuilder) -> NExpr {
+        if let Some(slot) = self.this_root_slot {
+            let slots_off = self.root_slots_off.expect("root_slots_off");
+            ir_helpers::load_u64(fb.frame_ptr(slots_off + slot * 8), 0)
+        } else {
+            lget(self.this_local)
+        }
+    }
+
+    /// Pushes temporary `JsVal` expressions into the shadow root frame across a safepoint.
+    pub(in crate::njvm_backend) fn push_temp_roots(&mut self, fb: &mut FnBuilder, vals: &[NExpr]) -> u32 {
+        let saved = self.active_temp_roots;
+        if vals.is_empty() {
+            return saved;
+        }
+        let Some(slots_off) = self.root_slots_off else {
+            return saved;
+        };
+        let Some(frame_off) = self.root_frame_off else {
+            return saved;
+        };
+        for v in vals {
+            let slot = self.fixed_root_slots + self.active_temp_roots;
+            debug_assert!(
+                slot < self.total_root_capacity,
+                "temp root overflow: slot={slot} cap={}",
+                self.total_root_capacity
+            );
+            fb.emit(store(
+                MemType::I64,
+                fb.frame_ptr(slots_off + slot * 8),
+                v.clone(),
+                0,
+                8,
+            ));
+            self.active_temp_roots += 1;
+            self.max_temp_roots = self.max_temp_roots.max(self.active_temp_roots);
+        }
+        let new_count = self.fixed_root_slots + self.active_temp_roots;
+        fb.emit(store(
+            MemType::I32,
+            fb.frame_ptr(frame_off),
+            c_u32(new_count),
+            ROOT_FRAME_COUNT,
+            4,
+        ));
+        saved
+    }
+
+    /// Restores the shadow root frame count to `saved`.
+    pub(in crate::njvm_backend) fn pop_temp_roots(&mut self, fb: &mut FnBuilder, saved: u32) {
+        if self.active_temp_roots > saved {
+            self.active_temp_roots = saved;
+            if let Some(frame_off) = self.root_frame_off {
+                let new_count = self.fixed_root_slots + saved;
+                fb.emit(store(
+                    MemType::I32,
+                    fb.frame_ptr(frame_off),
+                    c_u32(new_count),
+                    ROOT_FRAME_COUNT,
+                    4,
+                ));
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub(in crate::njvm_backend) struct NjvmEmitter<'a> {
+    pub(in crate::njvm_backend) aot_module: &'a AotModule,
+    pub(in crate::njvm_backend) config: &'a NjvmBackendConfig,
+    pub(in crate::njvm_backend) mb: ModuleBuilder,
+    pub(in crate::njvm_backend) strings: Vec<StringGlobals>,
+    pub(in crate::njvm_backend) shapes: Vec<ShapeGlobals>,
+    /// Maps `AotFunction::id` -> `(direct_njvm_func_idx, entry_wrapper_njvm_func_idx)`.
+    pub(in crate::njvm_backend) func_indices: HashMap<crate::ir::FuncId, (u32, u32)>,
+    /// Counter for unique per-site property IC symbols in `.data`.
+    pub(in crate::njvm_backend) next_ic: u32,
+    /// Counter for unique closure-cache symbols in `.data`.
+    pub(in crate::njvm_backend) next_closure_cache: u32,
+}
+
+impl<'a> NjvmEmitter<'a> {
+    fn new(aot_module: &'a AotModule, config: &'a NjvmBackendConfig) -> Self {
+        let layout = target_layout_for(config.target);
+        Self {
+            aot_module,
+            config,
+            mb: ModuleBuilder::new(layout),
+            strings: Vec::new(),
+            shapes: Vec::new(),
+            func_indices: HashMap::new(),
+            next_ic: 0,
+            next_closure_cache: 0,
+        }
+    }
+
+    pub(in crate::njvm_backend) fn alloc_prop_ic(&mut self) -> u32 {
+        let id = self.next_ic;
+        self.next_ic += 1;
+        // Initialize: epoch=0, _pad=0, shapes=[SHAPE_NONE; 4], slots=[0; 4] (40 bytes)
+        let mut bytes = vec![0u8; PROP_IC_SIZE as usize];
+        for i in 0..4 {
+            let off = 8 + i * 4;
+            bytes[off..off + 4].copy_from_slice(&SHAPE_NONE.to_le_bytes());
+        }
+        self.mb
+            .add_data(format!("__tachyon_ic_{id}"), &bytes, 8)
+    }
+
+    #[allow(dead_code)]
+    pub(in crate::njvm_backend) fn alloc_zero_closure_cache(&mut self) -> (u32, u32) {
+        let id = self.next_closure_cache;
+        self.next_closure_cache += 1;
+        let val_gid = self.mb.add_data(
+            format!("__tachyon_clv_{id}"),
+            &VAL_UNDEFINED.to_le_bytes(),
+            8,
+        );
+        let hv_gid = self.mb.add_bss(format!("__tachyon_clhv_{id}"), 8, 8);
+        (val_gid, hv_gid)
+    }
+
+    fn emit_module(&mut self) -> Result<NjvmBackendOutput, NjvmBackendError> {
+        let mut compiled_functions = 0usize;
+        let mut fallback_functions = 0usize;
+        for f in &self.aot_module.functions {
+            if f.is_compiled() {
+                compiled_functions += 1;
+            } else {
+                fallback_functions += 1;
+            }
+        }
+        let uses_hybrid_fallback = fallback_functions > 0
+            || self
+                .aot_module
+                .entry_function
+                .and_then(|id| self.aot_module.functions.get(id.0 as usize))
+                .is_some_and(|f| !f.is_compiled());
+
+        // 1. Allocate static tables for strings & shapes
+        self.emit_string_table();
+        self.emit_shape_table();
+
+        // 2. Reserve NJVM function indices for all compiled functions:
+        //    each compiled AotFunction gets two NJVM functions:
+        //    - direct: tachyon_fn_<id>(cx: Ptr, _this: U64, ...typed_params, [_out: Ptr]) -> I32
+        //    - entry:  tachyon_entry_<id>(cx: Ptr, this_val: U64, args_ptr: Ptr, argc: U64, out_val: Ptr) -> I32
+        let mut ordered_compiled: Vec<&AotFunction> = Vec::new();
+        for f in &self.aot_module.functions {
+            if f.is_compiled() {
+                let direct_idx = self.mb.module.functions.len() as u32;
+                let entry_idx = direct_idx + 1;
+                self.func_indices.insert(f.id, (direct_idx, entry_idx));
+                ordered_compiled.push(f);
+                // Placeholders replaced after lowering so recursive / mutual direct calls resolve cleanly.
+                self.mb
+                    .module
+                    .functions
+                    .push(self.build_direct_placeholder(f));
+                self.mb
+                    .module
+                    .functions
+                    .push(self.build_entry_placeholder());
+            }
+        }
+
+        // 3. Emit each compiled function body + its unified ABI entry wrapper
+        for f in ordered_compiled {
+            let (direct_idx, entry_idx) = self.func_indices[&f.id];
+            let direct_fn = self.emit_direct_function(f)?;
+            let entry_fn = self.emit_entry_wrapper(f, direct_idx);
+            self.mb.module.functions[direct_idx as usize] = direct_fn;
+            self.mb.module.functions[entry_idx as usize] = entry_fn;
+        }
+
+        // 4. Emit standalone `main()` harness if requested
+        if self.config.emit_main {
+            let main_idx = self.mb.module.functions.len() as u32;
+            let main_fn = self.emit_main_function(uses_hybrid_fallback);
+            self.mb.module.functions.push(main_fn);
+            self.mb.module.exports.push(Export {
+                name: "main".to_owned(),
+                kind: ExportKind::Function,
+                index: main_idx,
+            });
+        }
+
+        // 5. Verify NJVM-IR before codegen for clear diagnostics
+        njvm_ir::verify_module(&self.mb.module).map_err(|e| NjvmBackendError {
+            message: format!("NJVM-IR verification failed: {e}"),
+        })?;
+
+        let sections = self.mb.build_static_sections();
+        let artifact = njvm::compile_artifact_with_sections(
+            self.config.target,
+            &self.mb.module,
+            self.config.opt_level,
+            sections,
+        )
+        .map_err(|e| NjvmBackendError {
+            message: format!("NJVM compilation failed: {e:?}"),
+        })?;
+
+        let object_bytes = emit_artifact_object(&artifact).map_err(|e| NjvmBackendError {
+            message: format!("aot-core object emission failed: {e:?}"),
+        })?;
+
+        Ok(NjvmBackendOutput {
+            object_bytes,
+            compiled_functions,
+            fallback_functions,
+            uses_hybrid_fallback,
+        })
+    }
+
+    fn emit_string_table(&mut self) {
+        for (i, s) in self.aot_module.strings.iter().enumerate() {
+            let bytes_gid = self
+                .mb
+                .add_rodata(format!("__tachyon_str_{i}"), s.as_bytes(), 1);
+            let cached_val_gid = self.mb.add_data(
+                format!("__tachyon_sval_{i}"),
+                &VAL_UNDEFINED.to_le_bytes(),
+                8,
+            );
+            let cached_hv_gid = self.mb.add_bss(format!("__tachyon_sval_hv_{i}"), 8, 8);
+            self.strings.push(StringGlobals {
+                bytes_gid,
+                len: s.len() as u64,
+                cached_val_gid,
+                cached_hv_gid,
+            });
+        }
+    }
+
+    fn emit_shape_table(&mut self) {
+        for (i, shape) in self.aot_module.shapes.iter().enumerate() {
+            let shape_cache_gid = self.mb.add_data(
+                format!("__tachyon_shape_cache_{i}"),
+                &SHAPE_NONE.to_le_bytes(),
+                4,
+            );
+            let shape_epoch_gid =
+                self.mb
+                    .add_bss(format!("__tachyon_shape_epoch_{i}"), 4, 4);
+            self.shapes.push(ShapeGlobals {
+                keys_count: shape.keys.len(),
+                shape_cache_gid,
+                shape_epoch_gid,
+            });
+        }
+    }
+
+    fn build_direct_placeholder(&self, f: &AotFunction) -> njvm_ir::Function {
+        let mut params = vec![Type::Ptr, Type::U64];
+        for &p in &f.params {
+            let decl = &f.locals[p.0 as usize];
+            if let Some(t) = val_type_to_njvm(decl.ty) {
+                params.push(t);
+            }
+        }
+        if f.return_type != ValType::None {
+            params.push(Type::Ptr);
+        }
+        njvm_ir::Function {
+            params,
+            results: vec![Type::I32],
+            locals: Vec::new(),
+            body: vec![Op::Return {
+                vals: vec![c_i32(STATUS_OK)],
+            }],
+        }
+    }
+
+    fn build_entry_placeholder(&self) -> njvm_ir::Function {
+        njvm_ir::Function {
+            params: vec![Type::Ptr, Type::U64, Type::Ptr, Type::U64, Type::Ptr],
+            results: vec![Type::I32],
+            locals: Vec::new(),
+            body: vec![Op::Return {
+                vals: vec![c_i32(STATUS_OK)],
+            }],
+        }
+    }
+
+    fn emit_direct_function(&mut self, func: &'a AotFunction) -> Result<njvm_ir::Function, NjvmBackendError> {
+        let FunctionLowering::Compiled { body, safepoints } = &func.lowering else {
+            return Ok(self.build_direct_placeholder(func));
+        };
+
+        let mut params = vec![Type::Ptr, Type::U64]; // param 0: cx, param 1: _this
+        let mut param_local_map: HashMap<LocalId, u32> = HashMap::new();
+        for &p in &func.params {
+            let decl = &func.locals[p.0 as usize];
+            if let Some(t) = val_type_to_njvm(decl.ty) {
+                let p_idx = params.len() as u32;
+                params.push(t);
+                param_local_map.insert(decl.id, p_idx);
+            }
+        }
+        let out_ptr_local = if func.return_type != ValType::None {
+            let idx = params.len() as u32;
+            params.push(Type::Ptr);
+            Some(idx)
+        } else {
+            None
+        };
+
+        let mut fb = FnBuilder::new(params, vec![Type::I32]);
+        let st_local = fb.add_local(Type::I32);
+        let ret_val_local = val_type_to_njvm(func.return_type).map(|t| fb.add_local(t));
+        let done_label = fb.fresh_label();
+        let err_label = fb.fresh_label();
+
+        // Assign shadow-root slots for _this (when used) and all ValType::JsVal locals.
+        let mut jsval_root_slots: HashMap<LocalId, u32> = HashMap::new();
+        let mut fixed_root_slots: u32 = 0;
+        let this_root_slot = if stmts_use_this(body) {
+            let s = fixed_root_slots;
+            fixed_root_slots += 1;
+            Some(s)
+        } else {
+            None
+        };
+
+        let mut scalar_locals: HashMap<LocalId, u32> = HashMap::new();
+        for decl in &func.locals {
+            if decl.ty == ValType::JsVal {
+                let s = fixed_root_slots;
+                fixed_root_slots += 1;
+                jsval_root_slots.insert(decl.id, s);
+            } else if decl.is_param {
+                if let Some(&p_idx) = param_local_map.get(&decl.id) {
+                    scalar_locals.insert(decl.id, p_idx);
+                }
+            } else if let Some(nt) = val_type_to_njvm(decl.ty) {
+                let l = fb.add_local(nt);
+                scalar_locals.insert(decl.id, l);
+            }
+        }
+
+        // Generous temp-root slack (32 slots = 256 bytes) so nested calls/object literals
+        // never overflow the fixed shadow root array.
+        let temp_root_slack: u32 = if !safepoints.is_empty() || fixed_root_slots > 0 {
+            32
+        } else {
+            0
+        };
+        let total_root_capacity = fixed_root_slots + temp_root_slack;
+
+        let (root_frame_off, root_slots_off) = if total_root_capacity > 0 {
+            let f_off = fb.alloc_frame_slot(ROOT_FRAME_SIZE, 8);
+            let s_off = fb.alloc_frame_slot(total_root_capacity * 8, 8);
+            (Some(f_off), Some(s_off))
+        } else {
+            (None, None)
+        };
+
+        // Scratch out-slots in the function frame for C ABI out-params
+        let scratch_u64_off = fb.alloc_frame_slot(8, 8);
+        let scratch_f64_off = fb.alloc_frame_slot(8, 8);
+        let scratch_u32_off = fb.alloc_frame_slot(4, 4);
+        let scratch_ptr_off = fb.alloc_frame_slot(8, 8);
+        let scratch_u8_off = fb.alloc_frame_slot(4, 4);
+
+        // Escape-analyzed SoA buffers in stack frame
+        let mut soa_bindings = HashMap::new();
+        for soa in &func.soa_arrays {
+            let buf_off = fb.alloc_frame_slot(SOA_BUF_SIZE, 8);
+            let inline_bytes = SOA_INLINE_CAP * soa.field_count.max(1) * 8;
+            let inline_off = fb.alloc_frame_slot(inline_bytes, 8);
+            soa_bindings.insert(
+                soa.id,
+                SoaFrameBinding {
+                    buf_off,
+                    inline_off,
+                    fields: soa.field_count.max(1),
+                },
+            );
+        }
+
+        // Prologue: initialize status & return value
+        fb.emit(lset(st_local, c_i32(STATUS_OK)));
+        if let Some(rv) = ret_val_local {
+            fb.emit(lset(rv, default_zero_expr(func.return_type)));
+        }
+
+        // Initialize scalar non-param locals to zero
+        for decl in &func.locals {
+            if !decl.is_param && decl.ty != ValType::JsVal {
+                if let Some(&lidx) = scalar_locals.get(&decl.id) {
+                    fb.emit(lset(lidx, default_zero_expr(decl.ty)));
+                }
+            }
+        }
+
+        // Initialize shadow root slots and push shadow root frame
+        if let (Some(f_off), Some(s_off)) = (root_frame_off, root_slots_off) {
+            if let Some(ts) = this_root_slot {
+                fb.emit(store(
+                    MemType::I64,
+                    fb.frame_ptr(s_off + ts * 8),
+                    lget(1), // _this
+                    0,
+                    8,
+                ));
+            }
+            for decl in &func.locals {
+                if decl.ty == ValType::JsVal {
+                    let slot = jsval_root_slots[&decl.id];
+                    let init_v = if decl.is_param {
+                        lget(param_local_map[&decl.id])
+                    } else {
+                        c_u64(VAL_UNDEFINED)
+                    };
+                    fb.emit(store(
+                        MemType::I64,
+                        fb.frame_ptr(s_off + slot * 8),
+                        init_v,
+                        0,
+                        8,
+                    ));
+                }
+            }
+            fb.emit_shadow_push(0, f_off, s_off, fixed_root_slots);
+        }
+
+        // Initialize SoA buffer structs on the stack frame
+        for soa in &func.soa_arrays {
+            let b = soa_bindings[&soa.id];
+            let inline_ptr = fb.frame_ptr(b.inline_off);
+            let buf_ptr = fb.frame_ptr(b.buf_off);
+            fb.emit(store(MemType::Ptr, buf_ptr.clone(), inline_ptr.clone(), SOA_DATA, 8));
+            fb.emit(store(MemType::I32, buf_ptr.clone(), c_u32(0), SOA_LEN, 4));
+            fb.emit(store(MemType::I32, buf_ptr.clone(), c_u32(SOA_INLINE_CAP), SOA_CAP, 4));
+            fb.emit(store(MemType::I32, buf_ptr.clone(), c_u32(b.fields), SOA_FIELDS, 4));
+            fb.emit(store(MemType::Ptr, buf_ptr, inline_ptr, SOA_INLINE_PTR, 8));
+        }
+
+        let mut ctx = FnCtx {
+            func,
+            cx_local: 0,
+            this_local: 1,
+            out_ptr_local,
+            st_local,
+            ret_val_local,
+            done_label,
+            err_label,
+            scalar_locals,
+            jsval_root_slots,
+            this_root_slot,
+            root_frame_off,
+            root_slots_off,
+            fixed_root_slots,
+            active_temp_roots: 0,
+            max_temp_roots: 0,
+            total_root_capacity,
+            scratch_u64_off,
+            scratch_f64_off,
+            scratch_u32_off,
+            scratch_ptr_off,
+            scratch_u8_off,
+            break_targets: Vec::new(),
+            continue_targets: Vec::new(),
+            catch_targets: Vec::new(),
+            fast_arrays: HashMap::new(),
+            fast_objects: HashMap::new(),
+            soa_bindings,
+        };
+
+        // Emit body statements
+        for s in body {
+            self.emit_stmt(&mut fb, &mut ctx, s)?;
+        }
+
+        // Normal epilogue (done_label)
+        fb.emit_label(done_label);
+        if !func.soa_arrays.is_empty() {
+            let free_fn = self.mb.fn_soa_free();
+            for soa in &func.soa_arrays {
+                let b = ctx.soa_bindings[&soa.id];
+                fb.emit(call_c_op(free_fn, vec![fb.frame_ptr(b.buf_off)], None));
+            }
+        }
+        if let Some(f_off) = root_frame_off {
+            fb.emit_shadow_pop(0, f_off);
+        }
+        if let (Some(out_p), Some(rv)) = (out_ptr_local, ret_val_local) {
+            let skip_out = fb.fresh_label();
+            fb.emit(Op::JmpIf {
+                cond: bin(njvm_ir::BinaryOp::Eq, lget(out_p), c_null(), Type::Ptr),
+                target: skip_out,
+            });
+            let mty = match func.return_type {
+                ValType::I32 | ValType::U32 => MemType::I32,
+                ValType::F64 => MemType::F64,
+                ValType::JsVal => MemType::I64,
+                ValType::Ptr => MemType::Ptr,
+                ValType::None => unreachable!(),
+            };
+            let align = if matches!(mty, MemType::I32) { 4 } else { 8 };
+            fb.emit(store(mty, lget(out_p), lget(rv), 0, align));
+            fb.emit_label(skip_out);
+        }
+        fb.emit(Op::Return {
+            vals: vec![c_i32(STATUS_OK)],
+        });
+
+        // Error epilogue (err_label)
+        fb.emit_label(err_label);
+        if !func.soa_arrays.is_empty() {
+            let free_fn = self.mb.fn_soa_free();
+            for soa in &func.soa_arrays {
+                let b = ctx.soa_bindings[&soa.id];
+                fb.emit(call_c_op(free_fn, vec![fb.frame_ptr(b.buf_off)], None));
+            }
+        }
+        if let Some(f_off) = root_frame_off {
+            fb.emit_shadow_pop(0, f_off);
+        }
+        fb.emit(Op::Return {
+            vals: vec![lget(st_local)],
+        });
+
+        Ok(fb.finish(&mut self.mb))
+    }
+
+    /// Emits unified `tachyon_aot_entry_fn` wrapper:
+    /// `(cx: Ptr, this_val: U64, args_ptr: Ptr, argc: U64, out_val: Ptr) -> I32`
+    fn emit_entry_wrapper(&mut self, func: &AotFunction, direct_idx: u32) -> njvm_ir::Function {
+        let mut fb = FnBuilder::new(
+            vec![Type::Ptr, Type::U64, Type::Ptr, Type::U64, Type::Ptr],
+            vec![Type::I32],
+        );
+        let st_local = fb.add_local(Type::I32);
+        let err_lbl = fb.fresh_label();
+        fb.emit(lset(st_local, c_i32(STATUS_OK)));
+
+        let scratch_f64_off = fb.alloc_frame_slot(8, 8);
+        let mut call_args = vec![lget(0), lget(1)];
+
+        for (idx, &p) in func.params.iter().enumerate() {
+            let decl = &func.locals[p.0 as usize];
+            if decl.ty == ValType::None {
+                continue;
+            }
+            // raw = (idx < argc && args_ptr != NULL) ? args_ptr[idx] : VAL_UNDEFINED
+            let raw_local = fb.add_local(Type::U64);
+            let has_arg = fb.fresh_label();
+            let after_raw = fb.fresh_label();
+            fb.emit(lset(raw_local, c_u64(VAL_UNDEFINED)));
+            fb.emit(Op::JmpIf {
+                cond: bin(njvm_ir::BinaryOp::Ge, c_u64(idx as u64), lget(3), Type::U64),
+                target: after_raw,
+            });
+            fb.emit(Op::JmpIf {
+                cond: bin(njvm_ir::BinaryOp::Eq, lget(2), c_null(), Type::Ptr),
+                target: after_raw,
+            });
+            fb.emit_label(has_arg);
+            let arg_ptr = ptr_add_const(lget(2), (idx as u32) * 8);
+            fb.emit(lset(raw_local, ir_helpers::load_u64(arg_ptr, 0)));
+            fb.emit_label(after_raw);
+
+            match decl.ty {
+                ValType::JsVal => call_args.push(lget(raw_local)),
+                ValType::Ptr => call_args.push(conv(Type::U64, Type::Ptr, lget(raw_local))),
+                ValType::I32 => {
+                    let dst = fb.add_local(Type::I32);
+                    self.emit_unbox_i32_helper(&mut fb, 0, raw_local, dst, st_local, scratch_f64_off, err_lbl);
+                    call_args.push(lget(dst));
+                }
+                ValType::U32 => {
+                    let dst_i = fb.add_local(Type::I32);
+                    self.emit_unbox_i32_helper(&mut fb, 0, raw_local, dst_i, st_local, scratch_f64_off, err_lbl);
+                    call_args.push(conv(Type::I32, Type::U32, lget(dst_i)));
+                }
+                ValType::F64 => {
+                    let dst = fb.add_local(Type::F64);
+                    self.emit_unbox_f64_helper(&mut fb, 0, raw_local, dst, st_local, scratch_f64_off, err_lbl);
+                    call_args.push(lget(dst));
+                }
+                ValType::None => {}
+            }
+        }
+
+        let res_off = if func.return_type != ValType::None {
+            let off = fb.alloc_frame_slot(8, 8);
+            call_args.push(fb.frame_ptr(off));
+            Some(off)
+        } else {
+            None
+        };
+
+        fb.emit(lset(
+            st_local,
+            NExpr::Call {
+                func_idx: direct_idx,
+                args: call_args,
+            },
+        ));
+        fb.emit_check_status(st_local, err_lbl);
+
+        // If out_val != NULL, box and write result
+        let skip_out = fb.fresh_label();
+        fb.emit(Op::JmpIf {
+            cond: bin(njvm_ir::BinaryOp::Eq, lget(4), c_null(), Type::Ptr),
+            target: skip_out,
+        });
+        let boxed = match (func.return_type, res_off) {
+            (ValType::None, _) => c_u64(VAL_UNDEFINED),
+            (ValType::I32, Some(off)) => {
+                let v = ir_helpers::load(MemType::I32, fb.frame_ptr(off), 0, 4);
+                box_i32_expr(v)
+            }
+            (ValType::U32, Some(off)) => {
+                let v = fb.add_local(Type::U32);
+                fb.emit(lset(v, ir_helpers::load_u32(fb.frame_ptr(off), 0)));
+                box_u32_expr(lget(v))
+            }
+            (ValType::F64, Some(off)) => {
+                let v = fb.add_local(Type::F64);
+                fb.emit(lset(v, ir_helpers::load(MemType::F64, fb.frame_ptr(off), 0, 8)));
+                box_f64_expr(lget(v))
+            }
+            (ValType::JsVal, Some(off)) => ir_helpers::load_u64(fb.frame_ptr(off), 0),
+            (ValType::Ptr, Some(off)) => conv(
+                Type::Ptr,
+                Type::U64,
+                ir_helpers::load(MemType::Ptr, fb.frame_ptr(off), 0, 8),
+            ),
+            _ => c_u64(VAL_UNDEFINED),
+        };
+        fb.emit(store(MemType::I64, lget(4), boxed, 0, 8));
+        fb.emit_label(skip_out);
+        fb.emit(Op::Return {
+            vals: vec![c_i32(STATUS_OK)],
+        });
+
+        fb.emit_label(err_lbl);
+        fb.emit(Op::Return {
+            vals: vec![lget(st_local)],
+        });
+
+        fb.finish(&mut self.mb)
+    }
+
+    fn emit_main_function(&mut self, uses_hybrid_fallback: bool) -> njvm_ir::Function {
+        let mut fb = FnBuilder::new(Vec::new(), vec![Type::I32]);
+        let rt_local = fb.add_local(Type::Ptr);
+        let rc_local = fb.add_local(Type::I32);
+        let out_off = fb.alloc_frame_slot(8, 8);
+        fb.emit(store(
+            MemType::I64,
+            fb.frame_ptr(out_off),
+            c_u64(VAL_UNDEFINED),
+            0,
+            8,
+        ));
+
+        let entry_expr = match self.aot_module.entry_function {
+            Some(eid) => match self.func_indices.get(&eid) {
+                Some(&(_, entry_idx)) => NExpr::FuncAddr(entry_idx),
+                None => c_null(),
+            },
+            None => c_null(),
+        };
+
+        let null_rt = fb.fresh_label();
+
+        if uses_hybrid_fallback {
+            let rt_new = self.mb.fn_rt_new();
+            fb.emit(call_c_op(
+                rt_new,
+                vec![c_u32(self.config.gc_stress_interval)],
+                Some(rt_local),
+            ));
+            fb.emit(Op::JmpIf {
+                cond: bin(njvm_ir::BinaryOp::Eq, lget(rt_local), c_null(), Type::Ptr),
+                target: null_rt,
+            });
+
+            let fallback_src = self.config.fallback_js_source.as_deref().unwrap_or("");
+            let fb_gid = self
+                .mb
+                .add_rodata("__tachyon_fallback_src".to_owned(), fallback_src.as_bytes(), 1);
+            let fb_len = fallback_src.len() as u64;
+
+            // Collect named compiled function bindings and build them on main's stack frame
+            // (so FuncAddr relocations work natively without static data-to-text relocations).
+            let mut named_bindings: Vec<(u32, u64, u32)> = Vec::new();
+            for f in &self.aot_module.functions {
+                if f.is_compiled()
+                    && let Some(name) = &f.name
+                    && name != "<entry>"
+                    && let Some(&(_, entry_idx)) = self.func_indices.get(&f.id)
+                {
+                    let name_gid = self.mb.add_rodata(
+                        format!("__tachyon_bind_name_{}", f.id.0),
+                        name.as_bytes(),
+                        1,
+                    );
+                    named_bindings.push((name_gid, name.len() as u64, entry_idx));
+                }
+            }
+
+            let bindings_ptr = if named_bindings.is_empty() {
+                c_null()
+            } else {
+                // TachyonAbiFuncBinding = { ptr: *const u8 (0), len: usize (8), entry: *const c_void (16) } = 24 bytes
+                let arr_off = fb.alloc_frame_slot((named_bindings.len() as u32) * 24, 8);
+                for (i, &(name_gid, name_len, entry_idx)) in named_bindings.iter().enumerate() {
+                    let base = fb.frame_ptr(arr_off + (i as u32) * 24);
+                    fb.emit(store(
+                        MemType::Ptr,
+                        base.clone(),
+                        NExpr::ExternGlobalAddr(name_gid),
+                        0,
+                        8,
+                    ));
+                    fb.emit(store(MemType::I64, base.clone(), c_u64(name_len), 8, 8));
+                    fb.emit(store(
+                        MemType::Ptr,
+                        base,
+                        NExpr::FuncAddr(entry_idx),
+                        16,
+                        8,
+                    ));
+                }
+                fb.frame_ptr(arr_off)
+            };
+
+            let run_main = self.mb.fn_rt_run_main_raw();
+            fb.emit(call_c_op(
+                run_main,
+                vec![
+                    lget(rt_local),
+                    entry_expr,
+                    NExpr::ExternGlobalAddr(fb_gid),
+                    c_u64(fb_len),
+                    bindings_ptr,
+                    c_u64(named_bindings.len() as u64),
+                    c_i32(1),
+                    fb.frame_ptr(out_off),
+                ],
+                Some(rc_local),
+            ));
+            let rt_free = self.mb.fn_rt_free();
+            fb.emit(call_c_op(rt_free, vec![lget(rt_local)], None));
+        } else {
+            let rt_new_aot = self.mb.fn_rt_new_aot();
+            fb.emit(call_c_op(rt_new_aot, vec![c_null()], Some(rt_local)));
+            fb.emit(Op::JmpIf {
+                cond: bin(njvm_ir::BinaryOp::Eq, lget(rt_local), c_null(), Type::Ptr),
+                target: null_rt,
+            });
+            let run_aot = self.mb.fn_rt_run_aot_entry();
+            fb.emit(call_c_op(
+                run_aot,
+                vec![lget(rt_local), entry_expr, fb.frame_ptr(out_off)],
+                Some(rc_local),
+            ));
+            let rt_free_aot = self.mb.fn_rt_free_aot();
+            fb.emit(call_c_op(rt_free_aot, vec![lget(rt_local)], None));
+        }
+
+        fb.emit(Op::Return {
+            vals: vec![lget(rc_local)],
+        });
+        fb.emit_label(null_rt);
+        fb.emit(Op::Return {
+            vals: vec![c_i32(1)],
+        });
+        fb.finish(&mut self.mb)
+    }
+
+    /// Refreshes all active loop-hoisted array & object pointers after a safepoint / mutation.
+    pub(in crate::njvm_backend) fn emit_refresh_fast_buffers(&mut self, fb: &mut FnBuilder, ctx: &FnCtx<'_>) {
+        if ctx.fast_arrays.is_empty() && ctx.fast_objects.is_empty() {
+            return;
+        }
+        let fast_objs: Vec<_> = ctx
+            .fast_objects
+            .iter()
+            .map(|(lid, fo)| (*lid, fo.clone()))
+            .collect();
+        for (lid, fo) in fast_objs {
+            let val = ctx.read_local(fb, lid);
+            self.emit_hoist_obj_slots(fb, ctx.cx_local, val, fo.shape, fo.min_slots, fo.ptr_local);
+        }
+        let fast_arrs: Vec<_> = ctx
+            .fast_arrays
+            .iter()
+            .map(|(lid, fa)| (*lid, fa.clone()))
+            .collect();
+        for (lid, fa) in fast_arrs {
+            let val = ctx.read_local(fb, lid);
+            self.emit_fetch_fast_buf(fb, ctx, val, &fa);
+        }
+    }
+
+    pub(in crate::njvm_backend) fn emit_fetch_fast_buf(
+        &mut self,
+        fb: &mut FnBuilder,
+        ctx: &FnCtx<'_>,
+        container_u64: NExpr,
+        fa: &FastBufLocals,
+    ) {
+        let helper = match fa.typed {
+            None => self.mb.fn_array_fast_buf(),
+            Some(_) => self.mb.fn_ta_fast_buf(),
+        };
+        let ok = fb.add_local(Type::U8);
+        fb.emit(call_c_op(
+            helper,
+            vec![
+                lget(ctx.cx_local),
+                container_u64,
+                fb.frame_ptr(ctx.scratch_ptr_off),
+                fb.frame_ptr(ctx.scratch_u32_off),
+            ],
+            Some(ok),
+        ));
+        let fail_lbl = fb.fresh_label();
+        let done_lbl = fb.fresh_label();
+        fb.emit(Op::JmpIf {
+            cond: bin(njvm_ir::BinaryOp::Eq, lget(ok), njvm_ir::Expr::Const { ty: Type::U8, val: njvm_ir::ConstVal::I32(0) }, Type::U8),
+            target: fail_lbl,
+        });
+        fb.emit(lset(
+            fa.ptr_local,
+            ir_helpers::load(MemType::Ptr, fb.frame_ptr(ctx.scratch_ptr_off), 0, 8),
+        ));
+        fb.emit(lset(
+            fa.len_local,
+            ir_helpers::load_u32(fb.frame_ptr(ctx.scratch_u32_off), 0),
+        ));
+        fb.emit(Op::Jmp { target: done_lbl });
+        fb.emit_label(fail_lbl);
+        fb.emit(lset(fa.ptr_local, c_null()));
+        fb.emit(lset(fa.len_local, c_u32(0)));
+        fb.emit_label(done_lbl);
+    }
+
+    pub(in crate::njvm_backend) fn emit_hoist_obj_slots(
+        &mut self,
+        fb: &mut FnBuilder,
+        cx_local: u32,
+        obj_u64: NExpr,
+        shape: ShapeDescId,
+        min_slots: u32,
+        dst_ptr: u32,
+    ) {
+        let sg = self.shapes[shape.0 as usize];
+        let done = fb.fresh_label();
+        let obj_l = fb.add_local(Type::U64);
+        fb.emit(lset(obj_l, obj_u64));
+        fb.emit(lset(dst_ptr, c_null()));
+        fb.emit(Op::JmpIf {
+            cond: bin(
+                njvm_ir::BinaryOp::Ne,
+                ir_helpers::val_hi16(lget(obj_l)),
+                c_u64(abi::TAG_OBJECT_HI),
+                Type::U64,
+            ),
+            target: done,
+        });
+        let cached_epoch = fb.add_local(Type::U32);
+        fb.emit(lset(
+            cached_epoch,
+            ir_helpers::load_u32(NExpr::ExternGlobalAddr(sg.shape_epoch_gid), 0),
+        ));
+        fb.emit(Op::JmpIf {
+            cond: bin(njvm_ir::BinaryOp::Eq, lget(cached_epoch), c_u32(0), Type::U32),
+            target: done,
+        });
+        let hv = fb.add_local(Type::Ptr);
+        fb.emit(lset(hv, ir_helpers::load_heap_view(lget(cx_local))));
+        fb.emit(Op::JmpIf {
+            cond: bin(
+                njvm_ir::BinaryOp::Ne,
+                lget(cached_epoch),
+                ir_helpers::load_u32(lget(hv), abi::HV_SHAPE_EPOCH),
+                Type::U32,
+            ),
+            target: done,
+        });
+        let oid = fb.add_local(Type::U32);
+        fb.emit(lset(oid, conv(Type::U64, Type::U32, lget(obj_l))));
+        fb.emit(Op::JmpIf {
+            cond: bin(
+                njvm_ir::BinaryOp::Ge,
+                lget(oid),
+                ir_helpers::load_u32(lget(hv), abi::HV_OBJECTS_LEN),
+                Type::U32,
+            ),
+            target: done,
+        });
+        let objs_ptr = ir_helpers::load(MemType::Ptr, lget(hv), abi::HV_OBJECTS_PTR, 8);
+        let hdr = fb.add_local(Type::Ptr);
+        fb.emit(lset(
+            hdr,
+            ir_helpers::ptr_elem_u32(objs_ptr, lget(oid), u64::from(abi::OBJ_HDR_SIZE)),
+        ));
+        let cached_shape = ir_helpers::load_u32(NExpr::ExternGlobalAddr(sg.shape_cache_gid), 0);
+        fb.emit(Op::JmpIf {
+            cond: bin(
+                njvm_ir::BinaryOp::Ne,
+                ir_helpers::load_u32(lget(hdr), abi::OBJ_HDR_SHAPE),
+                cached_shape,
+                Type::U32,
+            ),
+            target: done,
+        });
+        let slog = fb.add_local(Type::U32);
+        fb.emit(lset(
+            slog,
+            ir_helpers::load_u8_u32(lget(hdr), abi::OBJ_HDR_SLOTS_LOG),
+        ));
+        fb.emit(Op::JmpIf {
+            cond: bin(njvm_ir::BinaryOp::Eq, lget(slog), c_u32(0xFF), Type::U32),
+            target: done,
+        });
+        let cap = bin(njvm_ir::BinaryOp::Shl, c_u32(1), lget(slog), Type::U32);
+        fb.emit(Op::JmpIf {
+            cond: bin(njvm_ir::BinaryOp::Gt, c_u32(min_slots), cap, Type::U32),
+            target: done,
+        });
+        let vals_ptr = ir_helpers::load(MemType::Ptr, lget(hv), abi::HV_VALUES_PTR, 8);
+        let sstart = ir_helpers::load_u32(lget(hdr), abi::OBJ_HDR_SLOTS_START);
+        fb.emit(lset(dst_ptr, ir_helpers::ptr_elem_u32(vals_ptr, sstart, 8)));
+        fb.emit_label(done);
+    }
+
+    pub(in crate::njvm_backend) fn emit_intern_string(
+        &mut self,
+        fb: &mut FnBuilder,
+        ctx: &mut FnCtx<'_>,
+        sid: StringId,
+        dst_u64: u32,
+    ) {
+        let sg = self.strings[sid.0 as usize];
+        let hv = fb.add_local(Type::Ptr);
+        fb.emit(lset(hv, ir_helpers::load_heap_view(lget(ctx.cx_local))));
+        let cached_hv = ir_helpers::load(
+            MemType::Ptr,
+            NExpr::ExternGlobalAddr(sg.cached_hv_gid),
+            0,
+            8,
+        );
+        let hit_lbl = fb.fresh_label();
+        let done_lbl = fb.fresh_label();
+        fb.emit(Op::JmpIf {
+            cond: bin(njvm_ir::BinaryOp::Eq, cached_hv, lget(hv), Type::Ptr),
+            target: hit_lbl,
+        });
+        let fn_cs = self.mb.fn_const_string();
+        fb.emit(call_c_op(
+            fn_cs,
+            vec![
+                lget(ctx.cx_local),
+                NExpr::ExternGlobalAddr(sg.bytes_gid),
+                c_u64(sg.len),
+                NExpr::ExternGlobalAddr(sg.cached_val_gid),
+            ],
+            Some(ctx.st_local),
+        ));
+        fb.emit_check_status(ctx.st_local, ctx.err_target());
+        fb.emit(store(
+            MemType::Ptr,
+            NExpr::ExternGlobalAddr(sg.cached_hv_gid),
+            lget(hv),
+            0,
+            8,
+        ));
+        fb.emit_label(hit_lbl);
+        fb.emit(lset(
+            dst_u64,
+            ir_helpers::load_u64(NExpr::ExternGlobalAddr(sg.cached_val_gid), 0),
+        ));
+        fb.emit_label(done_lbl);
+    }
+
+    /// Emits JS `ToInt32(d)`: fast inline path for `[-2^31, 2^31-1]`, slow call otherwise.
+    pub(in crate::njvm_backend) fn emit_f64_to_i32(&mut self, fb: &mut FnBuilder, d_local: u32, dst_i32: u32) {
+        let slow = fb.fresh_label();
+        let done = fb.fresh_label();
+        fb.emit(Op::JmpIf {
+            cond: bin(njvm_ir::BinaryOp::Lt, lget(d_local), c_f64(-2_147_483_648.0), Type::F64),
+            target: slow,
+        });
+        fb.emit(Op::JmpIf {
+            cond: bin(njvm_ir::BinaryOp::Gt, lget(d_local), c_f64(2_147_483_647.0), Type::F64),
+            target: slow,
+        });
+        // Reject NaN: (d == d) is false for NaN
+        fb.emit(Op::JmpIf {
+            cond: bin(njvm_ir::BinaryOp::Ne, lget(d_local), lget(d_local), Type::F64),
+            target: slow,
+        });
+        fb.emit(lset(dst_i32, conv(Type::F64, Type::I32, lget(d_local))));
+        fb.emit(Op::Jmp { target: done });
+        fb.emit_label(slow);
+        let slow_fn = self.mb.fn_to_i32_slow();
+        fb.emit(call_c_op(slow_fn, vec![lget(d_local)], Some(dst_i32)));
+        fb.emit_label(done);
+    }
+
+    /// Emits inline fast unboxing `JsVal -> i32` with `tachyon_to_number` slow fallback.
+    pub(in crate::njvm_backend) fn emit_unbox_i32_helper(
+        &mut self,
+        fb: &mut FnBuilder,
+        cx_local: u32,
+        val_u64: u32,
+        dst_i32: u32,
+        st_local: u32,
+        scratch_f64_off: u32,
+        err_lbl: njvm_ir::LabelId,
+    ) {
+        let not_smi = fb.fresh_label();
+        let not_f64 = fb.fresh_label();
+        let done = fb.fresh_label();
+
+        fb.emit(Op::JmpIf {
+            cond: bin(
+                njvm_ir::BinaryOp::Ne,
+                ir_helpers::val_hi16(lget(val_u64)),
+                c_u64(abi::TAG_INT32_HI),
+                Type::U64,
+            ),
+            target: not_smi,
+        });
+        fb.emit(lset(dst_i32, conv(Type::U64, Type::I32, lget(val_u64))));
+        fb.emit(Op::Jmp { target: done });
+
+        fb.emit_label(not_smi);
+        fb.emit(Op::JmpIf {
+            cond: bin(
+                njvm_ir::BinaryOp::Ge,
+                lget(val_u64),
+                c_u64(abi::BOXED_MIN),
+                Type::U64,
+            ),
+            target: not_f64,
+        });
+        let d_local = fb.add_local(Type::F64);
+        fb.emit(lset(d_local, ir_helpers::raw_double_expr(lget(val_u64))));
+        self.emit_f64_to_i32(fb, d_local, dst_i32);
+        fb.emit(Op::Jmp { target: done });
+
+        fb.emit_label(not_f64);
+        let to_num = self.mb.fn_to_number();
+        fb.emit(call_c_op(
+            to_num,
+            vec![lget(cx_local), lget(val_u64), fb.frame_ptr(scratch_f64_off)],
+            Some(st_local),
+        ));
+        fb.emit_check_status(st_local, err_lbl);
+        let d2 = fb.add_local(Type::F64);
+        fb.emit(lset(
+            d2,
+            ir_helpers::load(MemType::F64, fb.frame_ptr(scratch_f64_off), 0, 8),
+        ));
+        self.emit_f64_to_i32(fb, d2, dst_i32);
+        fb.emit_label(done);
+    }
+
+    /// Emits inline fast unboxing `JsVal -> f64` with `tachyon_to_number` slow fallback.
+    pub(in crate::njvm_backend) fn emit_unbox_f64_helper(
+        &mut self,
+        fb: &mut FnBuilder,
+        cx_local: u32,
+        val_u64: u32,
+        dst_f64: u32,
+        st_local: u32,
+        scratch_f64_off: u32,
+        err_lbl: njvm_ir::LabelId,
+    ) {
+        let not_f64 = fb.fresh_label();
+        let not_smi = fb.fresh_label();
+        let done = fb.fresh_label();
+
+        fb.emit(Op::JmpIf {
+            cond: bin(
+                njvm_ir::BinaryOp::Ge,
+                lget(val_u64),
+                c_u64(abi::BOXED_MIN),
+                Type::U64,
+            ),
+            target: not_f64,
+        });
+        fb.emit(lset(dst_f64, ir_helpers::raw_double_expr(lget(val_u64))));
+        fb.emit(Op::Jmp { target: done });
+
+        fb.emit_label(not_f64);
+        fb.emit(Op::JmpIf {
+            cond: bin(
+                njvm_ir::BinaryOp::Ne,
+                ir_helpers::val_hi16(lget(val_u64)),
+                c_u64(abi::TAG_INT32_HI),
+                Type::U64,
+            ),
+            target: not_smi,
+        });
+        let iv = conv(Type::U64, Type::I32, lget(val_u64));
+        fb.emit(lset(dst_f64, conv(Type::I32, Type::F64, iv)));
+        fb.emit(Op::Jmp { target: done });
+
+        fb.emit_label(not_smi);
+        let to_num = self.mb.fn_to_number();
+        fb.emit(call_c_op(
+            to_num,
+            vec![lget(cx_local), lget(val_u64), fb.frame_ptr(scratch_f64_off)],
+            Some(st_local),
+        ));
+        fb.emit_check_status(st_local, err_lbl);
+        fb.emit(lset(
+            dst_f64,
+            ir_helpers::load(MemType::F64, fb.frame_ptr(scratch_f64_off), 0, 8),
+        ));
+        fb.emit_label(done);
+    }
+
+    /// Emits inline JS truthiness `JsVal -> i32 (0|1)` with `tachyon_to_boolean` slow fallback.
+    pub(in crate::njvm_backend) fn emit_truthy_jsval(
+        &mut self,
+        fb: &mut FnBuilder,
+        cx_local: u32,
+        val_u64: u32,
+        dst_i32: u32,
+    ) {
+        let check_true = fb.fresh_label();
+        let check_smi = fb.fresh_label();
+        let check_f64 = fb.fresh_label();
+        let slow = fb.fresh_label();
+        let done = fb.fresh_label();
+
+        // false / undefined / null -> 0
+        let is_falsy_imm = bin(
+            njvm_ir::BinaryOp::Or,
+            bin(njvm_ir::BinaryOp::Eq, lget(val_u64), c_u64(abi::VAL_FALSE), Type::U64),
+            bin(
+                njvm_ir::BinaryOp::Or,
+                bin(njvm_ir::BinaryOp::Eq, lget(val_u64), c_u64(abi::VAL_UNDEFINED), Type::U64),
+                bin(njvm_ir::BinaryOp::Eq, lget(val_u64), c_u64(abi::VAL_NULL), Type::U64),
+                Type::I32,
+            ),
+            Type::I32,
+        );
+        fb.emit(Op::JmpIf {
+            cond: bin(njvm_ir::BinaryOp::Eq, is_falsy_imm, c_i32(0), Type::I32),
+            target: check_true,
+        });
+        fb.emit(lset(dst_i32, c_i32(0)));
+        fb.emit(Op::Jmp { target: done });
+
+        fb.emit_label(check_true);
+        fb.emit(Op::JmpIf {
+            cond: bin(njvm_ir::BinaryOp::Ne, lget(val_u64), c_u64(abi::VAL_TRUE), Type::U64),
+            target: check_smi,
+        });
+        fb.emit(lset(dst_i32, c_i32(1)));
+        fb.emit(Op::Jmp { target: done });
+
+        fb.emit_label(check_smi);
+        fb.emit(Op::JmpIf {
+            cond: bin(
+                njvm_ir::BinaryOp::Ne,
+                ir_helpers::val_hi16(lget(val_u64)),
+                c_u64(abi::TAG_INT32_HI),
+                Type::U64,
+            ),
+            target: check_f64,
+        });
+        let lo = conv(Type::U64, Type::U32, lget(val_u64));
+        fb.emit(lset(dst_i32, bin(njvm_ir::BinaryOp::Ne, lo, c_u32(0), Type::U32)));
+        fb.emit(Op::Jmp { target: done });
+
+        fb.emit_label(check_f64);
+        fb.emit(Op::JmpIf {
+            cond: bin(
+                njvm_ir::BinaryOp::Ge,
+                lget(val_u64),
+                c_u64(abi::BOXED_MIN),
+                Type::U64,
+            ),
+            target: slow,
+        });
+        let d = fb.add_local(Type::F64);
+        fb.emit(lset(d, ir_helpers::raw_double_expr(lget(val_u64))));
+        // truthy iff d != 0.0 && d == d (not NaN)
+        let nz = bin(njvm_ir::BinaryOp::Ne, lget(d), c_f64(0.0), Type::F64);
+        let not_nan = bin(njvm_ir::BinaryOp::Eq, lget(d), lget(d), Type::F64);
+        fb.emit(lset(dst_i32, bin(njvm_ir::BinaryOp::And, nz, not_nan, Type::I32)));
+        fb.emit(Op::Jmp { target: done });
+
+        fb.emit_label(slow);
+        let to_bool = self.mb.fn_to_boolean();
+        let b8 = fb.add_local(Type::U8);
+        fb.emit(call_c_op(to_bool, vec![lget(cx_local), lget(val_u64)], Some(b8)));
+        fb.emit(lset(
+            dst_i32,
+            bin(
+                njvm_ir::BinaryOp::Ne,
+                conv(Type::U8, Type::I32, lget(b8)),
+                c_i32(0),
+                Type::I32,
+            ),
+        ));
+        fb.emit_label(done);
+    }
+}
+
+pub(in crate::njvm_backend) fn default_zero_expr(ty: ValType) -> NExpr {
+    match ty {
+        ValType::None | ValType::I32 => c_i32(0),
+        ValType::U32 => c_u32(0),
+        ValType::F64 => c_f64(0.0),
+        ValType::JsVal => c_u64(VAL_UNDEFINED),
+        ValType::Ptr => c_null(),
+    }
+}

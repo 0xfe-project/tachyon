@@ -448,6 +448,16 @@ impl<'a> AotCx<'a> {
     }
 
     #[inline]
+    pub fn heap_view_ptr(&self) -> *const AotHeapView {
+        self.heap_view
+    }
+
+    #[inline]
+    pub fn heap_view_epoch(&self) -> u32 {
+        unsafe { (*self.heap_view).shape_epoch }
+    }
+
+    #[inline]
     pub fn has_exception(&self) -> bool {
         self.exception.is_some()
     }
@@ -460,6 +470,58 @@ impl<'a> AotCx<'a> {
         Some(value)
     }
 }
+
+/// Compile-time ABI layout assertions for 64-bit native AOT backends (CBackend & NjvmBackend).
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    use core::mem::{offset_of, size_of};
+
+    assert!(size_of::<AotRootFrame>() == 24);
+    assert!(offset_of!(AotRootFrame, prev) == 0);
+    assert!(offset_of!(AotRootFrame, slots) == 8);
+    assert!(offset_of!(AotRootFrame, count) == 16);
+
+    assert!(offset_of!(AotCx<'static>, shadow_head) == 0);
+    assert!(offset_of!(AotCx<'static>, heap_view) == 8);
+    assert!(offset_of!(AotCx<'static>, env_obj) == 16);
+
+    assert!(size_of::<ObjectHeader>() == 20);
+    assert!(offset_of!(ObjectHeader, shape) == 0);
+    assert!(offset_of!(ObjectHeader, slots_start) == 4);
+    assert!(offset_of!(ObjectHeader, elements_start) == 8);
+    assert!(offset_of!(ObjectHeader, payload) == 12);
+    assert!(offset_of!(ObjectHeader, slots_log) == 16);
+    assert!(offset_of!(ObjectHeader, elements_log) == 17);
+    assert!(offset_of!(ObjectHeader, kind) == 18);
+    assert!(offset_of!(ObjectHeader, flags) == 19);
+
+    assert!(size_of::<ClosureSlot>() == 16);
+    assert!(offset_of!(ClosureSlot, id) == 0);
+    assert!(offset_of!(ClosureSlot, env) == 4);
+    assert!(offset_of!(ClosureSlot, entry) == 8);
+
+    assert!(size_of::<AotStringEntry>() == 32);
+    assert!(offset_of!(AotStringEntry, bytes_ptr) == 0);
+    assert!(offset_of!(AotStringEntry, len) == 8);
+    assert!(offset_of!(AotStringEntry, is_inline) == 12);
+    assert!(offset_of!(AotStringEntry, inline_bytes) == 13);
+
+    assert!(offset_of!(AotHeapView, objects_ptr) == 0);
+    assert!(offset_of!(AotHeapView, objects_len) == 8);
+    assert!(offset_of!(AotHeapView, shape_epoch) == 12);
+    assert!(offset_of!(AotHeapView, values_ptr) == 16);
+    assert!(offset_of!(AotHeapView, values_len) == 24);
+    assert!(offset_of!(AotHeapView, default_array_shape) == 28);
+    assert!(offset_of!(AotHeapView, array_proto_id) == 32);
+    assert!(offset_of!(AotHeapView, array_push_slot) == 36);
+    assert!(offset_of!(AotHeapView, array_push_fn) == 40);
+    assert!(offset_of!(AotHeapView, closures) == 48);
+    assert!(offset_of!(AotHeapView, strings_ptr) == 56);
+    assert!(offset_of!(AotHeapView, strings_len) == 64);
+    assert!(offset_of!(AotHeapView, str_proto_id) == 68);
+    assert!(offset_of!(AotHeapView, str_char_code_at_slot) == 72);
+    assert!(offset_of!(AotHeapView, str_char_code_at_fn) == 80);
+};
 
 impl Drop for AotCx<'_> {
     fn drop(&mut self) {

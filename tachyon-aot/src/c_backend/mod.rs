@@ -4,7 +4,7 @@
 //! `tachyon-abi` (`tachyon_abi_v1.h` + `libtachyon_abi.a`).
 
 mod expr;
-mod helpers;
+pub(crate) mod helpers;
 mod preamble;
 mod stmt;
 

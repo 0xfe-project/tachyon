@@ -13,6 +13,10 @@ workspace = true
 
 [dependencies]
 tachyon-frontend = { workspace = true }
+njvm = { path = "../../../NJVM/njvm" }
+njvm-ir = { path = "../../../NJVM/njvm-ir" }
+codegen-core = { path = "../../../NJVM/codegen-core" }
+aot-core = { path = "../../../NJVM/aot-core" }
 
 [dev-dependencies]
 tachyon = { workspace = true }
