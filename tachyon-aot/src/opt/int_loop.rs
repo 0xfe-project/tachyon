@@ -172,6 +172,20 @@ fn collect_bounded_counters(
     }
 }
 
+fn extract_known_i32_local(e: &Expr, known_i32: &HashSet<LocalId>) -> Option<LocalId> {
+    match &e.kind {
+        ExprKind::Local(id) if known_i32.contains(id) => Some(*id),
+        ExprKind::Convert {
+            op: ConvertOp::I32ToF64,
+            arg,
+        } => match arg.kind {
+            ExprKind::Local(id) if known_i32.contains(&id) => Some(id),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn is_valid_counter_rhs(lid: LocalId, e: &Expr, known_i32: &HashSet<LocalId>) -> bool {
     if is_small_nonneg_int_const(e).is_some() {
         return true;
@@ -185,6 +199,17 @@ fn is_valid_counter_rhs(lid: LocalId, e: &Expr, known_i32: &HashSet<LocalId>) ->
         && let ExprKind::Local(id) = lhs.kind
         && (id == lid || known_i32.contains(&id))
         && is_one_const(rhs)
+    {
+        return true;
+    }
+    if let ExprKind::Binary {
+        op: BinOp::Rem,
+        lhs,
+        rhs,
+        ..
+    } = &e.kind
+        && extract_known_i32_local(lhs, known_i32).is_some()
+        && is_small_nonneg_int_const(rhs).is_some_and(|c| c >= 1)
     {
         return true;
     }
@@ -279,6 +304,31 @@ fn rewrite_stmts(stmts: &mut [Stmt], demoted: &HashSet<LocalId>) {
                             Expr::local(src_id, ValType::I32),
                             Expr::const_i32(1),
                         );
+                    } else if let ExprKind::Binary {
+                        op: BinOp::Rem,
+                        lhs,
+                        rhs,
+                        ..
+                    } = &value.kind
+                        && let Some(src_id) = extract_known_i32_local(lhs, demoted)
+                        && let Some(c) = is_small_nonneg_int_const(rhs)
+                        && c >= 1
+                    {
+                        if (c as u32).is_power_of_two() {
+                            *value = Expr::binary(
+                                BinOp::BitAnd,
+                                ValType::I32,
+                                Expr::local(src_id, ValType::I32),
+                                Expr::const_i32(c - 1),
+                            );
+                        } else {
+                            *value = Expr::binary(
+                                BinOp::Rem,
+                                ValType::I32,
+                                Expr::local(src_id, ValType::I32),
+                                Expr::const_i32(c),
+                            );
+                        }
                     }
                 } else {
                     rewrite_expr(value, demoted);

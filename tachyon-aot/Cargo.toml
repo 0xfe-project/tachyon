@@ -13,10 +13,10 @@ workspace = true
 
 [dependencies]
 tachyon-frontend = { workspace = true }
-njvm = { git = "https://github.com/0xfe-project/NJVM.git", rev = "c07861cc18c4cf1895b56e6934e911fa55253cab" }
-njvm-ir = { git = "https://github.com/0xfe-project/NJVM.git", rev = "c07861cc18c4cf1895b56e6934e911fa55253cab" }
-codegen-core = { git = "https://github.com/0xfe-project/NJVM.git", rev = "c07861cc18c4cf1895b56e6934e911fa55253cab" }
-aot-core = { git = "https://github.com/0xfe-project/NJVM.git", rev = "c07861cc18c4cf1895b56e6934e911fa55253cab" }
+njvm = { git = "https://github.com/0xfe-project/NJVM.git", rev = "bf7333d7b6c9d700653553bd9955c132f281da9c" }
+njvm-ir = { git = "https://github.com/0xfe-project/NJVM.git", rev = "bf7333d7b6c9d700653553bd9955c132f281da9c" }
+codegen-core = { git = "https://github.com/0xfe-project/NJVM.git", rev = "bf7333d7b6c9d700653553bd9955c132f281da9c" }
+aot-core = { git = "https://github.com/0xfe-project/NJVM.git", rev = "bf7333d7b6c9d700653553bd9955c132f281da9c" }
 
 [dev-dependencies]
 tachyon = { workspace = true }

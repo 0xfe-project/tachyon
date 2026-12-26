@@ -337,11 +337,24 @@ impl<'a> NjvmEmitter<'a> {
         is_new: bool,
         res_ty: ValType,
     ) -> Result<u32, NjvmBackendError> {
+        fn expr_needs_root(ctx: &FnCtx<'_>, e: &Expr) -> bool {
+            if matches!(e.ty, ValType::I32 | ValType::U32 | ValType::F64 | ValType::None) {
+                return false;
+            }
+            if let ExprKind::Local(lid) = e.kind
+                && ctx.jsval_root_slots.contains_key(&lid)
+            {
+                return false;
+            }
+            true
+        }
         let saved = ctx.active_temp_roots;
         let this_box = if let Some(t) = this_arg {
             let tv = self.emit_expr(fb, ctx, t)?;
             let tb = self.emit_box_jsval(fb, ctx, tv, t)?;
-            ctx.push_temp_roots(fb, &[lget(tb)]);
+            if expr_needs_root(ctx, t) {
+                ctx.push_temp_roots(fb, &[lget(tb)]);
+            }
             Some(tb)
         } else {
             None
@@ -361,14 +374,30 @@ impl<'a> NjvmEmitter<'a> {
             let cv = self.emit_expr(fb, ctx, callee)?;
             self.emit_box_jsval(fb, ctx, cv, callee)?
         };
-        ctx.push_temp_roots(fb, &[lget(callee_box)]);
+        let args_may_alloc = args.iter().any(super::expr_may_allocate);
+        if args_may_alloc && expr_needs_root(ctx, callee) {
+            ctx.push_temp_roots(fb, &[lget(callee_box)]);
+        }
 
         let mut boxed_args = Vec::with_capacity(args.len());
+        let mut pending_roots: Vec<NExpr> = Vec::new();
+        if !args_may_alloc && expr_needs_root(ctx, callee) {
+            pending_roots.push(lget(callee_box));
+        }
         for a in args {
             let av = self.emit_expr(fb, ctx, a)?;
             let ab = self.emit_box_jsval(fb, ctx, av, a)?;
-            ctx.push_temp_roots(fb, &[lget(ab)]);
+            if expr_needs_root(ctx, a) {
+                if args_may_alloc {
+                    ctx.push_temp_roots(fb, &[lget(ab)]);
+                } else {
+                    pending_roots.push(lget(ab));
+                }
+            }
             boxed_args.push(ab);
+        }
+        if !pending_roots.is_empty() {
+            ctx.push_temp_roots(fb, &pending_roots);
         }
 
         let (args_ptr, argc) = if boxed_args.is_empty() {

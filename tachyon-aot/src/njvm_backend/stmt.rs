@@ -18,7 +18,7 @@ use super::abi::{
     VAL_EMPTY,
 };
 use super::ir_helpers::{
-    FnBuilder, bin, box_f64_expr, c_f64, c_i32, c_null, c_u32, c_u64, call_c_op, conv,
+    FnBuilder, bin, c_f64, c_i32, c_null, c_u32, c_u64, call_c_op, conv,
     elem_cap_expr, is_f64_val, is_int32_val, is_tag_hi, lget, load, load_heap_view, load_u32,
     load_u64, load_u8_u32, lset, ptr_add_const, ptr_add_u64, ptr_elem_u32, raw_double_expr, store,
 };
@@ -27,6 +27,41 @@ use super::{
 };
 
 impl<'a> NjvmEmitter<'a> {
+    pub(super) fn emit_stmts(
+        &mut self,
+        fb: &mut FnBuilder,
+        ctx: &mut FnCtx<'a>,
+        stmts: &[Stmt],
+    ) -> Result<(), NjvmBackendError> {
+        let mut i = 0;
+        while i < stmts.len() {
+            // Fuse `upvalue[s] = expr; return upvalue[s];` (e.g. stateful counter closures)
+            // to eliminate the redundant upvalue read immediately after writing it.
+            if i + 1 < stmts.len()
+                && let StmtKind::AssignUpvalue { slot, value } = &stmts[i].kind
+                && let StmtKind::Return { value: Some(ret_expr) } = &stmts[i + 1].kind
+                && let ExprKind::UpvalueGet { slot: rslot } = ret_expr.kind
+                && *slot == rslot
+            {
+                let val_l = self.emit_expr(fb, ctx, value)?;
+                let vbox = self.emit_box_jsval(fb, ctx, val_l, value)?;
+                fb.emit_upvalue_set(ctx.cx_local, *slot, lget(vbox));
+                if let Some(rv) = ctx.ret_val_local {
+                    let ret_ty = ctx.func.return_type;
+                    let dummy = Expr::const_undefined();
+                    let coerced = self.emit_coerce_local(fb, ctx, vbox, ValType::JsVal, ret_ty, &dummy)?;
+                    fb.emit(lset(rv, lget(coerced)));
+                }
+                fb.emit(Op::Jmp { target: ctx.done_label });
+                i += 2;
+                continue;
+            }
+            self.emit_stmt(fb, ctx, &stmts[i])?;
+            i += 1;
+        }
+        Ok(())
+    }
+
     pub(super) fn emit_stmt(
         &mut self,
         fb: &mut FnBuilder,
@@ -106,9 +141,7 @@ impl<'a> NjvmEmitter<'a> {
                 if label.is_some() {
                     ctx.break_targets.push((*label, end_lbl));
                 }
-                for s in body {
-                    self.emit_stmt(fb, ctx, s)?;
-                }
+                self.emit_stmts(fb, ctx, body)?;
                 if label.is_some() {
                     ctx.break_targets.pop();
                     fb.emit_label(end_lbl);
@@ -875,7 +908,7 @@ impl<'a> NjvmEmitter<'a> {
                 });
                 let res_f64 = emit_dense_number(fb, ctx, value, idx_lid, d_idx, dense_fail);
                 let res_box = fb.add_local(Type::U64);
-                fb.emit(lset(res_box, box_f64_expr(lget(res_f64))));
+                fb.emit_box_f64_into(lget(res_f64), res_box);
                 fb.emit(store(
                     MemType::I64,
                     ptr_elem_u32(lget(fa.ptr_local), lget(d_idx), 8),
@@ -1008,17 +1041,18 @@ impl<'a> NjvmEmitter<'a> {
                 fb.emit(lset(dst_u32, lget(val_local)));
             }
             ValType::F64 => {
+                // !(v >= 0.0) rejects both negative numbers AND NaN in one comparison.
                 fb.emit(Op::JmpIf {
-                    cond: bin(BinaryOp::Lt, lget(val_local), c_f64(0.0), Type::F64),
+                    cond: bin(
+                        BinaryOp::Eq,
+                        bin(BinaryOp::Ge, lget(val_local), c_f64(0.0), Type::F64),
+                        c_i32(0),
+                        Type::I32,
+                    ),
                     target: fail,
                 });
                 fb.emit(Op::JmpIf {
                     cond: bin(BinaryOp::Ge, lget(val_local), c_f64(2_147_483_648.0), Type::F64),
-                    target: fail,
-                });
-                // Reject NaN
-                fb.emit(Op::JmpIf {
-                    cond: bin(BinaryOp::Ne, lget(val_local), lget(val_local), Type::F64),
                     target: fail,
                 });
                 let iv = fb.add_local(Type::I32);

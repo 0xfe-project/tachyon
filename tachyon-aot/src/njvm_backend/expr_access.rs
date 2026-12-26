@@ -17,7 +17,7 @@ use super::abi::{
     TAG_INT32_HI, TAG_OBJECT_HI, TAG_STRING_HI, VAL_EMPTY, VAL_UNDEFINED,
 };
 use super::ir_helpers::{
-    FnBuilder, bin, c_i32, c_null, c_u32, c_u64, call_c_op, conv, elem_cap_expr, is_tag_hi,
+    FnBuilder, bin, c_i32, c_null, c_u32, c_u64, call_c_op, conv, elem_cap_nonzero_expr, is_tag_hi,
     lget, lset, load, load_heap_view, load_u32, load_u64, load_u8_u32, ptr_add_const,
     ptr_add_u64, ptr_elem_u32, raw_double_expr, store,
 };
@@ -269,7 +269,7 @@ impl<'a> NjvmEmitter<'a> {
                     self.emit_known_slot_get_guard(fb, ctx.cx_local, obj_box, hint, dst, slow);
                     fb.emit(Op::Jmp { target: done });
                     fb.emit_label(slow);
-                    self.emit_prop_get_ic(fb, ctx, obj_box, *sid, dst);
+                    self.emit_prop_get_slow_call(fb, ctx, obj_box, *sid, dst);
                     fb.emit_label(done);
                 } else {
                     let key_str = &self.aot_module.strings[sid.0 as usize];
@@ -439,6 +439,38 @@ impl<'a> NjvmEmitter<'a> {
         fb.emit_label(done);
     }
 
+    /// Cold fallback for `emit_known_slot_get_guard` miss: invokes `tachyon_prop_get_slow_raw`
+    /// directly without duplicating a second inline IC probe on the slow path.
+    fn emit_prop_get_slow_call(
+        &mut self,
+        fb: &mut FnBuilder,
+        ctx: &mut FnCtx<'a>,
+        obj_box: u32,
+        sid: StringId,
+        dst_u64: u32,
+    ) {
+        let ic_gid = self.alloc_prop_ic();
+        let sg = self.strings[sid.0 as usize];
+        let saved = ctx.push_temp_roots(fb, &[lget(obj_box)]);
+        let fn_slow = self.mb.fn_prop_get_slow();
+        fb.emit(call_c_op(
+            fn_slow,
+            vec![
+                lget(ctx.cx_local),
+                lget(obj_box),
+                NExpr::ExternGlobalAddr(sg.bytes_gid),
+                c_u64(sg.len),
+                NExpr::ExternGlobalAddr(ic_gid),
+                fb.frame_ptr(ctx.scratch_u64_off),
+            ],
+            Some(ctx.st_local),
+        ));
+        ctx.pop_temp_roots(fb, saved);
+        fb.emit_check_status(ctx.st_local, ctx.err_target());
+        fb.emit(lset(dst_u64, load_u64(fb.frame_ptr(ctx.scratch_u64_off), 0)));
+        self.emit_refresh_fast_buffers(fb, ctx);
+    }
+
     fn emit_known_slot_get_guard(
         &self,
         fb: &mut FnBuilder,
@@ -508,17 +540,23 @@ impl<'a> NjvmEmitter<'a> {
         let slog = fb.add_local(Type::U32);
         fb.emit(lset(slog, load_u8_u32(lget(hdr), OBJ_HDR_SLOTS_LOG)));
         fb.emit(Op::JmpIf {
-            cond: bin(BinaryOp::Eq, lget(slog), c_u32(0xFF), Type::U32),
+            cond: bin(BinaryOp::Ge, lget(slog), c_u32(32), Type::U32),
             target: fail,
         });
-        let cap = bin(BinaryOp::Shl, c_u32(1), lget(slog), Type::U32);
-        fb.emit(Op::JmpIf {
-            cond: bin(BinaryOp::Ge, c_u32(hint.slot), cap, Type::U32),
-            target: fail,
-        });
+        if hint.slot > 0 {
+            let min_log = 32 - hint.slot.leading_zeros();
+            fb.emit(Op::JmpIf {
+                cond: bin(BinaryOp::Lt, lget(slog), c_u32(min_log), Type::U32),
+                target: fail,
+            });
+        }
         let sstart = load_u32(lget(hdr), OBJ_HDR_SLOTS_START);
         let vals_ptr = load(MemType::Ptr, lget(hv), HV_VALUES_PTR, 8);
-        let total_idx = bin(BinaryOp::Add, sstart, c_u32(hint.slot), Type::U32);
+        let total_idx = if hint.slot == 0 {
+            sstart
+        } else {
+            bin(BinaryOp::Add, sstart, c_u32(hint.slot), Type::U32)
+        };
         fb.emit(lset(
             dst_u64,
             load_u64(ptr_elem_u32(vals_ptr, total_idx, 8), 0),
@@ -855,7 +893,13 @@ impl<'a> NjvmEmitter<'a> {
             ),
             target: fail,
         });
-        let cap = elem_cap_expr(load_u8_u32(lget(hdr), OBJ_HDR_ELEMENTS_LOG));
+        let elog = fb.add_local(Type::U32);
+        fb.emit(lset(elog, load_u8_u32(lget(hdr), OBJ_HDR_ELEMENTS_LOG)));
+        fb.emit(Op::JmpIf {
+            cond: bin(BinaryOp::Eq, lget(elog), c_u32(0xFF), Type::U32),
+            target: fail,
+        });
+        let cap = elem_cap_nonzero_expr(lget(elog));
         fb.emit(Op::JmpIf {
             cond: bin(BinaryOp::Ge, lget(idx_u32), cap, Type::U32),
             target: fail,
@@ -1173,7 +1217,13 @@ impl<'a> NjvmEmitter<'a> {
         });
         let len = fb.add_local(Type::U32);
         fb.emit(lset(len, load_u32(lget(hdr), OBJ_HDR_PAYLOAD)));
-        let cap = elem_cap_expr(load_u8_u32(lget(hdr), OBJ_HDR_ELEMENTS_LOG));
+        let elog = fb.add_local(Type::U32);
+        fb.emit(lset(elog, load_u8_u32(lget(hdr), OBJ_HDR_ELEMENTS_LOG)));
+        fb.emit(Op::JmpIf {
+            cond: bin(BinaryOp::Eq, lget(elog), c_u32(0xFF), Type::U32),
+            target: fail,
+        });
+        let cap = elem_cap_nonzero_expr(lget(elog));
         fb.emit(Op::JmpIf {
             cond: bin(BinaryOp::Ge, lget(len), cap, Type::U32),
             target: fail,

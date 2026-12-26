@@ -208,7 +208,7 @@ pub(super) fn box_u32_expr(v_u32: Expr) -> Expr {
 
 pub(super) fn box_f64_expr(v_f64: Expr) -> Expr {
     // bits = bitcast<f64->u64>(v); (bits >= BOXED_MIN) ? CANON_NAN_BITS : bits
-    // Note: evaluates v_f64 twice if not a local, so callers should pass lget(tmp).
+    // Prefer `FnBuilder::emit_box_f64_into` to avoid duplicate bitcast lowering.
     let bits = bitcast(Type::F64, Type::U64, v_f64);
     let is_boxed_nan = bin(BinaryOp::Ge, bits.clone(), c_u64(BOXED_MIN), Type::U64);
     sel(is_boxed_nan, c_u64(CANON_NAN_BITS), bits)
@@ -241,8 +241,7 @@ pub(super) fn is_f64_val(v_u64: Expr) -> Expr {
 
 /// Computes `tachyon_elem_cap(elog: u32) -> u32`:
 /// `if elog == 0xFF { 0 } else { (((2 | (elog >> 7)) << (elog & 0x7F)) >> 1) as u32 }`
-pub(super) fn elem_cap_expr(elog_u32: Expr) -> Expr {
-    let is_empty = bin(BinaryOp::Eq, elog_u32.clone(), c_u32(0xFF), Type::U32);
+pub(super) fn elem_cap_nonzero_expr(elog_u32: Expr) -> Expr {
     let elog64 = conv(Type::U32, Type::U64, elog_u32);
     let mant = bin(
         BinaryOp::Or,
@@ -257,7 +256,12 @@ pub(super) fn elem_cap_expr(elog_u32: Expr) -> Expr {
         c_u64(1),
         Type::U64,
     );
-    sel(is_empty, c_u32(0), conv(Type::U64, Type::U32, cap64))
+    conv(Type::U64, Type::U32, cap64)
+}
+
+pub(super) fn elem_cap_expr(elog_u32: Expr) -> Expr {
+    let is_empty = bin(BinaryOp::Eq, elog_u32.clone(), c_u32(0xFF), Type::U32);
+    sel(is_empty, c_u32(0), elem_cap_nonzero_expr(elog_u32))
 }
 
 /// Reads `heap_view` pointer from `cx` (`*(cx + CX_HEAP_VIEW)`).
@@ -417,18 +421,25 @@ impl FnBuilder {
         self.emit(lset(hdr, ptr_elem_u32(objs_ptr, lget(eid), u64::from(OBJ_HDR_SIZE))));
         let slog = self.add_local(Type::U32);
         self.emit(lset(slog, load_u8_u32(lget(hdr), OBJ_HDR_SLOTS_LOG)));
+        // cap = 1 << slog for valid slog < 32 (0xFF means no slots).
         self.emit(Op::JmpIf {
-            cond: bin(BinaryOp::Eq, lget(slog), c_u32(0xFF), Type::U32),
+            cond: bin(BinaryOp::Ge, lget(slog), c_u32(32), Type::U32),
             target: done,
         });
-        let cap = bin(BinaryOp::Shl, c_u32(1), lget(slog), Type::U32);
-        self.emit(Op::JmpIf {
-            cond: bin(BinaryOp::Ge, c_u32(slot), cap, Type::U32),
-            target: done,
-        });
+        if slot > 0 {
+            let min_log = 32 - slot.leading_zeros();
+            self.emit(Op::JmpIf {
+                cond: bin(BinaryOp::Lt, lget(slog), c_u32(min_log), Type::U32),
+                target: done,
+            });
+        }
         let sstart = load_u32(lget(hdr), OBJ_HDR_SLOTS_START);
         let vals_ptr = load(MemType::Ptr, lget(hv), HV_VALUES_PTR, 8);
-        let idx = bin(BinaryOp::Add, sstart, c_u32(slot), Type::U32);
+        let idx = if slot == 0 {
+            sstart
+        } else {
+            bin(BinaryOp::Add, sstart, c_u32(slot), Type::U32)
+        };
         self.emit(lset(dst_u64, load_u64(ptr_elem_u32(vals_ptr, idx, 8), 0)));
         self.emit_label(done);
     }
@@ -451,19 +462,34 @@ impl FnBuilder {
         let slog = self.add_local(Type::U32);
         self.emit(lset(slog, load_u8_u32(lget(hdr), OBJ_HDR_SLOTS_LOG)));
         self.emit(Op::JmpIf {
-            cond: bin(BinaryOp::Eq, lget(slog), c_u32(0xFF), Type::U32),
+            cond: bin(BinaryOp::Ge, lget(slog), c_u32(32), Type::U32),
             target: done,
         });
-        let cap = bin(BinaryOp::Shl, c_u32(1), lget(slog), Type::U32);
-        self.emit(Op::JmpIf {
-            cond: bin(BinaryOp::Ge, c_u32(slot), cap, Type::U32),
-            target: done,
-        });
+        if slot > 0 {
+            let min_log = 32 - slot.leading_zeros();
+            self.emit(Op::JmpIf {
+                cond: bin(BinaryOp::Lt, lget(slog), c_u32(min_log), Type::U32),
+                target: done,
+            });
+        }
         let sstart = load_u32(lget(hdr), OBJ_HDR_SLOTS_START);
         let vals_ptr = load(MemType::Ptr, lget(hv), HV_VALUES_PTR, 8);
-        let idx = bin(BinaryOp::Add, sstart, c_u32(slot), Type::U32);
+        let idx = if slot == 0 {
+            sstart
+        } else {
+            bin(BinaryOp::Add, sstart, c_u32(slot), Type::U32)
+        };
         self.emit(store(MemType::I64, ptr_elem_u32(vals_ptr, idx, 8), val_u64, 0, 8));
         self.emit_label(done);
+    }
+
+    /// Boxes an `F64` value into `dst_u64` with a single `bitcast(F64->U64)` so x86-64
+    /// does not emit two `movq %xmm, %rax` instructions.
+    pub(super) fn emit_box_f64_into(&mut self, v_f64: Expr, dst_u64: u32) {
+        let bits = self.add_local(Type::U64);
+        self.emit(lset(bits, bitcast(Type::F64, Type::U64, v_f64)));
+        let is_boxed_nan = bin(BinaryOp::Ge, lget(bits), c_u64(BOXED_MIN), Type::U64);
+        self.emit(lset(dst_u64, sel(is_boxed_nan, c_u64(CANON_NAN_BITS), lget(bits))));
     }
 
     /// Emits `if status_local != STATUS_OK { goto err_target; }`.

@@ -9,9 +9,9 @@ use super::abi::{
     BOXED_MIN, SOA_CAP, SOA_DATA, SOA_LEN, TAG_INT32_HI, VAL_NULL, VAL_UNDEFINED, val_type_to_njvm,
 };
 use super::ir_helpers::{
-    FnBuilder, bin, box_bool_expr, box_f64_expr, box_i32_expr, box_u32_expr, c_f64, c_i32, c_u32,
-    c_u64, call_c_op, conv, lget, lset, load, load_u32, load_u64, ptr_add_u64, raw_double_expr,
-    store, un,
+    FnBuilder, bin, box_bool_expr, box_f64_expr, box_i32_expr, box_u32_expr, c_f64, c_i32, c_i64,
+    c_u32, c_u64, call_c_op, conv, lget, lset, load, load_u32, load_u64, ptr_add_u64,
+    raw_double_expr, store, un,
 };
 use super::{FnCtx, NjvmBackendError, NjvmEmitter, default_zero_expr};
 
@@ -381,7 +381,7 @@ impl<'a> NjvmEmitter<'a> {
             }
             (ValType::F64, ValType::JsVal) => {
                 let dst = fb.add_local(Type::U64);
-                fb.emit(lset(dst, box_f64_expr(lget(val_local))));
+                fb.emit_box_f64_into(lget(val_local), dst);
                 Ok(dst)
             }
             (ValType::Ptr, ValType::JsVal) => {
@@ -396,19 +396,19 @@ impl<'a> NjvmEmitter<'a> {
             }
             (ValType::JsVal, ValType::I32) => {
                 let dst = fb.add_local(Type::I32);
-                self.emit_unbox_i32_helper(fb, ctx.cx_local, val_local, dst, ctx.st_local, ctx.scratch_f64_off, ctx.err_target());
+                self.emit_unbox_i32_ctx(fb, ctx, val_local, dst);
                 Ok(dst)
             }
             (ValType::JsVal, ValType::U32) => {
                 let i = fb.add_local(Type::I32);
-                self.emit_unbox_i32_helper(fb, ctx.cx_local, val_local, i, ctx.st_local, ctx.scratch_f64_off, ctx.err_target());
+                self.emit_unbox_i32_ctx(fb, ctx, val_local, i);
                 let dst = fb.add_local(Type::U32);
                 fb.emit(lset(dst, conv(Type::I32, Type::U32, lget(i))));
                 Ok(dst)
             }
             (ValType::JsVal, ValType::F64) => {
                 let dst = fb.add_local(Type::F64);
-                self.emit_unbox_f64_helper(fb, ctx.cx_local, val_local, dst, ctx.st_local, ctx.scratch_f64_off, ctx.err_target());
+                self.emit_unbox_f64_ctx(fb, ctx, val_local, dst);
                 Ok(dst)
             }
             (ValType::Ptr, ValType::F64) => {
@@ -505,8 +505,26 @@ impl<'a> NjvmEmitter<'a> {
         rhs: &Expr,
         res_ty: ValType,
     ) -> Result<u32, NjvmBackendError> {
+        let lhs_needs_gc_root = lhs.ty == ValType::JsVal
+            && !matches!(
+                lhs.kind,
+                ExprKind::Const(
+                    ConstLit::Undefined
+                        | ConstLit::Null
+                        | ConstLit::Bool(_)
+                        | ConstLit::I32(_)
+                        | ConstLit::U32(_)
+                        | ConstLit::F64(_)
+                ) | ExprKind::Convert {
+                    op: ConvertOp::BoxI32
+                        | ConvertOp::BoxU32
+                        | ConvertOp::BoxF64
+                        | ConvertOp::BoxBool,
+                    ..
+                }
+            );
         let l = self.emit_expr(fb, ctx, lhs)?;
-        let saved_l = if lhs.ty == ValType::JsVal && super::expr_may_allocate(rhs) {
+        let saved_l = if lhs_needs_gc_root && super::expr_may_allocate(rhs) {
             Some(ctx.push_temp_roots(fb, &[lget(l)]))
         } else {
             None
@@ -621,6 +639,15 @@ impl<'a> NjvmEmitter<'a> {
                             self.emit_f64_to_i32(fb, df, dst);
                         }
                         BinOp::Rem => {
+                            let slow = fb.fresh_label();
+                            let done = fb.fresh_label();
+                            fb.emit(Op::JmpIf {
+                                cond: bin(BinaryOp::Le, lget(ri), c_i32(0), Type::I32),
+                                target: slow,
+                            });
+                            fb.emit(lset(dst, bin(BinaryOp::Rem, lget(li), lget(ri), Type::I32)));
+                            fb.emit(Op::Jmp { target: done });
+                            fb.emit_label(slow);
                             let fn_fmod = self.mb.fn_fmod();
                             let df = fb.add_local(Type::F64);
                             fb.emit(call_c_op(
@@ -632,6 +659,7 @@ impl<'a> NjvmEmitter<'a> {
                                 Some(df),
                             ));
                             self.emit_f64_to_i32(fb, df, dst);
+                            fb.emit_label(done);
                         }
                         _ => unreachable!(),
                     }
@@ -654,63 +682,156 @@ impl<'a> NjvmEmitter<'a> {
                             fb.emit(lset(dst, bin(BinaryOp::Div, lget(lf), lget(rf), Type::F64)))
                         }
                         BinOp::Rem => {
-                            // Fast integer fmod when both are non-negative safe integers
-                            let slow = fb.fresh_label();
-                            let done = fb.fresh_label();
-                            let a_ge0 = bin(BinaryOp::Ge, lget(lf), c_f64(0.0), Type::F64);
-                            let b_gt0 = bin(BinaryOp::Gt, lget(rf), c_f64(0.0), Type::F64);
-                            let a_lt =
-                                bin(BinaryOp::Lt, lget(lf), c_f64(9_007_199_254_740_992.0), Type::F64);
-                            let b_lt =
-                                bin(BinaryOp::Lt, lget(rf), c_f64(9_007_199_254_740_992.0), Type::F64);
-                            let ok1 = bin(
-                                BinaryOp::And,
-                                bin(BinaryOp::And, a_ge0, b_gt0, Type::I32),
-                                bin(BinaryOp::And, a_lt, b_lt, Type::I32),
-                                Type::I32,
-                            );
-                            fb.emit(Op::JmpIf {
-                                cond: bin(BinaryOp::Eq, ok1, c_i32(0), Type::I32),
-                                target: slow,
-                            });
-                            let ia = fb.add_local(Type::I64);
-                            let ib = fb.add_local(Type::I64);
-                            fb.emit(lset(ia, conv(Type::F64, Type::I64, lget(lf))));
-                            fb.emit(lset(ib, conv(Type::F64, Type::I64, lget(rf))));
-                            let eq_a = bin(
-                                BinaryOp::Eq,
-                                conv(Type::I64, Type::F64, lget(ia)),
-                                lget(lf),
-                                Type::F64,
-                            );
-                            let eq_b = bin(
-                                BinaryOp::Eq,
-                                conv(Type::I64, Type::F64, lget(ib)),
-                                lget(rf),
-                                Type::F64,
-                            );
-                            fb.emit(Op::JmpIf {
-                                cond: bin(
-                                    BinaryOp::Eq,
-                                    bin(BinaryOp::And, eq_a, eq_b, Type::I32),
-                                    c_i32(0),
+                            let const_rhs_int: Option<i64> = match rhs.kind {
+                                ExprKind::Const(ConstLit::F64(v))
+                                    if v.is_finite()
+                                        && v >= 1.0
+                                        && v < 9_007_199_254_740_992.0
+                                        && (v as i64) as f64 == v =>
+                                {
+                                    Some(v as i64)
+                                }
+                                ExprKind::Const(ConstLit::I32(v)) if v >= 1 => Some(i64::from(v)),
+                                ExprKind::Const(ConstLit::U32(v)) if v >= 1 => Some(i64::from(v)),
+                                _ => None,
+                            };
+                            let lhs_i32_local: Option<u32> = if lhs.ty == ValType::I32 {
+                                Some(l)
+                            } else if let ExprKind::Convert {
+                                op: ConvertOp::I32ToF64,
+                                arg,
+                            } = &lhs.kind
+                            {
+                                if let ExprKind::Local(lid) = arg.kind {
+                                    ctx.scalar_locals.get(&lid).copied()
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            };
+                            if let (Some(c), Some(li)) = (const_rhs_int, lhs_i32_local)
+                                && c <= i64::from(i32::MAX)
+                            {
+                                let slow = fb.fresh_label();
+                                let done = fb.fresh_label();
+                                fb.emit(Op::JmpIf {
+                                    cond: bin(BinaryOp::Lt, lget(li), c_i32(0), Type::I32),
+                                    target: slow,
+                                });
+                                let c32 = c as i32;
+                                let rem_i32 = if (c32 as u32).is_power_of_two() {
+                                    bin(BinaryOp::And, lget(li), c_i32(c32 - 1), Type::I32)
+                                } else {
+                                    bin(BinaryOp::Rem, lget(li), c_i32(c32), Type::I32)
+                                };
+                                fb.emit(lset(dst, conv(Type::I32, Type::F64, rem_i32)));
+                                fb.emit(Op::Jmp { target: done });
+                                fb.emit_label(slow);
+                                let fn_fmod = self.mb.fn_fmod();
+                                fb.emit(call_c_op(fn_fmod, vec![lget(lf), lget(rf)], Some(dst)));
+                                fb.emit_label(done);
+                            } else if let Some(c) = const_rhs_int {
+                                let slow = fb.fresh_label();
+                                let done = fb.fresh_label();
+                                fb.emit(Op::JmpIf {
+                                    cond: bin(
+                                        BinaryOp::Eq,
+                                        bin(BinaryOp::Ge, lget(lf), c_f64(0.0), Type::F64),
+                                        c_i32(0),
+                                        Type::I32,
+                                    ),
+                                    target: slow,
+                                });
+                                fb.emit(Op::JmpIf {
+                                    cond: bin(
+                                        BinaryOp::Ge,
+                                        lget(lf),
+                                        c_f64(9_007_199_254_740_992.0),
+                                        Type::F64,
+                                    ),
+                                    target: slow,
+                                });
+                                let ia = fb.add_local(Type::I64);
+                                fb.emit(lset(ia, conv(Type::F64, Type::I64, lget(lf))));
+                                fb.emit(Op::JmpIf {
+                                    cond: bin(
+                                        BinaryOp::Ne,
+                                        conv(Type::I64, Type::F64, lget(ia)),
+                                        lget(lf),
+                                        Type::F64,
+                                    ),
+                                    target: slow,
+                                });
+                                let rem_i64 = if (c as u64).is_power_of_two() {
+                                    bin(BinaryOp::And, lget(ia), c_i64(c - 1), Type::I64)
+                                } else {
+                                    bin(BinaryOp::Rem, lget(ia), c_i64(c), Type::I64)
+                                };
+                                fb.emit(lset(dst, conv(Type::I64, Type::F64, rem_i64)));
+                                fb.emit(Op::Jmp { target: done });
+                                fb.emit_label(slow);
+                                let fn_fmod = self.mb.fn_fmod();
+                                fb.emit(call_c_op(fn_fmod, vec![lget(lf), lget(rf)], Some(dst)));
+                                fb.emit_label(done);
+                            } else {
+                                let slow = fb.fresh_label();
+                                let done = fb.fresh_label();
+                                let a_ge0 = bin(BinaryOp::Ge, lget(lf), c_f64(0.0), Type::F64);
+                                let b_gt0 = bin(BinaryOp::Gt, lget(rf), c_f64(0.0), Type::F64);
+                                let a_lt =
+                                    bin(BinaryOp::Lt, lget(lf), c_f64(9_007_199_254_740_992.0), Type::F64);
+                                let b_lt =
+                                    bin(BinaryOp::Lt, lget(rf), c_f64(9_007_199_254_740_992.0), Type::F64);
+                                let ok1 = bin(
+                                    BinaryOp::And,
+                                    bin(BinaryOp::And, a_ge0, b_gt0, Type::I32),
+                                    bin(BinaryOp::And, a_lt, b_lt, Type::I32),
                                     Type::I32,
-                                ),
-                                target: slow,
-                            });
-                            fb.emit(lset(
-                                dst,
-                                conv(
-                                    Type::I64,
+                                );
+                                fb.emit(Op::JmpIf {
+                                    cond: bin(BinaryOp::Eq, ok1, c_i32(0), Type::I32),
+                                    target: slow,
+                                });
+                                let ia = fb.add_local(Type::I64);
+                                let ib = fb.add_local(Type::I64);
+                                fb.emit(lset(ia, conv(Type::F64, Type::I64, lget(lf))));
+                                fb.emit(lset(ib, conv(Type::F64, Type::I64, lget(rf))));
+                                let eq_a = bin(
+                                    BinaryOp::Eq,
+                                    conv(Type::I64, Type::F64, lget(ia)),
+                                    lget(lf),
                                     Type::F64,
-                                    bin(BinaryOp::Rem, lget(ia), lget(ib), Type::I64),
-                                ),
-                            ));
-                            fb.emit(Op::Jmp { target: done });
-                            fb.emit_label(slow);
-                            let fn_fmod = self.mb.fn_fmod();
-                            fb.emit(call_c_op(fn_fmod, vec![lget(lf), lget(rf)], Some(dst)));
-                            fb.emit_label(done);
+                                );
+                                let eq_b = bin(
+                                    BinaryOp::Eq,
+                                    conv(Type::I64, Type::F64, lget(ib)),
+                                    lget(rf),
+                                    Type::F64,
+                                );
+                                fb.emit(Op::JmpIf {
+                                    cond: bin(
+                                        BinaryOp::Eq,
+                                        bin(BinaryOp::And, eq_a, eq_b, Type::I32),
+                                        c_i32(0),
+                                        Type::I32,
+                                    ),
+                                    target: slow,
+                                });
+                                fb.emit(lset(
+                                    dst,
+                                    conv(
+                                        Type::I64,
+                                        Type::F64,
+                                        bin(BinaryOp::Rem, lget(ia), lget(ib), Type::I64),
+                                    ),
+                                ));
+                                fb.emit(Op::Jmp { target: done });
+                                fb.emit_label(slow);
+                                let fn_fmod = self.mb.fn_fmod();
+                                fb.emit(call_c_op(fn_fmod, vec![lget(lf), lget(rf)], Some(dst)));
+                                fb.emit_label(done);
+                            }
                         }
                         _ => unreachable!(),
                     }
@@ -765,21 +886,58 @@ impl<'a> NjvmEmitter<'a> {
         r: u32,
         rhs: &Expr,
     ) -> Result<u32, NjvmBackendError> {
-        let lb = self.emit_box_jsval(fb, ctx, l, lhs)?;
-        let rb = self.emit_box_jsval(fb, ctx, r, rhs)?;
         let dst = fb.add_local(Type::U64);
         let slow = fb.fresh_label();
         let done = fb.fresh_label();
         let a = fb.add_local(Type::F64);
         let b = fb.add_local(Type::F64);
-        self.emit_try_extract_num_jsval(fb, lb, a, slow);
-        self.emit_try_extract_num_jsval(fb, rb, b, slow);
+        let const_boxed_f64 = |e: &Expr| -> Option<f64> {
+            match &e.kind {
+                ExprKind::Const(ConstLit::I32(v)) => Some(f64::from(*v)),
+                ExprKind::Const(ConstLit::U32(v)) => Some(f64::from(*v)),
+                ExprKind::Const(ConstLit::F64(v)) => Some(*v),
+                ExprKind::Convert {
+                    op: ConvertOp::BoxI32 | ConvertOp::BoxU32 | ConvertOp::BoxF64,
+                    arg,
+                } => match arg.kind {
+                    ExprKind::Const(ConstLit::I32(v)) => Some(f64::from(v)),
+                    ExprKind::Const(ConstLit::U32(v)) => Some(f64::from(v)),
+                    ExprKind::Const(ConstLit::F64(v)) => Some(v),
+                    _ => None,
+                },
+                _ => None,
+            }
+        };
+        if let Some(cv) = const_boxed_f64(lhs) {
+            fb.emit(lset(a, c_f64(cv)));
+        } else {
+            match lhs.ty {
+                ValType::F64 => fb.emit(lset(a, lget(l))),
+                ValType::I32 => fb.emit(lset(a, conv(Type::I32, Type::F64, lget(l)))),
+                ValType::U32 => fb.emit(lset(a, conv(Type::U32, Type::F64, lget(l)))),
+                ValType::JsVal => self.emit_try_extract_num_jsval(fb, l, a, slow),
+                _ => fb.emit(Op::Jmp { target: slow }),
+            }
+        }
+        if let Some(cv) = const_boxed_f64(rhs) {
+            fb.emit(lset(b, c_f64(cv)));
+        } else {
+            match rhs.ty {
+                ValType::F64 => fb.emit(lset(b, lget(r))),
+                ValType::I32 => fb.emit(lset(b, conv(Type::I32, Type::F64, lget(r)))),
+                ValType::U32 => fb.emit(lset(b, conv(Type::U32, Type::F64, lget(r)))),
+                ValType::JsVal => self.emit_try_extract_num_jsval(fb, r, b, slow),
+                _ => fb.emit(Op::Jmp { target: slow }),
+            }
+        }
         let sum_f = fb.add_local(Type::F64);
         fb.emit(lset(sum_f, bin(BinaryOp::Add, lget(a), lget(b), Type::F64)));
-        fb.emit(lset(dst, box_f64_expr(lget(sum_f))));
+        fb.emit_box_f64_into(lget(sum_f), dst);
         fb.emit(Op::Jmp { target: done });
 
         fb.emit_label(slow);
+        let lb = self.emit_box_jsval(fb, ctx, l, lhs)?;
+        let rb = self.emit_box_jsval(fb, ctx, r, rhs)?;
         let saved = ctx.push_temp_roots(fb, &[lget(lb), lget(rb)]);
         let fn_add = self.mb.fn_add();
         fb.emit(call_c_op(
@@ -1104,7 +1262,7 @@ impl<'a> NjvmEmitter<'a> {
                 }
                 _ => {
                     let dst = fb.add_local(Type::I32);
-                    self.emit_unbox_i32_helper(fb, ctx.cx_local, a, dst, ctx.st_local, ctx.scratch_f64_off, ctx.err_target());
+                    self.emit_unbox_i32_ctx(fb, ctx, a, dst);
                     Ok(dst)
                 }
             },
@@ -1122,7 +1280,7 @@ impl<'a> NjvmEmitter<'a> {
                 }
                 _ => {
                     let dst = fb.add_local(Type::F64);
-                    self.emit_unbox_f64_helper(fb, ctx.cx_local, a, dst, ctx.st_local, ctx.scratch_f64_off, ctx.err_target());
+                    self.emit_unbox_f64_ctx(fb, ctx, a, dst);
                     Ok(dst)
                 }
             },
@@ -1474,26 +1632,82 @@ impl<'a> NjvmEmitter<'a> {
         fb.emit(lset(dst, c_f64(0.0)));
         let slow = fb.fresh_label();
         let done = fb.fresh_label();
-        let fn_dec = self.mb.fn_i32_dec_len();
-        let ok = fb.add_local(Type::U8);
-        fb.emit(call_c_op(
-            fn_dec,
-            vec![lget(vf), fb.frame_ptr(ctx.scratch_f64_off)],
-            Some(ok),
-        ));
+        // Inline fast path for exact i32 values (matches tachyon_i32_dec_len, zero FFI).
         fb.emit(Op::JmpIf {
             cond: bin(
                 BinaryOp::Eq,
-                conv(Type::U8, Type::I32, lget(ok)),
+                bin(BinaryOp::Ge, lget(vf), c_f64(-2_147_483_648.0), Type::F64),
                 c_i32(0),
                 Type::I32,
             ),
             target: slow,
         });
+        fb.emit(Op::JmpIf {
+            cond: bin(BinaryOp::Gt, lget(vf), c_f64(2_147_483_647.0), Type::F64),
+            target: slow,
+        });
+        let iv = fb.add_local(Type::I32);
+        fb.emit(lset(iv, conv(Type::F64, Type::I32, lget(vf))));
+        fb.emit(Op::JmpIf {
+            cond: bin(BinaryOp::Ne, conv(Type::I32, Type::F64, lget(iv)), lget(vf), Type::F64),
+            target: slow,
+        });
+        let iv64 = conv(Type::I32, Type::I64, lget(iv));
+        let is_neg = bin(BinaryOp::Lt, lget(iv), c_i32(0), Type::I32);
+        let abs64 = fb.add_local(Type::U64);
         fb.emit(lset(
-            dst,
-            load(MemType::F64, fb.frame_ptr(ctx.scratch_f64_off), 0, 8),
+            abs64,
+            conv(
+                Type::I64,
+                Type::U64,
+                super::ir_helpers::sel(
+                    is_neg.clone(),
+                    bin(BinaryOp::Sub, c_i64(0), iv64.clone(), Type::I64),
+                    iv64,
+                ),
+            ),
         ));
+        let u = fb.add_local(Type::U32);
+        fb.emit(lset(u, conv(Type::U64, Type::U32, lget(abs64))));
+        let digits = super::ir_helpers::sel(
+            bin(BinaryOp::Lt, lget(u), c_u32(10), Type::U32),
+            c_i32(1),
+            super::ir_helpers::sel(
+                bin(BinaryOp::Lt, lget(u), c_u32(100), Type::U32),
+                c_i32(2),
+                super::ir_helpers::sel(
+                    bin(BinaryOp::Lt, lget(u), c_u32(1_000), Type::U32),
+                    c_i32(3),
+                    super::ir_helpers::sel(
+                        bin(BinaryOp::Lt, lget(u), c_u32(10_000), Type::U32),
+                        c_i32(4),
+                        super::ir_helpers::sel(
+                            bin(BinaryOp::Lt, lget(u), c_u32(100_000), Type::U32),
+                            c_i32(5),
+                            super::ir_helpers::sel(
+                                bin(BinaryOp::Lt, lget(u), c_u32(1_000_000), Type::U32),
+                                c_i32(6),
+                                super::ir_helpers::sel(
+                                    bin(BinaryOp::Lt, lget(u), c_u32(10_000_000), Type::U32),
+                                    c_i32(7),
+                                    super::ir_helpers::sel(
+                                        bin(BinaryOp::Lt, lget(u), c_u32(100_000_000), Type::U32),
+                                        c_i32(8),
+                                        super::ir_helpers::sel(
+                                            bin(BinaryOp::Lt, lget(u), c_u32(1_000_000_000), Type::U32),
+                                            c_i32(9),
+                                            c_i32(10),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        );
+        let len_i32 = bin(BinaryOp::Add, digits, is_neg, Type::I32);
+        fb.emit(lset(dst, conv(Type::I32, Type::F64, len_i32)));
         fb.emit(Op::Jmp { target: done });
 
         fb.emit_label(slow);
