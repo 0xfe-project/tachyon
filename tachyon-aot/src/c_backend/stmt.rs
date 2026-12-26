@@ -448,25 +448,24 @@ impl<'a> CEmitter<'a> {
                     let sc_tmp = self.fresh_tmp("axpy_s");
                     let ok_tmp = self.fresh_tmp("axpy_ok");
                     let k_tmp = self.fresh_tmp("axpy_k");
-                    let mut sc_ok = String::new();
-                    match sc_ty {
+                    let sc_ok = match sc_ty {
                         ValType::F64 => {
                             writeln!(self.out, "{pad}double {sc_tmp} = ({sc_l});")?;
-                            sc_ok = format!("isfinite({sc_tmp})");
+                            format!("isfinite({sc_tmp})")
                         }
                         ValType::I32 | ValType::U32 => {
                             writeln!(self.out, "{pad}double {sc_tmp} = (double)({sc_l});")?;
-                            sc_ok = "1".to_owned();
+                            "1".to_owned()
                         }
                         ValType::JsVal => {
                             writeln!(self.out, "{pad}double {sc_tmp} = ({sc_l} < TACHYON_BOXED_MIN) ? tachyon_raw_double({sc_l}) : NAN;")?;
-                            sc_ok = format!("(({sc_l} & 0x7FF0000000000000ULL) != 0x7FF0000000000000ULL)");
+                            format!("(({sc_l} & 0x7FF0000000000000ULL) != 0x7FF0000000000000ULL)")
                         }
                         _ => {
                             writeln!(self.out, "{pad}double {sc_tmp} = NAN;")?;
-                            sc_ok = "0".to_owned();
+                            "0".to_owned()
                         }
-                    }
+                    };
                     writeln!(
                         self.out,
                         "{pad}if (__builtin_expect({idx_l} >= 0 && {lim_i} > {idx_l} && {dst_fb_ptr} != NULL && {src_fb_ptr} != NULL && {dst_fb_ptr} != {src_fb_ptr} && (uint32_t){lim_i} <= {dst_fb_len} && (uint32_t){lim_i} <= {src_fb_len} && {sc_ok}, 1)) {{",
