@@ -16,35 +16,57 @@ pub fn run(module: &mut AotModule) {
         let FunctionLowering::Compiled { body, .. } = &mut func.lowering else {
             continue;
         };
-        rewrite_stmts(body, &strings, &compiled_flags);
+        let mut unsafe_locals = std::collections::HashSet::new();
+        collect_unsafe_alias_locals(body, &strings, &mut unsafe_locals);
+        rewrite_stmts(body, &strings, &compiled_flags, &unsafe_locals);
     }
 }
 
-fn rewrite_stmts(stmts: &mut [Stmt], strings: &[String], compiled: &[bool]) {
+fn collect_unsafe_alias_locals(
+    stmts: &[Stmt],
+    strings: &[String],
+    out: &mut std::collections::HashSet<crate::ir::LocalId>,
+) {
     for stmt in stmts {
-        rewrite_stmt(stmt, strings, compiled);
+        if let StmtKind::AssignLocal { local, value } = &stmt.kind
+            && let ExprKind::GlobalGet { name } = value.kind
+            && strings.get(name.0 as usize).map(String::as_str) == Some("tachyonUnsafe")
+        {
+            out.insert(*local);
+        }
     }
 }
 
-fn rewrite_stmt(stmt: &mut Stmt, strings: &[String], compiled: &[bool]) {
+fn rewrite_stmts(
+    stmts: &mut [Stmt],
+    strings: &[String],
+    compiled: &[bool],
+    unsafe_locals: &std::collections::HashSet<crate::ir::LocalId>,
+) {
+    for stmt in stmts {
+        rewrite_stmt(stmt, strings, compiled, unsafe_locals);
+    }
+}
+
+fn rewrite_stmt(stmt: &mut Stmt, strings: &[String], compiled: &[bool], unsafe_locals: &std::collections::HashSet<crate::ir::LocalId>) {
     match &mut stmt.kind {
         StmtKind::Expr(e)
         | StmtKind::AssignLocal { value: e, .. }
         | StmtKind::AssignGlobal { value: e, .. }
         | StmtKind::AssignUpvalue { value: e, .. }
-        | StmtKind::Throw { value: e, .. } => rewrite_expr(e, strings, compiled),
+        | StmtKind::Throw { value: e, .. } => rewrite_expr(e, strings, compiled, unsafe_locals),
         StmtKind::SoaSet { index, value, .. } => {
-            rewrite_expr(index, strings, compiled);
-            rewrite_expr(value, strings, compiled);
+            rewrite_expr(index, strings, compiled, unsafe_locals);
+            rewrite_expr(value, strings, compiled, unsafe_locals);
         }
         StmtKind::PropSet {
             object, key, value, ..
         } => {
-            rewrite_expr(object, strings, compiled);
+            rewrite_expr(object, strings, compiled, unsafe_locals);
             if let PropKey::Computed(k) = key {
-                rewrite_expr(k, strings, compiled);
+                rewrite_expr(k, strings, compiled, unsafe_locals);
             }
-            rewrite_expr(value, strings, compiled);
+            rewrite_expr(value, strings, compiled, unsafe_locals);
         }
         StmtKind::ElemSet {
             container,
@@ -52,31 +74,31 @@ fn rewrite_stmt(stmt: &mut Stmt, strings: &[String], compiled: &[bool]) {
             value,
             ..
         } => {
-            rewrite_expr(container, strings, compiled);
-            rewrite_expr(index, strings, compiled);
-            rewrite_expr(value, strings, compiled);
+            rewrite_expr(container, strings, compiled, unsafe_locals);
+            rewrite_expr(index, strings, compiled, unsafe_locals);
+            rewrite_expr(value, strings, compiled, unsafe_locals);
         }
-        StmtKind::Block { body, .. } => rewrite_stmts(body, strings, compiled),
+        StmtKind::Block { body, .. } => rewrite_stmts(body, strings, compiled, unsafe_locals),
         StmtKind::If {
             cond,
             then_body,
             else_body,
         } => {
-            rewrite_expr(cond, strings, compiled);
-            rewrite_stmts(then_body, strings, compiled);
+            rewrite_expr(cond, strings, compiled, unsafe_locals);
+            rewrite_stmts(then_body, strings, compiled, unsafe_locals);
             if let Some(eb) = else_body {
-                rewrite_stmts(eb, strings, compiled);
+                rewrite_stmts(eb, strings, compiled, unsafe_locals);
             }
         }
         StmtKind::Loop {
             cond, update, body, ..
         } => {
             if let Some(c) = cond {
-                rewrite_expr(c, strings, compiled);
+                rewrite_expr(c, strings, compiled, unsafe_locals);
             }
-            rewrite_stmts(body, strings, compiled);
+            rewrite_stmts(body, strings, compiled, unsafe_locals);
             if let Some(u) = update {
-                rewrite_stmts(u, strings, compiled);
+                rewrite_stmts(u, strings, compiled, unsafe_locals);
             }
         }
         StmtKind::Switch {
@@ -85,13 +107,13 @@ fn rewrite_stmt(stmt: &mut Stmt, strings: &[String], compiled: &[bool]) {
             default_body,
             ..
         } => {
-            rewrite_expr(subject, strings, compiled);
+            rewrite_expr(subject, strings, compiled, unsafe_locals);
             for c in cases {
-                rewrite_expr(&mut c.test, strings, compiled);
-                rewrite_stmts(&mut c.body, strings, compiled);
+                rewrite_expr(&mut c.test, strings, compiled, unsafe_locals);
+                rewrite_stmts(&mut c.body, strings, compiled, unsafe_locals);
             }
             if let Some(def) = default_body {
-                rewrite_stmts(def, strings, compiled);
+                rewrite_stmts(def, strings, compiled, unsafe_locals);
             }
         }
         StmtKind::Try {
@@ -100,24 +122,24 @@ fn rewrite_stmt(stmt: &mut Stmt, strings: &[String], compiled: &[bool]) {
             finally_body,
             ..
         } => {
-            rewrite_stmts(try_body, strings, compiled);
+            rewrite_stmts(try_body, strings, compiled, unsafe_locals);
             if let Some(cb) = catch_body {
-                rewrite_stmts(cb, strings, compiled);
+                rewrite_stmts(cb, strings, compiled, unsafe_locals);
             }
             if let Some(fb) = finally_body {
-                rewrite_stmts(fb, strings, compiled);
+                rewrite_stmts(fb, strings, compiled, unsafe_locals);
             }
         }
         StmtKind::Return { value } => {
             if let Some(v) = value {
-                rewrite_expr(v, strings, compiled);
+                rewrite_expr(v, strings, compiled, unsafe_locals);
             }
         }
         StmtKind::Break { .. } | StmtKind::Continue { .. } => {}
     }
 }
 
-fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool]) {
+fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool], unsafe_locals: &std::collections::HashSet<crate::ir::LocalId>) {
     // Bottom-up: rewrite children first so nested chains like arr.filter(...).map(...) match too.
     match &mut expr.kind {
         ExprKind::Const(_)
@@ -126,14 +148,14 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool]) {
         | ExprKind::UpvalueGet { .. }
         | ExprKind::This => return,
         ExprKind::Binary { lhs, rhs, .. } => {
-            rewrite_expr(lhs, strings, compiled);
-            rewrite_expr(rhs, strings, compiled);
+            rewrite_expr(lhs, strings, compiled, unsafe_locals);
+            rewrite_expr(rhs, strings, compiled, unsafe_locals);
             return;
         }
         ExprKind::Unary { arg, .. }
         | ExprKind::Convert { arg, .. }
         | ExprKind::NewTypedArray { arg, .. } => {
-            rewrite_expr(arg, strings, compiled);
+            rewrite_expr(arg, strings, compiled, unsafe_locals);
             return;
         }
         ExprKind::Select {
@@ -141,27 +163,27 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool]) {
             then_expr,
             else_expr,
         } => {
-            rewrite_expr(cond, strings, compiled);
-            rewrite_expr(then_expr, strings, compiled);
-            rewrite_expr(else_expr, strings, compiled);
+            rewrite_expr(cond, strings, compiled, unsafe_locals);
+            rewrite_expr(then_expr, strings, compiled, unsafe_locals);
+            rewrite_expr(else_expr, strings, compiled, unsafe_locals);
             return;
         }
         ExprKind::NewObj { values, .. } => {
             for v in values {
-                rewrite_expr(v, strings, compiled);
+                rewrite_expr(v, strings, compiled, unsafe_locals);
             }
             return;
         }
         ExprKind::NewArray { elements, .. } => {
             for e in elements {
-                rewrite_expr(e, strings, compiled);
+                rewrite_expr(e, strings, compiled, unsafe_locals);
             }
             return;
         }
         ExprKind::PropGet { object, key, .. } => {
-            rewrite_expr(object, strings, compiled);
+            rewrite_expr(object, strings, compiled, unsafe_locals);
             if let PropKey::Computed(k) = key {
-                rewrite_expr(k, strings, compiled);
+                rewrite_expr(k, strings, compiled, unsafe_locals);
             }
             // Fuse `arr.filter(cb).length` -> `ArrayFilterLen` (zero intermediate array) for 0-capture filter.
             if let PropKey::Named(sid) = key
@@ -188,12 +210,12 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool]) {
         ExprKind::ElemGet {
             container, index, ..
         } => {
-            rewrite_expr(container, strings, compiled);
-            rewrite_expr(index, strings, compiled);
+            rewrite_expr(container, strings, compiled, unsafe_locals);
+            rewrite_expr(index, strings, compiled, unsafe_locals);
             return;
         }
         ExprKind::LenGet { container } => {
-            rewrite_expr(container, strings, compiled);
+            rewrite_expr(container, strings, compiled, unsafe_locals);
             if let ExprKind::ArrayHoCall {
                 array,
                 method: ArrayHoMethod::Filter,
@@ -214,13 +236,13 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool]) {
         }
         ExprKind::CallDirect { args, .. } | ExprKind::CallAbi { args, .. } => {
             for a in args {
-                rewrite_expr(a, strings, compiled);
+                rewrite_expr(a, strings, compiled, unsafe_locals);
             }
             return;
         }
         ExprKind::MakeClosure { captures, .. } => {
             for c in captures {
-                rewrite_expr(c, strings, compiled);
+                rewrite_expr(c, strings, compiled, unsafe_locals);
             }
             return;
         }
@@ -230,23 +252,23 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool]) {
             init,
             ..
         } => {
-            rewrite_expr(array, strings, compiled);
+            rewrite_expr(array, strings, compiled, unsafe_locals);
             for c in captures {
-                rewrite_expr(c, strings, compiled);
+                rewrite_expr(c, strings, compiled, unsafe_locals);
             }
             if let Some(i) = init {
-                rewrite_expr(i, strings, compiled);
+                rewrite_expr(i, strings, compiled, unsafe_locals);
             }
             return;
         }
         ExprKind::ArrayPush1 { array, value, .. } => {
-            rewrite_expr(array, strings, compiled);
-            rewrite_expr(value, strings, compiled);
+            rewrite_expr(array, strings, compiled, unsafe_locals);
+            rewrite_expr(value, strings, compiled, unsafe_locals);
             return;
         }
         ExprKind::StrCharCodeAt { string, index, .. } => {
-            rewrite_expr(string, strings, compiled);
-            rewrite_expr(index, strings, compiled);
+            rewrite_expr(string, strings, compiled, unsafe_locals);
+            rewrite_expr(index, strings, compiled, unsafe_locals);
             return;
         }
         ExprKind::ArrayFilterMapReduce {
@@ -257,58 +279,58 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool]) {
             init,
             ..
         } => {
-            rewrite_expr(array, strings, compiled);
+            rewrite_expr(array, strings, compiled, unsafe_locals);
             for c in filter_caps {
-                rewrite_expr(c, strings, compiled);
+                rewrite_expr(c, strings, compiled, unsafe_locals);
             }
             for c in map_caps {
-                rewrite_expr(c, strings, compiled);
+                rewrite_expr(c, strings, compiled, unsafe_locals);
             }
             for c in reduce_caps {
-                rewrite_expr(c, strings, compiled);
+                rewrite_expr(c, strings, compiled, unsafe_locals);
             }
-            rewrite_expr(init, strings, compiled);
+            rewrite_expr(init, strings, compiled, unsafe_locals);
             return;
         }
         ExprKind::ArrayFilterLen {
             array, filter_caps, ..
         } => {
-            rewrite_expr(array, strings, compiled);
+            rewrite_expr(array, strings, compiled, unsafe_locals);
             for c in filter_caps {
-                rewrite_expr(c, strings, compiled);
+                rewrite_expr(c, strings, compiled, unsafe_locals);
             }
             return;
         }
         ExprKind::RawMemLoad { ptr, offset, .. } => {
-            rewrite_expr(ptr, strings, compiled);
-            rewrite_expr(offset, strings, compiled);
+            rewrite_expr(ptr, strings, compiled, unsafe_locals);
+            rewrite_expr(offset, strings, compiled, unsafe_locals);
             return;
         }
         ExprKind::RawMemStore {
             ptr, offset, value, ..
         } => {
-            rewrite_expr(ptr, strings, compiled);
-            rewrite_expr(offset, strings, compiled);
-            rewrite_expr(value, strings, compiled);
+            rewrite_expr(ptr, strings, compiled, unsafe_locals);
+            rewrite_expr(offset, strings, compiled, unsafe_locals);
+            rewrite_expr(value, strings, compiled, unsafe_locals);
             return;
         }
         ExprKind::NumStrLen { value, .. } => {
-            rewrite_expr(value, strings, compiled);
+            rewrite_expr(value, strings, compiled, unsafe_locals);
             return;
         }
         ExprKind::NumStrCharCodeAt { value, index, .. } => {
-            rewrite_expr(value, strings, compiled);
-            rewrite_expr(index, strings, compiled);
+            rewrite_expr(value, strings, compiled, unsafe_locals);
+            rewrite_expr(index, strings, compiled, unsafe_locals);
             return;
         }
         ExprKind::SoaPush { fields, .. } => {
             for f in fields {
-                rewrite_expr(f, strings, compiled);
+                rewrite_expr(f, strings, compiled, unsafe_locals);
             }
             return;
         }
         ExprKind::SoaGet { index, .. } => {
-            rewrite_expr(index, strings, compiled);
+            rewrite_expr(index, strings, compiled, unsafe_locals);
             return;
         }
         ExprKind::SoaReset { .. } | ExprKind::SoaLen { .. } => return,
@@ -318,12 +340,12 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool]) {
             args,
             ..
         } => {
-            rewrite_expr(callee, strings, compiled);
+            rewrite_expr(callee, strings, compiled, unsafe_locals);
             if let Some(t) = this_arg {
-                rewrite_expr(t, strings, compiled);
+                rewrite_expr(t, strings, compiled, unsafe_locals);
             }
             for a in args {
-                rewrite_expr(a, strings, compiled);
+                rewrite_expr(a, strings, compiled, unsafe_locals);
             }
         }
     }
@@ -345,9 +367,14 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool]) {
                 && object.as_ref() == this_expr.as_ref()
                 && let Some(method_name) = strings.get(sid.0 as usize).map(String::as_str)
             {
-                if let ExprKind::GlobalGet { name: recv_sid } = object.kind
-                    && strings.get(recv_sid.0 as usize).map(String::as_str) == Some("tachyonUnsafe")
-                {
+                let is_unsafe_recv = match object.kind {
+                    ExprKind::GlobalGet { name: recv_sid } => {
+                        strings.get(recv_sid.0 as usize).map(String::as_str) == Some("tachyonUnsafe")
+                    }
+                    ExprKind::Local(lid) => unsafe_locals.contains(&lid),
+                    _ => false,
+                };
+                if is_unsafe_recv {
                     let read_kind = match method_name {
                         "readI8" => Some(RawScalarKind::I8),
                         "readU8" => Some(RawScalarKind::U8),

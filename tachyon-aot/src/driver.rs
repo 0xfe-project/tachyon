@@ -30,6 +30,8 @@ pub struct NativeBuildConfig {
     pub strip: bool,
     /// Optional path to keep the generated C file for inspection.
     pub keep_c_path: Option<PathBuf>,
+    /// Extra linker arguments (e.g. shared libraries or rpath for FFI tests).
+    pub extra_linker_args: Vec<String>,
 }
 
 impl NativeBuildConfig {
@@ -54,6 +56,7 @@ impl NativeBuildConfig {
             gc_stress_interval: 0,
             strip: release,
             keep_c_path: None,
+            extra_linker_args: Vec::new(),
         }
     }
 }
@@ -153,6 +156,7 @@ pub fn compile_source_to_native(
         .arg(&c_source_path)
         .arg(&config.abi_static_lib)
         .args(&linker_args)
+        .args(&config.extra_linker_args)
         .args(["-lm", "-lpthread", "-ldl", "-o"])
         .arg(output_exe);
 
