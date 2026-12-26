@@ -287,10 +287,16 @@ impl<'a> NjvmEmitter<'a> {
                 }
             }
             PropKey::Computed(kexpr) => {
-                let saved_o = ctx.push_temp_roots(fb, &[lget(obj_box)]);
+                let saved_o = if super::expr_may_allocate(kexpr) {
+                    Some(ctx.push_temp_roots(fb, &[lget(obj_box)]))
+                } else {
+                    None
+                };
                 let kv = self.emit_expr(fb, ctx, kexpr)?;
                 let kbox = self.emit_box_jsval(fb, ctx, kv, kexpr)?;
-                ctx.pop_temp_roots(fb, saved_o);
+                if let Some(s) = saved_o {
+                    ctx.pop_temp_roots(fb, s);
+                }
 
                 let slow = fb.fresh_label();
                 let done = fb.fresh_label();
@@ -627,9 +633,15 @@ impl<'a> NjvmEmitter<'a> {
 
         let cont = self.emit_expr(fb, ctx, container)?;
         let cont_box = self.emit_box_jsval(fb, ctx, cont, container)?;
-        let saved_c = ctx.push_temp_roots(fb, &[lget(cont_box)]);
+        let saved_c = if super::expr_may_allocate(index) {
+            Some(ctx.push_temp_roots(fb, &[lget(cont_box)]))
+        } else {
+            None
+        };
         let idx_v = self.emit_expr(fb, ctx, index)?;
-        ctx.pop_temp_roots(fb, saved_c);
+        if let Some(s) = saved_c {
+            ctx.pop_temp_roots(fb, s);
+        }
 
         let dst_u64 = fb.add_local(Type::U64);
         fb.emit(lset(dst_u64, c_u64(VAL_UNDEFINED)));
@@ -1011,8 +1023,9 @@ impl<'a> NjvmEmitter<'a> {
             ),
             target: slow,
         });
-        let alen = load_u32(lget(hdr_l), OBJ_HDR_PAYLOAD);
-        fb.emit(lset(dst_u64, super::ir_helpers::box_u32_expr(alen)));
+        let alen = fb.add_local(Type::U32);
+        fb.emit(lset(alen, load_u32(lget(hdr_l), OBJ_HDR_PAYLOAD)));
+        fb.emit(lset(dst_u64, super::ir_helpers::box_u32_expr(lget(alen))));
         fb.emit(Op::Jmp { target: done });
 
         fb.emit_label(slow);

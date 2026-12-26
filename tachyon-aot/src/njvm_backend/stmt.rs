@@ -3,20 +3,28 @@
 use njvm_ir::{BinaryOp, Expr as NExpr, MemType, Op, Type};
 use tachyon_frontend::TypedArrayKind;
 
-use crate::ir::{PropKey, Stmt, StmtKind, ValType};
+use std::collections::HashSet;
+
+use crate::ir::{
+    BinOp, ConvertOp, DenseAxpyHint, Expr, ExprKind, LocalId, PropKey, SoaId, Stmt, StmtKind,
+    UnOp, ValType,
+};
 
 use super::abi::{
-    HV_OBJECTS_LEN, HV_OBJECTS_PTR, HV_SHAPE_EPOCH, HV_VALUES_PTR, OBJ_HDR_ELEMENTS_LOG,
-    OBJ_HDR_ELEMENTS_START, OBJ_HDR_FLAGS, OBJ_HDR_KIND, OBJ_HDR_PAYLOAD, OBJ_HDR_SHAPE,
-    OBJ_HDR_SIZE, OBJ_HDR_SLOTS_LOG, OBJ_HDR_SLOTS_START, PROP_IC_EPOCH, PROP_IC_SHAPES,
-    PROP_IC_SLOTS, STATUS_OK, TAG_OBJECT_HI, VAL_EMPTY,
+    BOXED_MIN, HV_OBJECTS_LEN, HV_OBJECTS_PTR, HV_SHAPE_EPOCH, HV_VALUES_PTR,
+    OBJ_HDR_ELEMENTS_LOG, OBJ_HDR_ELEMENTS_START, OBJ_HDR_FLAGS, OBJ_HDR_KIND, OBJ_HDR_PAYLOAD,
+    OBJ_HDR_SHAPE, OBJ_HDR_SIZE, OBJ_HDR_SLOTS_LOG, OBJ_HDR_SLOTS_START, PROP_IC_EPOCH,
+    PROP_IC_SHAPES, PROP_IC_SLOTS, SOA_CAP, SOA_DATA, SOA_LEN, STATUS_OK, TAG_OBJECT_HI,
+    VAL_EMPTY,
 };
 use super::ir_helpers::{
-    FnBuilder, bin, c_f64, c_i32, c_null, c_u32, c_u64, call_c_op, conv, elem_cap_expr,
-    is_f64_val, is_int32_val, is_tag_hi, lget, load, load_heap_view, load_u32, load_u64,
-    load_u8_u32, lset, ptr_add_const, ptr_elem_u32, raw_double_expr, store,
+    FnBuilder, bin, box_f64_expr, c_f64, c_i32, c_null, c_u32, c_u64, call_c_op, conv,
+    elem_cap_expr, is_f64_val, is_int32_val, is_tag_hi, lget, load, load_heap_view, load_u32,
+    load_u64, load_u8_u32, lset, ptr_add_const, ptr_add_u64, ptr_elem_u32, raw_double_expr, store,
 };
-use super::{FastBufLocals, FastObjLocals, FnCtx, NjvmBackendError, NjvmEmitter};
+use super::{
+    FastBufLocals, FastObjLocals, FnCtx, HoistedSoaLocals, NjvmBackendError, NjvmEmitter,
+};
 
 impl<'a> NjvmEmitter<'a> {
     pub(super) fn emit_stmt(
@@ -140,7 +148,7 @@ impl<'a> NjvmEmitter<'a> {
                 body,
                 hoisted_containers,
                 hoisted_objects,
-                dense_axpy: _,
+                dense_axpy,
             } => {
                 // Hoist loop-invariant array / typed-array / object slot pointers
                 let mut added_arrays = Vec::new();
@@ -186,9 +194,55 @@ impl<'a> NjvmEmitter<'a> {
                     added_objs.push(ho.local);
                 }
 
+                // Hoist SoA buffer metadata (data, len, cap) for SoAs used in this loop without Push/Reset.
+                let mut added_soas = Vec::new();
+                if !ctx.soa_bindings.is_empty() {
+                    let (mut used_soas, mut mutated_soas) = (HashSet::new(), HashSet::new());
+                    if let Some(c) = cond {
+                        collect_soa_expr(c, &mut used_soas, &mut mutated_soas);
+                    }
+                    collect_soa_stmts(body, &mut used_soas, &mut mutated_soas);
+                    if let Some(upd) = update {
+                        collect_soa_stmts(upd, &mut used_soas, &mut mutated_soas);
+                    }
+                    let mut hoist_ids: Vec<SoaId> = used_soas
+                        .into_iter()
+                        .filter(|id| !mutated_soas.contains(id) && !ctx.fast_soas.contains_key(id))
+                        .collect();
+                    hoist_ids.sort_by_key(|id| id.0);
+                    for soa_id in hoist_ids {
+                        if let Some(b) = ctx.soa_bindings.get(&soa_id).copied() {
+                            let data_local = fb.add_local(Type::Ptr);
+                            let len_local = fb.add_local(Type::U32);
+                            let cap_u64_local = fb.add_local(Type::U64);
+                            let buf = fb.frame_ptr(b.buf_off);
+                            fb.emit(lset(data_local, load(MemType::Ptr, buf.clone(), SOA_DATA, 8)));
+                            fb.emit(lset(len_local, load_u32(buf.clone(), SOA_LEN)));
+                            fb.emit(lset(
+                                cap_u64_local,
+                                conv(Type::U32, Type::U64, load_u32(buf, SOA_CAP)),
+                            ));
+                            ctx.fast_soas.insert(
+                                soa_id,
+                                HoistedSoaLocals {
+                                    data_local,
+                                    len_local,
+                                    cap_u64_local,
+                                },
+                            );
+                            added_soas.push(soa_id);
+                        }
+                    }
+                }
+
                 let head_lbl = fb.fresh_label();
                 let cont_lbl = fb.fresh_label();
                 let end_lbl = fb.fresh_label();
+
+                // Emit vectorizable dense f64 AXPY fast path before the scalar fallback loop.
+                if let Some(axpy) = dense_axpy {
+                    self.emit_dense_axpy_fast_loop(fb, ctx, axpy, end_lbl)?;
+                }
 
                 ctx.break_targets.push((*label, end_lbl));
                 ctx.continue_targets.push((*label, cont_lbl));
@@ -221,6 +275,9 @@ impl<'a> NjvmEmitter<'a> {
                 }
                 for lid in added_objs {
                     ctx.fast_objects.remove(&lid);
+                }
+                for soa_id in added_soas {
+                    ctx.fast_soas.remove(&soa_id);
                 }
                 Ok(())
             }
@@ -349,6 +406,7 @@ impl<'a> NjvmEmitter<'a> {
 
                 fb.emit_label(catch_lbl);
                 if let Some(frame_off) = ctx.root_frame_off {
+                    ctx.root_frame_touched = true;
                     let count = ctx.fixed_root_slots + ctx.active_temp_roots;
                     fb.emit(store(
                         MemType::I32,
@@ -427,30 +485,36 @@ impl<'a> NjvmEmitter<'a> {
                 let ii = self.emit_coerce_local(fb, ctx, iv, index.ty, ValType::I32, index)?;
                 let vv = self.emit_expr(fb, ctx, value)?;
                 let vf = self.emit_coerce_local(fb, ctx, vv, value.ty, ValType::F64, value)?;
-                let b = ctx.soa_bindings[soa];
-                let buf = fb.frame_ptr(b.buf_off);
                 let u_idx = fb.add_local(Type::U32);
                 fb.emit(lset(u_idx, conv(Type::I32, Type::U32, lget(ii))));
-                let len = load_u32(buf.clone(), super::abi::SOA_LEN);
+                let (data_ptr, len_expr, cap_u64) = if let Some(hs) = ctx.fast_soas.get(soa).copied() {
+                    (lget(hs.data_local), lget(hs.len_local), lget(hs.cap_u64_local))
+                } else {
+                    let b = ctx.soa_bindings[soa];
+                    let buf = fb.frame_ptr(b.buf_off);
+                    (
+                        load(MemType::Ptr, buf.clone(), SOA_DATA, 8),
+                        load_u32(buf.clone(), SOA_LEN),
+                        conv(Type::U32, Type::U64, load_u32(buf, SOA_CAP)),
+                    )
+                };
                 let skip = fb.fresh_label();
                 fb.emit(Op::JmpIf {
-                    cond: bin(BinaryOp::Ge, lget(u_idx), len, Type::U32),
+                    cond: bin(BinaryOp::Ge, lget(u_idx), len_expr, Type::U32),
                     target: skip,
                 });
-                let data_ptr = load(MemType::Ptr, buf.clone(), super::abi::SOA_DATA, 8);
-                let cap = load_u32(buf, super::abi::SOA_CAP);
-                let offset_elems = bin(
-                    BinaryOp::Add,
+                let idx_u64 = conv(Type::U32, Type::U64, lget(u_idx));
+                let offset_elems = if *field == 0 {
+                    idx_u64
+                } else {
                     bin(
-                        BinaryOp::Mul,
-                        c_u64(u64::from(*field)),
-                        conv(Type::U32, Type::U64, cap),
+                        BinaryOp::Add,
+                        bin(BinaryOp::Mul, c_u64(u64::from(*field)), cap_u64, Type::U64),
+                        idx_u64,
                         Type::U64,
-                    ),
-                    conv(Type::U32, Type::U64, lget(u_idx)),
-                    Type::U64,
-                );
-                let elem_ptr = super::ir_helpers::ptr_add_u64(
+                    )
+                };
+                let elem_ptr = ptr_add_u64(
                     data_ptr,
                     bin(BinaryOp::Shl, offset_elems, c_u64(3), Type::U64),
                 );
@@ -505,13 +569,21 @@ impl<'a> NjvmEmitter<'a> {
 
         let obj_l = self.emit_expr(fb, ctx, object)?;
         let obj_box = self.emit_box_jsval(fb, ctx, obj_l, object)?;
-        let saved_t = ctx.push_temp_roots(fb, &[lget(obj_box)]);
+        let need_obj_root = matches!(key, PropKey::Computed(k) if super::expr_may_allocate(k))
+            || super::expr_may_allocate(value);
+        let saved_t = if need_obj_root {
+            Some(ctx.push_temp_roots(fb, &[lget(obj_box)]))
+        } else {
+            None
+        };
 
         match key {
             PropKey::Named(sid) => {
                 let val_l = self.emit_expr(fb, ctx, value)?;
                 let val_box = self.emit_box_jsval(fb, ctx, val_l, value)?;
-                ctx.pop_temp_roots(fb, saved_t);
+                if let Some(s) = saved_t {
+                    ctx.pop_temp_roots(fb, s);
+                }
                 if let Some(hint) = shape_hint {
                     let slow = fb.fresh_label();
                     let done = fb.fresh_label();
@@ -527,10 +599,19 @@ impl<'a> NjvmEmitter<'a> {
             PropKey::Computed(kexpr) => {
                 let kv = self.emit_expr(fb, ctx, kexpr)?;
                 let kbox = self.emit_box_jsval(fb, ctx, kv, kexpr)?;
-                let _ = ctx.push_temp_roots(fb, &[lget(kbox)]);
+                let saved_k = if super::expr_may_allocate(value) {
+                    Some(ctx.push_temp_roots(fb, &[lget(kbox)]))
+                } else {
+                    None
+                };
                 let val_l = self.emit_expr(fb, ctx, value)?;
                 let val_box = self.emit_box_jsval(fb, ctx, val_l, value)?;
-                ctx.pop_temp_roots(fb, saved_t);
+                if let Some(s) = saved_k {
+                    ctx.pop_temp_roots(fb, s);
+                }
+                if let Some(s) = saved_t {
+                    ctx.pop_temp_roots(fb, s);
+                }
 
                 // Inline dense array fast path when computed key is a non-negative integer
                 let slow = fb.fresh_label();
@@ -772,9 +853,42 @@ impl<'a> NjvmEmitter<'a> {
             && let Some(fa) = ctx.fast_arrays.get(&lid).cloned()
         {
             let idx_v = self.emit_expr(fb, ctx, index)?;
+            let done = fb.fresh_label();
+
+            // Speculative pure-f64 dense array update (e.g. row[k] = row[k] + aij * bj[k])
+            if fa.typed.is_none()
+                && matches!(index.ty, ValType::F64 | ValType::I32)
+                && let ExprKind::Local(idx_lid) = index.kind
+                && matches!(value.kind, ExprKind::Binary { op: BinOp::JsAdd, .. })
+                && can_emit_dense_number(ctx, value, idx_lid)
+            {
+                let dense_fail = fb.fresh_label();
+                let d_idx = fb.add_local(Type::U32);
+                self.emit_extract_u32_index(fb, ctx, idx_v, index.ty, d_idx, dense_fail);
+                fb.emit(Op::JmpIf {
+                    cond: bin(BinaryOp::Eq, lget(fa.ptr_local), c_null(), Type::Ptr),
+                    target: dense_fail,
+                });
+                fb.emit(Op::JmpIf {
+                    cond: bin(BinaryOp::Ge, lget(d_idx), lget(fa.len_local), Type::U32),
+                    target: dense_fail,
+                });
+                let res_f64 = emit_dense_number(fb, ctx, value, idx_lid, d_idx, dense_fail);
+                let res_box = fb.add_local(Type::U64);
+                fb.emit(lset(res_box, box_f64_expr(lget(res_f64))));
+                fb.emit(store(
+                    MemType::I64,
+                    ptr_elem_u32(lget(fa.ptr_local), lget(d_idx), 8),
+                    lget(res_box),
+                    0,
+                    8,
+                ));
+                fb.emit(Op::Jmp { target: done });
+                fb.emit_label(dense_fail);
+            }
+
             let val_v = self.emit_expr(fb, ctx, value)?;
             let slow = fb.fresh_label();
-            let done = fb.fresh_label();
 
             let idx_u32 = fb.add_local(Type::U32);
             self.emit_extract_u32_index(fb, ctx, idx_v, index.ty, idx_u32, slow);
@@ -825,13 +939,27 @@ impl<'a> NjvmEmitter<'a> {
         // General path: inline dense array fast path + tachyon_set_elem fallback
         let cont = self.emit_expr(fb, ctx, container)?;
         let cont_box = self.emit_box_jsval(fb, ctx, cont, container)?;
-        let saved_t = ctx.push_temp_roots(fb, &[lget(cont_box)]);
+        let need_cont_root = super::expr_may_allocate(index) || super::expr_may_allocate(value);
+        let saved_t = if need_cont_root {
+            Some(ctx.push_temp_roots(fb, &[lget(cont_box)]))
+        } else {
+            None
+        };
         let idx_v = self.emit_expr(fb, ctx, index)?;
         let idx_box = self.emit_box_jsval(fb, ctx, idx_v, index)?;
-        let _ = ctx.push_temp_roots(fb, &[lget(idx_box)]);
+        let saved_i = if super::expr_may_allocate(value) {
+            Some(ctx.push_temp_roots(fb, &[lget(idx_box)]))
+        } else {
+            None
+        };
         let val_v = self.emit_expr(fb, ctx, value)?;
         let val_box = self.emit_box_jsval(fb, ctx, val_v, value)?;
-        ctx.pop_temp_roots(fb, saved_t);
+        if let Some(s) = saved_i {
+            ctx.pop_temp_roots(fb, s);
+        }
+        if let Some(s) = saved_t {
+            ctx.pop_temp_roots(fb, s);
+        }
 
         let slow = fb.fresh_label();
         let done = fb.fresh_label();
@@ -1240,5 +1368,529 @@ impl<'a> NjvmEmitter<'a> {
             ),
         ));
         out
+    }
+
+    /// Emits a vectorizable unboxed-f64 AXPY fast path matching CBackend dense_axpy.
+    fn emit_dense_axpy_fast_loop(
+        &mut self,
+        fb: &mut FnBuilder,
+        ctx: &mut FnCtx<'a>,
+        axpy: &DenseAxpyHint,
+        loop_end_lbl: njvm_ir::LabelId,
+    ) -> Result<(), NjvmBackendError> {
+        let Some(dst_fb) = ctx.fast_arrays.get(&axpy.dst).cloned() else {
+            return Ok(());
+        };
+        let Some(src_fb) = ctx.fast_arrays.get(&axpy.src).cloned() else {
+            return Ok(());
+        };
+        if dst_fb.typed.is_some() || src_fb.typed.is_some() {
+            return Ok(());
+        }
+
+        let lim_v = self.emit_expr(fb, ctx, &axpy.limit)?;
+        let lim_i = self.emit_coerce_local(fb, ctx, lim_v, axpy.limit.ty, ValType::I32, &axpy.limit)?;
+        let sc_ty = ctx.func.locals[axpy.scalar.0 as usize].ty;
+
+        let fallback = fb.fresh_label();
+        let sc_f64 = fb.add_local(Type::F64);
+        match sc_ty {
+            ValType::F64 => {
+                fb.emit(lset(sc_f64, ctx.read_local(fb, axpy.scalar)));
+                let sc_bits = super::ir_helpers::bitcast(Type::F64, Type::U64, lget(sc_f64));
+                let exp_mask = c_u64(0x7FF0_0000_0000_0000);
+                fb.emit(Op::JmpIf {
+                    cond: bin(
+                        BinaryOp::Eq,
+                        bin(BinaryOp::And, sc_bits, exp_mask.clone(), Type::U64),
+                        exp_mask,
+                        Type::U64,
+                    ),
+                    target: fallback,
+                });
+            }
+            ValType::I32 => {
+                fb.emit(lset(
+                    sc_f64,
+                    conv(Type::I32, Type::F64, ctx.read_local(fb, axpy.scalar)),
+                ));
+            }
+            ValType::U32 => {
+                fb.emit(lset(
+                    sc_f64,
+                    conv(Type::U32, Type::F64, ctx.read_local(fb, axpy.scalar)),
+                ));
+            }
+            ValType::JsVal => {
+                let sc_raw = fb.add_local(Type::U64);
+                fb.emit(lset(sc_raw, ctx.read_local(fb, axpy.scalar)));
+                let exp_mask = c_u64(0x7FF0_0000_0000_0000);
+                fb.emit(Op::JmpIf {
+                    cond: bin(
+                        BinaryOp::Eq,
+                        bin(BinaryOp::And, lget(sc_raw), exp_mask.clone(), Type::U64),
+                        exp_mask,
+                        Type::U64,
+                    ),
+                    target: fallback,
+                });
+                fb.emit(lset(sc_f64, raw_double_expr(lget(sc_raw))));
+            }
+            _ => return Ok(()),
+        }
+
+        let idx_i = fb.add_local(Type::I32);
+        fb.emit(lset(idx_i, ctx.read_local(fb, axpy.idx)));
+        fb.emit(Op::JmpIf {
+            cond: bin(BinaryOp::Lt, lget(idx_i), c_i32(0), Type::I32),
+            target: fallback,
+        });
+        fb.emit(Op::JmpIf {
+            cond: bin(BinaryOp::Le, lget(lim_i), lget(idx_i), Type::I32),
+            target: fallback,
+        });
+        fb.emit(Op::JmpIf {
+            cond: bin(BinaryOp::Eq, lget(dst_fb.ptr_local), c_null(), Type::Ptr),
+            target: fallback,
+        });
+        fb.emit(Op::JmpIf {
+            cond: bin(BinaryOp::Eq, lget(src_fb.ptr_local), c_null(), Type::Ptr),
+            target: fallback,
+        });
+        fb.emit(Op::JmpIf {
+            cond: bin(
+                BinaryOp::Eq,
+                lget(dst_fb.ptr_local),
+                lget(src_fb.ptr_local),
+                Type::Ptr,
+            ),
+            target: fallback,
+        });
+        let lim_u = fb.add_local(Type::U32);
+        fb.emit(lset(lim_u, conv(Type::I32, Type::U32, lget(lim_i))));
+        fb.emit(Op::JmpIf {
+            cond: bin(BinaryOp::Gt, lget(lim_u), lget(dst_fb.len_local), Type::U32),
+            target: fallback,
+        });
+        fb.emit(Op::JmpIf {
+            cond: bin(BinaryOp::Gt, lget(lim_u), lget(src_fb.len_local), Type::U32),
+            target: fallback,
+        });
+
+        // Pre-scan: ensure all elements in dst[idx..limit] and src[idx..limit] are finite IEEE f64
+        let scan_k = fb.add_local(Type::I32);
+        fb.emit(lset(scan_k, lget(idx_i)));
+        let scan_head = fb.fresh_label();
+        let scan_done = fb.fresh_label();
+        let exp_mask = c_u64(0x7FF0_0000_0000_0000);
+        fb.emit_label(scan_head);
+        fb.emit(Op::JmpIf {
+            cond: bin(BinaryOp::Ge, lget(scan_k), lget(lim_i), Type::I32),
+            target: scan_done,
+        });
+        let scan_u = conv(Type::I32, Type::U32, lget(scan_k));
+        let dw = load_u64(ptr_elem_u32(lget(dst_fb.ptr_local), scan_u.clone(), 8), 0);
+        let sw = load_u64(ptr_elem_u32(lget(src_fb.ptr_local), scan_u, 8), 0);
+        let bad_d = bin(
+            BinaryOp::Eq,
+            bin(BinaryOp::And, dw, exp_mask.clone(), Type::U64),
+            exp_mask.clone(),
+            Type::U64,
+        );
+        let bad_s = bin(
+            BinaryOp::Eq,
+            bin(BinaryOp::And, sw, exp_mask.clone(), Type::U64),
+            exp_mask,
+            Type::U64,
+        );
+        fb.emit(Op::JmpIf {
+            cond: bin(BinaryOp::Or, bad_d, bad_s, Type::I32),
+            target: fallback,
+        });
+        fb.emit(lset(
+            scan_k,
+            bin(BinaryOp::Add, lget(scan_k), c_i32(1), Type::I32),
+        ));
+        fb.emit(Op::Jmp { target: scan_head });
+        fb.emit_label(scan_done);
+
+        // Tight pure-F64 AXPY kernel (pointer-based, zero boxing, ready for NJVM O2+ auto-vectorization)
+        let k_local = fb.add_local(Type::I32);
+        fb.emit(lset(k_local, lget(idx_i)));
+        let axpy_head = fb.fresh_label();
+        let axpy_done = fb.fresh_label();
+        fb.emit_label(axpy_head);
+        fb.emit(Op::JmpIf {
+            cond: bin(BinaryOp::Ge, lget(k_local), lget(lim_i), Type::I32),
+            target: axpy_done,
+        });
+        let ku = conv(Type::I32, Type::U32, lget(k_local));
+        let dp = ptr_elem_u32(lget(dst_fb.ptr_local), ku.clone(), 8);
+        let sp = ptr_elem_u32(lget(src_fb.ptr_local), ku, 8);
+        let dv = load(MemType::F64, dp.clone(), 0, 8);
+        let sv = load(MemType::F64, sp, 0, 8);
+        let prod = bin(BinaryOp::Mul, lget(sc_f64), sv, Type::F64);
+        let sum = bin(BinaryOp::Add, dv, prod, Type::F64);
+        fb.emit(store(MemType::F64, dp, sum, 0, 8));
+        fb.emit(lset(
+            k_local,
+            bin(BinaryOp::Add, lget(k_local), c_i32(1), Type::I32),
+        ));
+        fb.emit(Op::Jmp { target: axpy_head });
+        fb.emit_label(axpy_done);
+
+        ctx.write_local(fb, axpy.idx, lget(lim_i));
+        fb.emit(Op::Jmp {
+            target: loop_end_lbl,
+        });
+        fb.emit_label(fallback);
+        Ok(())
+    }
+}
+
+fn can_emit_dense_number(ctx: &FnCtx<'_>, expr: &Expr, index: LocalId) -> bool {
+    match &expr.kind {
+        ExprKind::Local(_) if expr.ty == ValType::JsVal => true,
+        ExprKind::ElemGet {
+            container,
+            index: key,
+            typed: None,
+            ..
+        } if matches!(key.kind, ExprKind::Local(id) if id == index) => {
+            let ExprKind::Local(cid) = container.kind else {
+                return false;
+            };
+            matches!(ctx.fast_arrays.get(&cid), Some(fb) if fb.typed.is_none())
+        }
+        ExprKind::Unary {
+            op: UnOp::JsToNumber,
+            arg,
+            ..
+        }
+        | ExprKind::Convert {
+            op: ConvertOp::BoxF64,
+            arg,
+        } => can_emit_dense_number(ctx, arg, index),
+        ExprKind::Binary { op, lhs, rhs, .. } => {
+            matches!(
+                op,
+                BinOp::JsAdd | BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div
+            ) && can_emit_dense_number(ctx, lhs, index)
+                && can_emit_dense_number(ctx, rhs, index)
+        }
+        _ => false,
+    }
+}
+
+fn emit_dense_number(
+    fb: &mut FnBuilder,
+    ctx: &FnCtx<'_>,
+    expr: &Expr,
+    index: LocalId,
+    idx_u32: u32,
+    fail: njvm_ir::LabelId,
+) -> u32 {
+    match &expr.kind {
+        ExprKind::Local(lid) => {
+            let raw = fb.add_local(Type::U64);
+            fb.emit(lset(raw, ctx.read_local(fb, *lid)));
+            fb.emit(Op::JmpIf {
+                cond: bin(BinaryOp::Ge, lget(raw), c_u64(BOXED_MIN), Type::U64),
+                target: fail,
+            });
+            let out = fb.add_local(Type::F64);
+            fb.emit(lset(out, raw_double_expr(lget(raw))));
+            out
+        }
+        ExprKind::ElemGet { container, .. } => {
+            let ExprKind::Local(cid) = container.kind else {
+                unreachable!()
+            };
+            let fa = &ctx.fast_arrays[&cid];
+            fb.emit(Op::JmpIf {
+                cond: bin(BinaryOp::Eq, lget(fa.ptr_local), c_null(), Type::Ptr),
+                target: fail,
+            });
+            fb.emit(Op::JmpIf {
+                cond: bin(BinaryOp::Ge, lget(idx_u32), lget(fa.len_local), Type::U32),
+                target: fail,
+            });
+            let raw = fb.add_local(Type::U64);
+            fb.emit(lset(
+                raw,
+                load_u64(ptr_elem_u32(lget(fa.ptr_local), lget(idx_u32), 8), 0),
+            ));
+            fb.emit(Op::JmpIf {
+                cond: bin(BinaryOp::Ge, lget(raw), c_u64(BOXED_MIN), Type::U64),
+                target: fail,
+            });
+            let out = fb.add_local(Type::F64);
+            fb.emit(lset(out, raw_double_expr(lget(raw))));
+            out
+        }
+        ExprKind::Unary {
+            op: UnOp::JsToNumber,
+            arg,
+            ..
+        }
+        | ExprKind::Convert {
+            op: ConvertOp::BoxF64,
+            arg,
+        } => emit_dense_number(fb, ctx, arg, index, idx_u32, fail),
+        ExprKind::Binary { op, lhs, rhs, .. } => {
+            let l = emit_dense_number(fb, ctx, lhs, index, idx_u32, fail);
+            let r = emit_dense_number(fb, ctx, rhs, index, idx_u32, fail);
+            let nop = match op {
+                BinOp::JsAdd | BinOp::Add => BinaryOp::Add,
+                BinOp::Sub => BinaryOp::Sub,
+                BinOp::Mul => BinaryOp::Mul,
+                BinOp::Div => BinaryOp::Div,
+                _ => unreachable!(),
+            };
+            let out = fb.add_local(Type::F64);
+            fb.emit(lset(out, bin(nop, lget(l), lget(r), Type::F64)));
+            out
+        }
+        _ => unreachable!(),
+    }
+}
+
+fn collect_soa_stmts(stmts: &[Stmt], used: &mut HashSet<SoaId>, mutated: &mut HashSet<SoaId>) {
+    for s in stmts {
+        match &s.kind {
+            StmtKind::Expr(e)
+            | StmtKind::AssignLocal { value: e, .. }
+            | StmtKind::AssignGlobal { value: e, .. }
+            | StmtKind::AssignUpvalue { value: e, .. }
+            | StmtKind::Throw { value: e, .. } => collect_soa_expr(e, used, mutated),
+            StmtKind::PropSet {
+                object, key, value, ..
+            } => {
+                collect_soa_expr(object, used, mutated);
+                if let PropKey::Computed(k) = key {
+                    collect_soa_expr(k, used, mutated);
+                }
+                collect_soa_expr(value, used, mutated);
+            }
+            StmtKind::ElemSet {
+                container,
+                index,
+                value,
+                ..
+            } => {
+                collect_soa_expr(container, used, mutated);
+                collect_soa_expr(index, used, mutated);
+                collect_soa_expr(value, used, mutated);
+            }
+            StmtKind::Block { body, .. } => collect_soa_stmts(body, used, mutated),
+            StmtKind::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                collect_soa_expr(cond, used, mutated);
+                collect_soa_stmts(then_body, used, mutated);
+                if let Some(eb) = else_body {
+                    collect_soa_stmts(eb, used, mutated);
+                }
+            }
+            StmtKind::Loop {
+                cond, update, body, ..
+            } => {
+                if let Some(c) = cond {
+                    collect_soa_expr(c, used, mutated);
+                }
+                collect_soa_stmts(body, used, mutated);
+                if let Some(upd) = update {
+                    collect_soa_stmts(upd, used, mutated);
+                }
+            }
+            StmtKind::Switch {
+                subject,
+                cases,
+                default_body,
+                ..
+            } => {
+                collect_soa_expr(subject, used, mutated);
+                for c in cases {
+                    collect_soa_expr(&c.test, used, mutated);
+                    collect_soa_stmts(&c.body, used, mutated);
+                }
+                if let Some(db) = default_body {
+                    collect_soa_stmts(db, used, mutated);
+                }
+            }
+            StmtKind::Return { value } => {
+                if let Some(v) = value {
+                    collect_soa_expr(v, used, mutated);
+                }
+            }
+            StmtKind::Try {
+                try_body,
+                catch_body,
+                finally_body,
+                ..
+            } => {
+                collect_soa_stmts(try_body, used, mutated);
+                if let Some(cb) = catch_body {
+                    collect_soa_stmts(cb, used, mutated);
+                }
+                if let Some(fb) = finally_body {
+                    collect_soa_stmts(fb, used, mutated);
+                }
+            }
+            StmtKind::SoaSet {
+                soa, index, value, ..
+            } => {
+                used.insert(*soa);
+                collect_soa_expr(index, used, mutated);
+                collect_soa_expr(value, used, mutated);
+            }
+            StmtKind::Break { .. } | StmtKind::Continue { .. } => {}
+        }
+    }
+}
+
+fn collect_soa_expr(expr: &Expr, used: &mut HashSet<SoaId>, mutated: &mut HashSet<SoaId>) {
+    match &expr.kind {
+        ExprKind::SoaPush { soa, fields } => {
+            used.insert(*soa);
+            mutated.insert(*soa);
+            for f in fields {
+                collect_soa_expr(f, used, mutated);
+            }
+        }
+        ExprKind::SoaReset { soa } => {
+            used.insert(*soa);
+            mutated.insert(*soa);
+        }
+        ExprKind::SoaGet { soa, index, .. } => {
+            used.insert(*soa);
+            collect_soa_expr(index, used, mutated);
+        }
+        ExprKind::SoaLen { soa } => {
+            used.insert(*soa);
+        }
+        ExprKind::Binary { lhs, rhs, .. } => {
+            collect_soa_expr(lhs, used, mutated);
+            collect_soa_expr(rhs, used, mutated);
+        }
+        ExprKind::Unary { arg, .. }
+        | ExprKind::Convert { arg, .. }
+        | ExprKind::NewTypedArray { arg, .. } => collect_soa_expr(arg, used, mutated),
+        ExprKind::Select {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            collect_soa_expr(cond, used, mutated);
+            collect_soa_expr(then_expr, used, mutated);
+            collect_soa_expr(else_expr, used, mutated);
+        }
+        ExprKind::NewObj { values, .. }
+        | ExprKind::NewArray {
+            elements: values, ..
+        }
+        | ExprKind::CallDirect { args: values, .. }
+        | ExprKind::CallAbi { args: values, .. }
+        | ExprKind::MakeClosure {
+            captures: values, ..
+        } => {
+            for v in values {
+                collect_soa_expr(v, used, mutated);
+            }
+        }
+        ExprKind::PropGet { object, key, .. } => {
+            collect_soa_expr(object, used, mutated);
+            if let PropKey::Computed(k) = key {
+                collect_soa_expr(k, used, mutated);
+            }
+        }
+        ExprKind::ElemGet {
+            container, index, ..
+        } => {
+            collect_soa_expr(container, used, mutated);
+            collect_soa_expr(index, used, mutated);
+        }
+        ExprKind::LenGet { container } => collect_soa_expr(container, used, mutated),
+        ExprKind::CallDynamic {
+            callee,
+            this_arg,
+            args,
+            ..
+        } => {
+            collect_soa_expr(callee, used, mutated);
+            if let Some(t) = this_arg {
+                collect_soa_expr(t, used, mutated);
+            }
+            for a in args {
+                collect_soa_expr(a, used, mutated);
+            }
+        }
+        ExprKind::ArrayHoCall {
+            array,
+            captures,
+            init,
+            ..
+        } => {
+            collect_soa_expr(array, used, mutated);
+            for c in captures {
+                collect_soa_expr(c, used, mutated);
+            }
+            if let Some(i) = init {
+                collect_soa_expr(i, used, mutated);
+            }
+        }
+        ExprKind::ArrayPush1 { array, value, .. } => {
+            collect_soa_expr(array, used, mutated);
+            collect_soa_expr(value, used, mutated);
+        }
+        ExprKind::StrCharCodeAt { string, index, .. } => {
+            collect_soa_expr(string, used, mutated);
+            collect_soa_expr(index, used, mutated);
+        }
+        ExprKind::ArrayFilterMapReduce {
+            array,
+            filter_caps,
+            map_caps,
+            reduce_caps,
+            init,
+            ..
+        } => {
+            collect_soa_expr(array, used, mutated);
+            for c in filter_caps.iter().chain(map_caps).chain(reduce_caps) {
+                collect_soa_expr(c, used, mutated);
+            }
+            collect_soa_expr(init, used, mutated);
+        }
+        ExprKind::ArrayFilterLen {
+            array, filter_caps, ..
+        } => {
+            collect_soa_expr(array, used, mutated);
+            for c in filter_caps {
+                collect_soa_expr(c, used, mutated);
+            }
+        }
+        ExprKind::RawMemLoad { ptr, offset, .. } => {
+            collect_soa_expr(ptr, used, mutated);
+            collect_soa_expr(offset, used, mutated);
+        }
+        ExprKind::RawMemStore {
+            ptr, offset, value, ..
+        } => {
+            collect_soa_expr(ptr, used, mutated);
+            collect_soa_expr(offset, used, mutated);
+            collect_soa_expr(value, used, mutated);
+        }
+        ExprKind::NumStrLen { value, .. } => collect_soa_expr(value, used, mutated),
+        ExprKind::NumStrCharCodeAt { value, index, .. } => {
+            collect_soa_expr(value, used, mutated);
+            collect_soa_expr(index, used, mutated);
+        }
+        ExprKind::Const(_)
+        | ExprKind::Local(_)
+        | ExprKind::GlobalGet { .. }
+        | ExprKind::UpvalueGet { .. }
+        | ExprKind::This => {}
     }
 }

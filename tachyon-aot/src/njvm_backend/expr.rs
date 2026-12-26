@@ -25,12 +25,16 @@ impl<'a> NjvmEmitter<'a> {
         match &expr.kind {
             ExprKind::Const(lit) => self.emit_const(fb, ctx, *lit),
             ExprKind::Local(lid) => {
-                let decl = &ctx.func.locals[lid.0 as usize];
-                let ty = val_type_to_njvm(decl.ty).unwrap_or(Type::I32);
-                let dst = fb.add_local(ty);
-                let val = ctx.read_local(fb, *lid);
-                fb.emit(lset(dst, val));
-                Ok(dst)
+                if let Some(&idx) = ctx.scalar_locals.get(lid) {
+                    Ok(idx)
+                } else {
+                    let decl = &ctx.func.locals[lid.0 as usize];
+                    let ty = val_type_to_njvm(decl.ty).unwrap_or(Type::I32);
+                    let dst = fb.add_local(ty);
+                    let val = ctx.read_local(fb, *lid);
+                    fb.emit(lset(dst, val));
+                    Ok(dst)
+                }
             }
             ExprKind::GlobalGet { name } => {
                 let sg = self.strings[name.0 as usize];
@@ -236,12 +240,14 @@ impl<'a> NjvmEmitter<'a> {
                 Ok(dst)
             }
             ExprKind::SoaLen { soa } => {
-                let b = ctx.soa_bindings[soa];
+                let len_expr = if let Some(hs) = ctx.fast_soas.get(soa) {
+                    lget(hs.len_local)
+                } else {
+                    let b = ctx.soa_bindings[soa];
+                    load_u32(fb.frame_ptr(b.buf_off), SOA_LEN)
+                };
                 let dst = fb.add_local(Type::I32);
-                fb.emit(lset(
-                    dst,
-                    conv(Type::U32, Type::I32, load_u32(fb.frame_ptr(b.buf_off), SOA_LEN)),
-                ));
+                fb.emit(lset(dst, conv(Type::U32, Type::I32, len_expr)));
                 Ok(dst)
             }
         }
@@ -500,7 +506,7 @@ impl<'a> NjvmEmitter<'a> {
         res_ty: ValType,
     ) -> Result<u32, NjvmBackendError> {
         let l = self.emit_expr(fb, ctx, lhs)?;
-        let saved_l = if lhs.ty == ValType::JsVal {
+        let saved_l = if lhs.ty == ValType::JsVal && super::expr_may_allocate(rhs) {
             Some(ctx.push_temp_roots(fb, &[lget(l)]))
         } else {
             None
@@ -768,10 +774,9 @@ impl<'a> NjvmEmitter<'a> {
         let b = fb.add_local(Type::F64);
         self.emit_try_extract_num_jsval(fb, lb, a, slow);
         self.emit_try_extract_num_jsval(fb, rb, b, slow);
-        fb.emit(lset(
-            dst,
-            box_f64_expr(bin(BinaryOp::Add, lget(a), lget(b), Type::F64)),
-        ));
+        let sum_f = fb.add_local(Type::F64);
+        fb.emit(lset(sum_f, bin(BinaryOp::Add, lget(a), lget(b), Type::F64)));
+        fb.emit(lset(dst, box_f64_expr(lget(sum_f))));
         fb.emit(Op::Jmp { target: done });
 
         fb.emit_label(slow);
@@ -1416,28 +1421,38 @@ impl<'a> NjvmEmitter<'a> {
     ) -> Result<u32, NjvmBackendError> {
         let iv = self.emit_expr(fb, ctx, index)?;
         let ii = self.emit_coerce_local(fb, ctx, iv, index.ty, ValType::I32, index)?;
-        let b = ctx.soa_bindings[&soa];
         let dst = fb.add_local(Type::F64);
-        fb.emit(lset(dst, c_f64(0.0)));
+        fb.emit(lset(dst, c_f64(f64::NAN)));
         let oob = fb.fresh_label();
         let idx_u32 = conv(Type::I32, Type::U32, lget(ii));
-        let len_u32 = load_u32(fb.frame_ptr(b.buf_off), SOA_LEN);
+        let (data_ptr, len_u32, cap_u64) = if let Some(hs) = ctx.fast_soas.get(&soa).copied() {
+            (lget(hs.data_local), lget(hs.len_local), lget(hs.cap_u64_local))
+        } else {
+            let b = ctx.soa_bindings[&soa];
+            (
+                load(MemType::Ptr, fb.frame_ptr(b.buf_off), SOA_DATA, 8),
+                load_u32(fb.frame_ptr(b.buf_off), SOA_LEN),
+                conv(Type::U32, Type::U64, load_u32(fb.frame_ptr(b.buf_off), SOA_CAP)),
+            )
+        };
         fb.emit(Op::JmpIf {
             cond: bin(BinaryOp::Ge, idx_u32.clone(), len_u32, Type::U32),
             target: oob,
         });
-        let data_ptr = load(MemType::Ptr, fb.frame_ptr(b.buf_off), SOA_DATA, 8);
-        let cap_u64 = conv(Type::U32, Type::U64, load_u32(fb.frame_ptr(b.buf_off), SOA_CAP));
-        let col_off = bin(BinaryOp::Mul, c_u64(u64::from(field)), cap_u64, Type::U64);
-        let elem_idx = bin(
-            BinaryOp::Add,
-            col_off,
-            conv(Type::U32, Type::U64, idx_u32),
-            Type::U64,
-        );
+        let idx_u64 = conv(Type::U32, Type::U64, idx_u32);
+        let elem_idx = if field == 0 {
+            idx_u64
+        } else {
+            bin(
+                BinaryOp::Add,
+                bin(BinaryOp::Mul, c_u64(u64::from(field)), cap_u64, Type::U64),
+                idx_u64,
+                Type::U64,
+            )
+        };
         let elem_ptr = ptr_add_u64(
             data_ptr,
-            bin(BinaryOp::Mul, elem_idx, c_u64(8), Type::U64),
+            bin(BinaryOp::Shl, elem_idx, c_u64(3), Type::U64),
         );
         fb.emit(lset(dst, load(MemType::F64, elem_ptr, 0, 8)));
         fb.emit_label(oob);

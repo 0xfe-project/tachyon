@@ -208,6 +208,14 @@ pub(in crate::njvm_backend) struct SoaFrameBinding {
     pub(in crate::njvm_backend) fields: u32,
 }
 
+/// Loop-hoisted SoA buffer metadata (data pointer, length, capacity) when the loop never resizes the SoA.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::njvm_backend) struct HoistedSoaLocals {
+    pub(in crate::njvm_backend) data_local: u32,
+    pub(in crate::njvm_backend) len_local: u32,
+    pub(in crate::njvm_backend) cap_u64_local: u32,
+}
+
 /// Per-function emission state.
 #[allow(dead_code)]
 pub(in crate::njvm_backend) struct FnCtx<'a> {
@@ -254,6 +262,10 @@ pub(in crate::njvm_backend) struct FnCtx<'a> {
     pub(in crate::njvm_backend) fast_objects: HashMap<LocalId, FastObjLocals>,
     /// Escape-analyzed SoA buffers in this function.
     pub(in crate::njvm_backend) soa_bindings: HashMap<SoaId, SoaFrameBinding>,
+    /// Hoisted SoA metadata locals active in the current non-resizing loop nest.
+    pub(in crate::njvm_backend) fast_soas: HashMap<SoaId, HoistedSoaLocals>,
+    /// True if any Try catch handler wrote to the shadow root frame.
+    pub(in crate::njvm_backend) root_frame_touched: bool,
 }
 
 impl<'a> FnCtx<'a> {
@@ -718,6 +730,7 @@ impl<'a> NjvmEmitter<'a> {
         }
 
         // Initialize shadow root slots and push shadow root frame
+        let shadow_push_start = fb.body.len();
         if let (Some(f_off), Some(s_off)) = (root_frame_off, root_slots_off) {
             if let Some(ts) = this_root_slot {
                 fb.emit(store(
@@ -747,6 +760,7 @@ impl<'a> NjvmEmitter<'a> {
             }
             fb.emit_shadow_push(0, f_off, s_off, fixed_root_slots);
         }
+        let shadow_push_end = fb.body.len();
 
         // Initialize SoA buffer structs on the stack frame
         for soa in &func.soa_arrays {
@@ -789,11 +803,19 @@ impl<'a> NjvmEmitter<'a> {
             fast_arrays: HashMap::new(),
             fast_objects: HashMap::new(),
             soa_bindings,
+            fast_soas: HashMap::new(),
+            root_frame_touched: false,
         };
 
         // Emit body statements
         for s in body {
             self.emit_stmt(&mut fb, &mut ctx, s)?;
+        }
+
+        let emit_shadow_frame =
+            root_frame_off.is_some() && (fixed_root_slots > 0 || ctx.max_temp_roots > 0 || ctx.root_frame_touched);
+        if !emit_shadow_frame && shadow_push_end > shadow_push_start {
+            fb.body.drain(shadow_push_start..shadow_push_end);
         }
 
         // Normal epilogue (done_label)
@@ -805,8 +827,10 @@ impl<'a> NjvmEmitter<'a> {
                 fb.emit(call_c_op(free_fn, vec![fb.frame_ptr(b.buf_off)], None));
             }
         }
-        if let Some(f_off) = root_frame_off {
-            fb.emit_shadow_pop(0, f_off);
+        if emit_shadow_frame {
+            if let Some(f_off) = root_frame_off {
+                fb.emit_shadow_pop(0, f_off);
+            }
         }
         if let (Some(out_p), Some(rv)) = (out_ptr_local, ret_val_local) {
             let skip_out = fb.fresh_label();
@@ -838,8 +862,10 @@ impl<'a> NjvmEmitter<'a> {
                 fb.emit(call_c_op(free_fn, vec![fb.frame_ptr(b.buf_off)], None));
             }
         }
-        if let Some(f_off) = root_frame_off {
-            fb.emit_shadow_pop(0, f_off);
+        if emit_shadow_frame {
+            if let Some(f_off) = root_frame_off {
+                fb.emit_shadow_pop(0, f_off);
+            }
         }
         fb.emit(Op::Return {
             vals: vec![lget(st_local)],
@@ -1531,6 +1557,44 @@ impl<'a> NjvmEmitter<'a> {
             ),
         ));
         fb.emit_label(done);
+    }
+}
+
+/// True if evaluating expr may trigger GC (either via Effects::CALL or first-time
+/// string literal interning via tachyon_const_string).
+pub(in crate::njvm_backend) fn expr_may_allocate(expr: &crate::ir::Expr) -> bool {
+    if expr.fx.may_gc() {
+        return true;
+    }
+    match &expr.kind {
+        crate::ir::ExprKind::Const(crate::ir::ConstLit::String(_)) => true,
+        crate::ir::ExprKind::Binary { lhs, rhs, .. } => {
+            expr_may_allocate(lhs) || expr_may_allocate(rhs)
+        }
+        crate::ir::ExprKind::Unary { arg, .. }
+        | crate::ir::ExprKind::Convert { arg, .. }
+        | crate::ir::ExprKind::NewTypedArray { arg, .. } => expr_may_allocate(arg),
+        crate::ir::ExprKind::Select {
+            cond,
+            then_expr,
+            else_expr,
+        } => expr_may_allocate(cond) || expr_may_allocate(then_expr) || expr_may_allocate(else_expr),
+        crate::ir::ExprKind::PropGet { object, key, .. } => {
+            expr_may_allocate(object)
+                || matches!(key, crate::ir::PropKey::Computed(k) if expr_may_allocate(k))
+        }
+        crate::ir::ExprKind::ElemGet {
+            container, index, ..
+        } => expr_may_allocate(container) || expr_may_allocate(index),
+        crate::ir::ExprKind::LenGet { container } => expr_may_allocate(container),
+        crate::ir::ExprKind::SoaGet { index, .. } => expr_may_allocate(index),
+        crate::ir::ExprKind::RawMemLoad { ptr, offset, .. } => {
+            expr_may_allocate(ptr) || expr_may_allocate(offset)
+        }
+        crate::ir::ExprKind::RawMemStore {
+            ptr, offset, value, ..
+        } => expr_may_allocate(ptr) || expr_may_allocate(offset) || expr_may_allocate(value),
+        _ => false,
     }
 }
 
