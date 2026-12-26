@@ -1422,8 +1422,8 @@ impl<'a> NjvmEmitter<'a> {
         let iv = self.emit_expr(fb, ctx, index)?;
         let ii = self.emit_coerce_local(fb, ctx, iv, index.ty, ValType::I32, index)?;
         let dst = fb.add_local(Type::F64);
-        fb.emit(lset(dst, c_f64(f64::NAN)));
         let oob = fb.fresh_label();
+        let done = fb.fresh_label();
         let idx_u32 = conv(Type::I32, Type::U32, lget(ii));
         let (data_ptr, len_u32, cap_u64) = if let Some(hs) = ctx.fast_soas.get(&soa).copied() {
             (lget(hs.data_local), lget(hs.len_local), lget(hs.cap_u64_local))
@@ -1455,7 +1455,10 @@ impl<'a> NjvmEmitter<'a> {
             bin(BinaryOp::Shl, elem_idx, c_u64(3), Type::U64),
         );
         fb.emit(lset(dst, load(MemType::F64, elem_ptr, 0, 8)));
+        fb.emit(Op::Jmp { target: done });
         fb.emit_label(oob);
+        fb.emit(lset(dst, c_f64(f64::NAN)));
+        fb.emit_label(done);
         Ok(dst)
     }
 

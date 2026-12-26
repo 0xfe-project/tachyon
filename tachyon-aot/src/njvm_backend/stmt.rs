@@ -1477,41 +1477,101 @@ impl<'a> NjvmEmitter<'a> {
             target: fallback,
         });
 
-        // Pre-scan: ensure all elements in dst[idx..limit] and src[idx..limit] are finite IEEE f64
+        // Pre-scan: ensure all elements in dst[idx..limit] and src[idx..limit] are finite IEEE f64.
+        // Uses pointer induction + hoisted exp_mask + 2x unrolling for minimal overhead.
+        let exp_mask_l = fb.add_local(Type::U64);
+        fb.emit(lset(exp_mask_l, c_u64(0x7FF0_0000_0000_0000)));
         let scan_k = fb.add_local(Type::I32);
         fb.emit(lset(scan_k, lget(idx_i)));
-        let scan_head = fb.fresh_label();
+        let scan_dp = fb.add_local(Type::Ptr);
+        let scan_sp = fb.add_local(Type::Ptr);
+        let start_u = conv(Type::I32, Type::U32, lget(idx_i));
+        fb.emit(lset(
+            scan_dp,
+            ptr_elem_u32(lget(dst_fb.ptr_local), start_u.clone(), 8),
+        ));
+        fb.emit(lset(
+            scan_sp,
+            ptr_elem_u32(lget(src_fb.ptr_local), start_u, 8),
+        ));
+        let scan2_lim = fb.add_local(Type::I32);
+        fb.emit(lset(
+            scan2_lim,
+            bin(BinaryOp::Sub, lget(lim_i), c_i32(1), Type::I32),
+        ));
+        let scan2_head = fb.fresh_label();
+        let scan_tail = fb.fresh_label();
         let scan_done = fb.fresh_label();
-        let exp_mask = c_u64(0x7FF0_0000_0000_0000);
-        fb.emit_label(scan_head);
+        fb.emit_label(scan2_head);
+        fb.emit(Op::JmpIf {
+            cond: bin(BinaryOp::Ge, lget(scan_k), lget(scan2_lim), Type::I32),
+            target: scan_tail,
+        });
+        // Check 2 elements from dst and 2 from src using bitwise trick:
+        // ((w & exp_mask) == exp_mask) iff (((w & exp_mask) ^ exp_mask) == 0).
+        let d0 = bin(
+            BinaryOp::Eq,
+            bin(BinaryOp::And, load_u64(lget(scan_dp), 0), lget(exp_mask_l), Type::U64),
+            lget(exp_mask_l),
+            Type::U64,
+        );
+        let s0 = bin(
+            BinaryOp::Eq,
+            bin(BinaryOp::And, load_u64(lget(scan_sp), 0), lget(exp_mask_l), Type::U64),
+            lget(exp_mask_l),
+            Type::U64,
+        );
+        let d1 = bin(
+            BinaryOp::Eq,
+            bin(BinaryOp::And, load_u64(lget(scan_dp), 8), lget(exp_mask_l), Type::U64),
+            lget(exp_mask_l),
+            Type::U64,
+        );
+        let s1 = bin(
+            BinaryOp::Eq,
+            bin(BinaryOp::And, load_u64(lget(scan_sp), 8), lget(exp_mask_l), Type::U64),
+            lget(exp_mask_l),
+            Type::U64,
+        );
+        let bad01 = bin(
+            BinaryOp::Or,
+            bin(BinaryOp::Or, d0, s0, Type::I32),
+            bin(BinaryOp::Or, d1, s1, Type::I32),
+            Type::I32,
+        );
+        fb.emit(Op::JmpIf {
+            cond: bad01,
+            target: fallback,
+        });
+        fb.emit(lset(scan_dp, ptr_add_const(lget(scan_dp), 16)));
+        fb.emit(lset(scan_sp, ptr_add_const(lget(scan_sp), 16)));
+        fb.emit(lset(
+            scan_k,
+            bin(BinaryOp::Add, lget(scan_k), c_i32(2), Type::I32),
+        ));
+        fb.emit(Op::Jmp { target: scan2_head });
+
+        fb.emit_label(scan_tail);
         fb.emit(Op::JmpIf {
             cond: bin(BinaryOp::Ge, lget(scan_k), lget(lim_i), Type::I32),
             target: scan_done,
         });
-        let scan_u = conv(Type::I32, Type::U32, lget(scan_k));
-        let dw = load_u64(ptr_elem_u32(lget(dst_fb.ptr_local), scan_u.clone(), 8), 0);
-        let sw = load_u64(ptr_elem_u32(lget(src_fb.ptr_local), scan_u, 8), 0);
-        let bad_d = bin(
+        let dt = bin(
             BinaryOp::Eq,
-            bin(BinaryOp::And, dw, exp_mask.clone(), Type::U64),
-            exp_mask.clone(),
+            bin(BinaryOp::And, load_u64(lget(scan_dp), 0), lget(exp_mask_l), Type::U64),
+            lget(exp_mask_l),
             Type::U64,
         );
-        let bad_s = bin(
+        let st = bin(
             BinaryOp::Eq,
-            bin(BinaryOp::And, sw, exp_mask.clone(), Type::U64),
-            exp_mask,
+            bin(BinaryOp::And, load_u64(lget(scan_sp), 0), lget(exp_mask_l), Type::U64),
+            lget(exp_mask_l),
             Type::U64,
         );
         fb.emit(Op::JmpIf {
-            cond: bin(BinaryOp::Or, bad_d, bad_s, Type::I32),
+            cond: bin(BinaryOp::Or, dt, st, Type::I32),
             target: fallback,
         });
-        fb.emit(lset(
-            scan_k,
-            bin(BinaryOp::Add, lget(scan_k), c_i32(1), Type::I32),
-        ));
-        fb.emit(Op::Jmp { target: scan_head });
         fb.emit_label(scan_done);
 
         // Tight pure-F64 AXPY kernel (pointer-based, zero boxing, ready for NJVM O2+ auto-vectorization)
