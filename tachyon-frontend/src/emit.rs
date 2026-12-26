@@ -209,12 +209,12 @@ impl<'a> Edits<'a> {
                         let b = self.nested(body);
                         if m.modifier_flags().contains(M::Static) {
                             method_defs.push_str(&format!(
-                                "{name}.{mn} = function({}) {b};",
+                                "Object.defineProperty({name}, {mn:?}, {{value: function({}) {b}, writable: true, enumerable: false, configurable: true}});",
                                 pnames.join(", ")
                             ));
                         } else {
                             method_defs.push_str(&format!(
-                                "{name}.prototype.{mn} = function({}) {b};",
+                                "Object.defineProperty({name}.prototype, {mn:?}, {{value: function({}) {b}, writable: true, enumerable: false, configurable: true}});",
                                 pnames.join(", ")
                             ));
                         }

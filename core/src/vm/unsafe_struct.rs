@@ -211,11 +211,7 @@ pub struct RefData {
     pub buf: OwnedCBuffer,
 }
 
-/// Runtime backing for `unsafe.layout<T>()` descriptor objects.
-#[derive(Debug)]
-pub struct LayoutHolder {
-    pub layout: Rc<CStructLayout>,
-}
+
 
 // ---- Reading & Writing raw C-ABI values ----
 

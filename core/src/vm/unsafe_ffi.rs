@@ -26,7 +26,7 @@ use crate::runtime::Intrinsic;
 use crate::value::Value;
 use crate::vm::unsafe_struct::{
     CFieldType, CStructField, CStructLayout, alloc_struct_owned, coerce_pointer_value,
-    read_c_value, write_c_value,
+    write_c_value,
 };
 use crate::vm::{Cx, Throw, error, ops};
 

@@ -95,6 +95,7 @@ pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
             Native::UnsafeCall,
             Native::UnsafeBind,
             Native::UnsafeFnPtrOf,
+            Native::UnsafeResolveSymbol,
         ],
     )?;
     let ro = PropertyFlags::data(false, true, false);
@@ -724,6 +725,41 @@ pub(super) fn bind(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let data = native_data(cx, &[Value::number(fn_addr as u64 as f64), sig_obj])?;
     let func = native_closure(cx, Native::UnsafeBoundCall, data)?;
     Ok(Value::object(func))
+}
+
+#[cfg(unix)]
+unsafe extern "C" {
+    fn dlopen(filename: *const core::ffi::c_char, flags: core::ffi::c_int) -> *mut core::ffi::c_void;
+    fn dlsym(handle: *mut core::ffi::c_void, symbol: *const core::ffi::c_char) -> *mut core::ffi::c_void;
+}
+
+pub(super) fn resolve_symbol(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    #[cfg(unix)]
+    {
+        let lib_val = site.arg(cx, 0);
+        let sym_name = val_to_utf8(cx, site.arg(cx, 1))?;
+        let mut sym_bytes = sym_name.into_bytes();
+        sym_bytes.push(0);
+        let handle = if lib_val.is_null() || lib_val.is_undefined() {
+            core::ptr::null_mut()
+        } else {
+            let lib_path = val_to_utf8(cx, lib_val)?;
+            let mut lib_bytes = lib_path.into_bytes();
+            lib_bytes.push(0);
+            let h = unsafe { dlopen(lib_bytes.as_ptr() as *const core::ffi::c_char, 2 | 0x100) };
+            if h.is_null() {
+                return Err(error::range_error(cx, "unsafe._dlsym: dlopen failed"));
+            }
+            h
+        };
+        let addr = unsafe { dlsym(handle, sym_bytes.as_ptr() as *const core::ffi::c_char) } as usize;
+        Ok(Value::number(addr as u64 as f64))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = site;
+        Err(error::range_error(cx, "unsafe._dlsym: unsupported platform"))
+    }
 }
 
 pub(super) fn fn_ptr_of(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {

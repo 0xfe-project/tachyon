@@ -425,6 +425,7 @@ natives! {
     UnsafeCall => unsafe_mem::call, "call", 2;
     UnsafeBind => unsafe_mem::bind, "bind", 2;
     UnsafeFnPtrOf => unsafe_mem::fn_ptr_of, "fnPtrOf", 1;
+    UnsafeResolveSymbol => unsafe_mem::resolve_symbol, "_dlsym", 2;
     UnsafeBoundCall => unsafe_mem::bound_call, "", 0;
     StructArrayAt => unsafe_mem::struct_array_at, "at", 1;
     MathTan => math::tan, "tan", 1;
