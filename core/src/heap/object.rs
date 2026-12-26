@@ -391,6 +391,8 @@ pub enum InternalData {
     Ref(Box<crate::vm::unsafe_struct::RefData>),
     /// Backing layout for `InternalTag::UnsafeLayout` / `UnsafePtrDesc`.
     UnsafeLayout(alloc::rc::Rc<crate::vm::unsafe_struct::CStructLayout>),
+    /// Backing compiled signature for `InternalTag::UnsafeSig`.
+    UnsafeSig(alloc::rc::Rc<crate::vm::unsafe_ffi::CompiledFnSig>),
 }
 
 /// The internal slots of a suspended activation before its registers: the
@@ -437,7 +439,8 @@ impl Internal {
                 | InternalData::HostFn(_)
                 | InternalData::AotClosure(_)
                 | InternalData::HostData(_)
-                | InternalData::UnsafeLayout(_) => 0,
+                | InternalData::UnsafeLayout(_)
+                | InternalData::UnsafeSig(_) => 0,
                 InternalData::Struct(sd) => sd.owned.as_ref().map_or(0, |b| b.size),
                 InternalData::StructArray(sa) => sa.owned.as_ref().map_or(0, |b| b.size),
                 InternalData::Ref(rd) => rd.buf.size,

@@ -105,6 +105,26 @@ pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
     define(cx, global, "tachyonUnsafe", Value::object(obj), flags)
 }
 
+/// Returns all named + default exports for the built-in `"tachyon:unsafe"` ES module.
+pub(crate) fn module_exports(cx: &mut Cx<'_>) -> Result<Vec<(String, Value)>, Throw> {
+    let global = cx.realm.global();
+    let uval = get_prop_str(cx, global, "tachyonUnsafe")?;
+    let Some(uobj) = uval.as_object() else {
+        return Err(error::type_error(cx, "tachyon:unsafe not initialized"));
+    };
+    let mut exports = Vec::new();
+    exports.push((String::from("default"), uval));
+    let keys = crate::vm::object::own_property_keys(cx, uobj)?;
+    for k in keys {
+        if let crate::heap::atom::KeyKind::String(sid) = k.kind() {
+            let name = cx.heap.string(sid).repr().to_rust_string();
+            let val = vm_get(cx, uobj, k, uval)?;
+            exports.push((name, val));
+        }
+    }
+    Ok(exports)
+}
+
 fn arg_num(cx: &mut Cx<'_>, site: &CallSite, idx: usize) -> Result<f64, Throw> {
     let v = site.arg(cx, idx);
     match v.as_f64() {
@@ -527,25 +547,183 @@ pub(crate) fn extract_bound_fn_ptr(cx: &Cx<'_>, obj: ObjectId) -> Option<usize> 
     Some(addr as u64 as usize)
 }
 
+fn decode_abi_type_val(cx: &mut Cx<'_>, val: Value) -> Result<crate::vm::unsafe_ffi::AbiType, Throw> {
+    use crate::vm::unsafe_ffi::{AbiType, parse_abi_type};
+    if val.as_string().is_some() {
+        let s = val_to_utf8(cx, val)?;
+        return parse_abi_type(cx, &s).map_err(|msg| error::range_error(cx, &msg));
+    }
+    if let Some(obj) = val.as_object() {
+        if cx.heap.object_kind(obj) == ObjectKind::Builtin {
+            let tag = cx.heap.internal_tag(obj);
+            if tag == InternalTag::UnsafePtrDesc
+                && let InternalData::UnsafeLayout(l) = &cx.heap.internal(obj).data
+            {
+                return Ok(AbiType::Ptr {
+                    expected_struct: Some(l.name.clone()),
+                });
+            }
+            if tag == InternalTag::UnsafeLayout
+                && let InternalData::UnsafeLayout(l) = &cx.heap.internal(obj).data
+            {
+                return Ok(AbiType::Struct(Rc::clone(l)));
+            }
+        }
+        // Class constructor with .__layout or plain layout object
+        let l = decode_layout(cx, val)?;
+        return Ok(AbiType::Struct(l));
+    }
+    Err(error::range_error(cx, "unsafe.sig: invalid type descriptor"))
+}
+
+fn compile_sig_descriptor(
+    cx: &mut Cx<'_>,
+    val: Value,
+) -> Result<Rc<crate::vm::unsafe_ffi::CompiledFnSig>, Throw> {
+    use crate::vm::unsafe_ffi::{CompiledFnSig, parse_fn_sig_dsl};
+    if val.as_string().is_some() {
+        let s = val_to_utf8(cx, val)?;
+        let parsed = parse_fn_sig_dsl(cx, &s).map_err(|msg| error::range_error(cx, &msg))?;
+        return Ok(Rc::new(parsed));
+    }
+    let Some(obj) = val.as_object() else {
+        return Err(error::range_error(cx, "unsafe.sig: expected signature string, FnSig, or descriptor object"));
+    };
+    if cx.heap.object_kind(obj) == ObjectKind::Builtin
+        && cx.heap.internal_tag(obj) == InternalTag::UnsafeSig
+        && let InternalData::UnsafeSig(compiled) = &cx.heap.internal(obj).data
+    {
+        return Ok(Rc::clone(compiled));
+    }
+    // Structured descriptor: { ret, args, variadic? }
+    let mark = cx.heap.roots().mark();
+    root(cx, val);
+    let res = (|| -> Result<Rc<CompiledFnSig>, Throw> {
+        let ret_v = get_prop_str(cx, obj, "ret")?;
+        let ret = decode_abi_type_val(cx, ret_v)?;
+        let args_v = get_prop_str(cx, obj, "args")?;
+        let mut args = Vec::new();
+        if let Some(aobj) = args_v.as_object() {
+            let alen_v = get_prop_str(cx, aobj, "length")?;
+            let alen = ops::to_number(cx, alen_v)? as u32;
+            for i in 0..alen {
+                let av = vm_get(cx, aobj, PropertyKey::index(i).unwrap(), args_v)?;
+                args.push(decode_abi_type_val(cx, av)?);
+            }
+        }
+        let var_v = get_prop_str(cx, obj, "variadic")?;
+        let mut variadic = false;
+        let mut variadic_types = Vec::new();
+        if !var_v.is_undefined() && !var_v.is_null() {
+            variadic = true;
+            if let Some(vobj) = var_v.as_object() {
+                let vlen_v = get_prop_str(cx, vobj, "length")?;
+                let vlen = ops::to_number(cx, vlen_v)? as u32;
+                for i in 0..vlen {
+                    let vv = vm_get(cx, vobj, PropertyKey::index(i).unwrap(), var_v)?;
+                    variadic_types.push(decode_abi_type_val(cx, vv)?);
+                }
+            }
+        }
+        Ok(Rc::new(CompiledFnSig {
+            repr: "<dynamic>".into(),
+            ret,
+            args,
+            variadic,
+            variadic_types,
+        }))
+    })();
+    cx.heap.roots().truncate(mark);
+    res
+}
+
+fn is_sig_descriptor(cx: &mut Cx<'_>, val: Value) -> Result<bool, Throw> {
+    if val.as_string().is_some() {
+        return Ok(true);
+    }
+    let Some(obj) = val.as_object() else {
+        return Ok(false);
+    };
+    if cx.heap.object_kind(obj) == ObjectKind::Builtin
+        && cx.heap.internal_tag(obj) == InternalTag::UnsafeSig
+    {
+        return Ok(true);
+    }
+    // Plain object with a "ret" property (not Struct/StructArray/Ref/TypedArray/ArrayBuffer)
+    if cx.heap.object_kind(obj) == ObjectKind::Ordinary {
+        let ret_v = get_prop_str(cx, obj, "ret")?;
+        if !ret_v.is_undefined() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub(super) fn bound_call(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
-    let fn_addr = site.data(cx, 0);
+    let fn_addr = site.data(cx, 0).as_f64().unwrap_or(0.0) as u64 as usize;
     let sig_val = site.data(cx, 1);
-    let _ = (fn_addr, sig_val);
-    Err(error::range_error(cx, "unsafe.call: trampoline not yet wired"))
+    let compiled = compile_sig_descriptor(cx, sig_val)?;
+    let js_args = site.arg_list(cx);
+    crate::vm::unsafe_ffi::invoke_dynamic(cx, fn_addr, &compiled, &js_args)
 }
 
-pub(super) fn sig(cx: &mut Cx<'_>, _site: CallSite) -> Result<Value, Throw> {
-    Err(error::range_error(cx, "unsafe.sig: not yet wired"))
+pub(super) fn sig(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    let compiled = compile_sig_descriptor(cx, site.arg(cx, 0))?;
+    let proto = cx.realm.intrinsic(Intrinsic::ObjectPrototype);
+    let obj = cx
+        .heap
+        .alloc_internal(
+            ObjectKind::Builtin,
+            InternalTag::UnsafeSig,
+            Some(proto),
+            1,
+            &[],
+            InternalData::UnsafeSig(Rc::clone(&compiled)),
+            0,
+        )
+        .map_err(|e| error::heap_error(cx, e))?;
+    let mark = cx.heap.roots().mark();
+    root(cx, Value::object(obj));
+    let res = (|| -> Result<Value, Throw> {
+        let ro = PropertyFlags::data(false, true, false);
+        let rs = cx
+            .heap
+            .intern(&compiled.repr)
+            .map_err(|e| error::heap_error(cx, e))?;
+        define(cx, obj, "repr", Value::string(rs), ro).map_err(|e| error::heap_error(cx, e))?;
+        Ok(Value::object(obj))
+    })();
+    cx.heap.roots().truncate(mark);
+    res
 }
 
-pub(super) fn call(cx: &mut Cx<'_>, _site: CallSite) -> Result<Value, Throw> {
-    Err(error::range_error(cx, "unsafe.call: not yet wired"))
+pub(super) fn call(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
+    let fn_addr = arg_ptr(cx, &site, 0)?;
+    if site.argc >= 2 && is_sig_descriptor(cx, site.arg(cx, 1))? {
+        let compiled = compile_sig_descriptor(cx, site.arg(cx, 1))?;
+        let all = site.arg_list(cx);
+        let call_args = &all[2..];
+        crate::vm::unsafe_ffi::invoke_dynamic(cx, fn_addr, &compiled, call_args)
+    } else {
+        let all = site.arg_list(cx);
+        let call_args = if all.len() > 1 { &all[1..] } else { &[] };
+        crate::vm::unsafe_ffi::invoke_shortcut(cx, fn_addr, call_args)
+    }
 }
 
 pub(super) fn bind(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let fn_addr = arg_ptr(cx, &site, 0)?;
-    let sig_s = val_to_utf8(cx, site.arg(cx, 1))?;
-    make_bound_fn(cx, fn_addr, &sig_s)
+    let sig_obj = sig(cx, CallSite {
+        this: site.this,
+        args: site.args + 1,
+        argc: site.argc.saturating_sub(1),
+        construct: false,
+        function: site.function,
+        new_target: Value::UNDEFINED,
+    })?;
+    let data = native_data(cx, &[Value::number(fn_addr as u64 as f64), sig_obj])?;
+    let func = native_closure(cx, Native::UnsafeBoundCall, data)?;
+    Ok(Value::object(func))
 }
 
 pub(super) fn fn_ptr_of(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {

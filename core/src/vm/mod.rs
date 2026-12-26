@@ -29,6 +29,7 @@ pub(crate) mod property;
 pub(crate) mod proxy;
 pub(crate) mod suspend;
 pub(crate) mod typed;
+pub(crate) mod unsafe_ffi;
 pub(crate) mod unsafe_struct;
 pub(crate) mod via;
 pub mod waiter;
