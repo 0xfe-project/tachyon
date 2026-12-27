@@ -23,6 +23,11 @@ impl FnLowerer {
         match stmt {
             Statement::EmptyStatement(_) => Ok(Vec::new()),
             Statement::BlockStatement(block) => {
+                if block_has_tdz_closure_risk(&block.body) {
+                    return Err(FallbackReason::UnsupportedSyntax(
+                        "closure before lexical declaration (TDZ)".to_owned(),
+                    ));
+                }
                 let mut body = Vec::new();
                 for s in &block.body {
                     body.append(&mut self.lower_stmt(m, s)?);
@@ -93,6 +98,7 @@ impl FnLowerer {
                 let subject = self.lower_expr(m, &sw.discriminant)?;
                 let mut cases = Vec::new();
                 let mut default_body = None;
+                let mut default_index = None;
                 for c in &sw.cases {
                     let mut body = Vec::new();
                     for s in &c.consequent {
@@ -105,10 +111,17 @@ impl FnLowerer {
                             body,
                         });
                     } else {
+                        default_index = Some(cases.len());
                         default_body = Some(body);
                     }
                 }
-                Ok(vec![Stmt::switch_stmt(None, subject, cases, default_body)])
+                Ok(vec![Stmt::switch_stmt(
+                    None,
+                    subject,
+                    cases,
+                    default_body,
+                    default_index,
+                )])
             }
             Statement::LabeledStatement(labeled) => {
                 let label_id = LabelId(self.next_label);
@@ -472,5 +485,31 @@ impl FnLowerer {
             coerce_expr(updated, ValType::JsVal),
         ))
     }
+}
+
+/// Returns true if `stmts` declares a `let`/`const` binding AFTER a nested
+/// `FunctionDeclaration` in the same statement list. In that case the nested
+/// function can observe the binding before initialization (TDZ) and must throw
+/// `ReferenceError`, which requires dynamic lexical TDZ tracking.
+pub(super) fn block_has_tdz_closure_risk(stmts: &[Statement]) -> bool {
+    let mut saw_nested_fn = false;
+    for stmt in stmts {
+        match stmt {
+            Statement::FunctionDeclaration(_) => {
+                saw_nested_fn = true;
+            }
+            Statement::VariableDeclaration(vd)
+                if saw_nested_fn
+                    && matches!(
+                        vd.kind,
+                        VariableDeclarationKind::Let | VariableDeclarationKind::Const
+                    ) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 

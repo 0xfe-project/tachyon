@@ -349,6 +349,7 @@ impl<'a> NjvmEmitter<'a> {
                 subject,
                 cases,
                 default_body,
+                default_index,
             } => {
                 let subj = self.emit_expr(fb, ctx, subject)?;
                 let subj_ty = subject.ty;
@@ -381,13 +382,26 @@ impl<'a> NjvmEmitter<'a> {
                     },
                 });
 
+                // Emit case bodies and default body in original source order so fallthrough
+                // across `default:` (both into and out of `default:`) matches ECMAScript.
+                let def_pos = default_index.unwrap_or(cases.len());
                 for (i, case) in cases.iter().enumerate() {
+                    if i == def_pos
+                        && let Some(db) = default_body
+                    {
+                        fb.emit_label(default_lbl);
+                        for s in db {
+                            self.emit_stmt(fb, ctx, s)?;
+                        }
+                    }
                     fb.emit_label(case_lbls[i]);
                     for s in &case.body {
                         self.emit_stmt(fb, ctx, s)?;
                     }
                 }
-                if let Some(db) = default_body {
+                if def_pos >= cases.len()
+                    && let Some(db) = default_body
+                {
                     fb.emit_label(default_lbl);
                     for s in db {
                         self.emit_stmt(fb, ctx, s)?;
@@ -398,16 +412,60 @@ impl<'a> NjvmEmitter<'a> {
                 Ok(())
             }
             StmtKind::Break { label } => {
-                let target = ctx.find_break(*label).ok_or_else(|| NjvmBackendError {
+                let target_idx = match label {
+                    None => ctx.break_targets.len().checked_sub(1),
+                    Some(lbl) => ctx.break_targets.iter().rposition(|(l, _)| *l == Some(*lbl)),
+                }
+                .ok_or_else(|| NjvmBackendError {
                     message: format!("unresolved break label {:?}", label),
                 })?;
+                let target = ctx.break_targets[target_idx].1;
+                if let Some(frame) = ctx.finally_stack.last_mut()
+                    && target_idx < frame.break_depth
+                {
+                    let code = match frame.exit_targets.iter().position(|&t| t == target) {
+                        Some(pos) => 3 + pos as i32,
+                        None => {
+                            let pos = frame.exit_targets.len();
+                            frame.exit_targets.push(target);
+                            3 + pos as i32
+                        }
+                    };
+                    let pk = frame.pending_kind;
+                    let fl = frame.finally_lbl;
+                    fb.emit(lset(pk, c_i32(code)));
+                    fb.emit(Op::Jmp { target: fl });
+                    return Ok(());
+                }
                 fb.emit(Op::Jmp { target });
                 Ok(())
             }
             StmtKind::Continue { label } => {
-                let target = ctx.find_continue(*label).ok_or_else(|| NjvmBackendError {
+                let target_idx = match label {
+                    None => ctx.continue_targets.len().checked_sub(1),
+                    Some(lbl) => ctx.continue_targets.iter().rposition(|(l, _)| *l == Some(*lbl)),
+                }
+                .ok_or_else(|| NjvmBackendError {
                     message: format!("unresolved continue label {:?}", label),
                 })?;
+                let target = ctx.continue_targets[target_idx].1;
+                if let Some(frame) = ctx.finally_stack.last_mut()
+                    && target_idx < frame.continue_depth
+                {
+                    let code = match frame.exit_targets.iter().position(|&t| t == target) {
+                        Some(pos) => 3 + pos as i32,
+                        None => {
+                            let pos = frame.exit_targets.len();
+                            frame.exit_targets.push(target);
+                            3 + pos as i32
+                        }
+                    };
+                    let pk = frame.pending_kind;
+                    let fl = frame.finally_lbl;
+                    fb.emit(lset(pk, c_i32(code)));
+                    fb.emit(Op::Jmp { target: fl });
+                    return Ok(());
+                }
                 fb.emit(Op::Jmp { target });
                 Ok(())
             }
@@ -427,6 +485,13 @@ impl<'a> NjvmEmitter<'a> {
                     }
                 } else if let Some(rv) = ctx.ret_val_local {
                     fb.emit(lset(rv, super::default_zero_expr(ctx.func.return_type)));
+                }
+                if let Some(frame) = ctx.finally_stack.last() {
+                    let pk = frame.pending_kind;
+                    let fl = frame.finally_lbl;
+                    fb.emit(lset(pk, c_i32(2)));
+                    fb.emit(Op::Jmp { target: fl });
+                    return Ok(());
                 }
                 fb.emit(Op::Jmp {
                     target: ctx.done_label,
@@ -457,6 +522,20 @@ impl<'a> NjvmEmitter<'a> {
                 let finally_lbl = fb.fresh_label();
                 let pending_err = fb.add_local(Type::I32);
                 fb.emit(lset(pending_err, c_i32(STATUS_OK)));
+                let pending_kind = if finally_body.is_some() {
+                    let pk = fb.add_local(Type::I32);
+                    fb.emit(lset(pk, c_i32(0)));
+                    ctx.finally_stack.push(super::FinallyFrame {
+                        finally_lbl,
+                        pending_kind: pk,
+                        break_depth: ctx.break_targets.len(),
+                        continue_depth: ctx.continue_targets.len(),
+                        exit_targets: Vec::new(),
+                    });
+                    Some(pk)
+                } else {
+                    None
+                };
 
                 ctx.catch_targets.push(catch_lbl);
                 for s in try_body {
@@ -497,7 +576,7 @@ impl<'a> NjvmEmitter<'a> {
                         )?;
                         ctx.write_local(fb, *cl, lget(coerced));
                     }
-                    if finally_body.is_some() {
+                    if let Some(pk) = pending_kind {
                         let catch_err_lbl = fb.fresh_label();
                         ctx.catch_targets.push(catch_err_lbl);
                         for s in cb {
@@ -509,6 +588,7 @@ impl<'a> NjvmEmitter<'a> {
                         });
                         fb.emit_label(catch_err_lbl);
                         fb.emit(lset(pending_err, lget(ctx.st_local)));
+                        fb.emit(lset(pk, c_i32(1)));
                         fb.emit(lset(ctx.st_local, c_i32(STATUS_OK)));
                     } else {
                         for s in cb {
@@ -517,8 +597,17 @@ impl<'a> NjvmEmitter<'a> {
                     }
                 } else {
                     fb.emit(lset(pending_err, lget(ctx.st_local)));
+                    if let Some(pk) = pending_kind {
+                        fb.emit(lset(pk, c_i32(1)));
+                    }
                     fb.emit(lset(ctx.st_local, c_i32(STATUS_OK)));
                 }
+
+                let popped_frame = if pending_kind.is_some() {
+                    ctx.finally_stack.pop()
+                } else {
+                    None
+                };
 
                 fb.emit_label(finally_lbl);
                 if let Some(fin) = finally_body {
@@ -527,14 +616,86 @@ impl<'a> NjvmEmitter<'a> {
                     }
                 }
                 let ok_lbl = fb.fresh_label();
-                fb.emit(Op::JmpIf {
-                    cond: bin(BinaryOp::Eq, lget(pending_err), c_i32(STATUS_OK), Type::I32),
-                    target: ok_lbl,
-                });
-                fb.emit(lset(ctx.st_local, lget(pending_err)));
-                fb.emit(Op::Jmp {
-                    target: ctx.err_target(),
-                });
+                if let Some(frame) = popped_frame {
+                    let pk = frame.pending_kind;
+                    fb.emit(Op::JmpIf {
+                        cond: bin(BinaryOp::Eq, lget(pk), c_i32(0), Type::I32),
+                        target: ok_lbl,
+                    });
+                    let not_err_lbl = fb.fresh_label();
+                    fb.emit(Op::JmpIf {
+                        cond: bin(BinaryOp::Ne, lget(pk), c_i32(1), Type::I32),
+                        target: not_err_lbl,
+                    });
+                    fb.emit(lset(ctx.st_local, lget(pending_err)));
+                    fb.emit(Op::Jmp {
+                        target: ctx.err_target(),
+                    });
+                    fb.emit_label(not_err_lbl);
+                    let not_ret_lbl = fb.fresh_label();
+                    fb.emit(Op::JmpIf {
+                        cond: bin(BinaryOp::Ne, lget(pk), c_i32(2), Type::I32),
+                        target: not_ret_lbl,
+                    });
+                    if let Some(outer) = ctx.finally_stack.last() {
+                        fb.emit(lset(outer.pending_kind, c_i32(2)));
+                        fb.emit(Op::Jmp {
+                            target: outer.finally_lbl,
+                        });
+                    } else {
+                        fb.emit(Op::Jmp {
+                            target: ctx.done_label,
+                        });
+                    }
+                    fb.emit_label(not_ret_lbl);
+                    for (idx, &target) in frame.exit_targets.iter().enumerate() {
+                        let next_lbl = fb.fresh_label();
+                        fb.emit(Op::JmpIf {
+                            cond: bin(BinaryOp::Ne, lget(pk), c_i32(3 + idx as i32), Type::I32),
+                            target: next_lbl,
+                        });
+                        if let Some(outer) = ctx.finally_stack.last_mut() {
+                            let outer_needs = ctx
+                                .break_targets
+                                .iter()
+                                .position(|(_, l)| *l == target)
+                                .is_some_and(|p| p < outer.break_depth)
+                                || ctx
+                                    .continue_targets
+                                    .iter()
+                                    .position(|(_, l)| *l == target)
+                                    .is_some_and(|p| p < outer.continue_depth);
+                            if outer_needs {
+                                let ocode = match outer.exit_targets.iter().position(|&t| t == target) {
+                                    Some(p) => 3 + p as i32,
+                                    None => {
+                                        let p = outer.exit_targets.len();
+                                        outer.exit_targets.push(target);
+                                        3 + p as i32
+                                    }
+                                };
+                                fb.emit(lset(outer.pending_kind, c_i32(ocode)));
+                                fb.emit(Op::Jmp {
+                                    target: outer.finally_lbl,
+                                });
+                            } else {
+                                fb.emit(Op::Jmp { target });
+                            }
+                        } else {
+                            fb.emit(Op::Jmp { target });
+                        }
+                        fb.emit_label(next_lbl);
+                    }
+                } else {
+                    fb.emit(Op::JmpIf {
+                        cond: bin(BinaryOp::Eq, lget(pending_err), c_i32(STATUS_OK), Type::I32),
+                        target: ok_lbl,
+                    });
+                    fb.emit(lset(ctx.st_local, lget(pending_err)));
+                    fb.emit(Op::Jmp {
+                        target: ctx.err_target(),
+                    });
+                }
                 fb.emit_label(ok_lbl);
                 Ok(())
             }

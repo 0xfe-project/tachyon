@@ -610,6 +610,15 @@ impl<'a> ModuleLowerer<'a> {
             return Vec::new();
         };
 
+        if stmt::block_has_tdz_closure_risk(&body_ast.statements) {
+            self.module.functions[func_id.0 as usize].lowering = FunctionLowering::Fallback {
+                reason: FallbackReason::UnsupportedSyntax(
+                    "closure before lexical declaration (TDZ)".to_owned(),
+                ),
+            };
+            return Vec::new();
+        }
+
         let mut body = Vec::new();
         let mut fallback = None;
         for stmt in &body_ast.statements {

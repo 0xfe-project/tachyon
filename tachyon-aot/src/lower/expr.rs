@@ -207,6 +207,25 @@ impl FnLowerer {
             Expression::NewExpression(new_expr) => self.lower_new(m, new_expr),
             Expression::FunctionExpression(func) => {
                 let name = func.id.as_ref().map(|i| i.name.to_string());
+                // Named FunctionExpression introduces an immutable inner binding for its own
+                // name that can be shadowed by a body `var`/`let`/`const` of the same name.
+                // If the body declares a variable matching the function's own name (or
+                // conflicts with a shared global of that name), fall back to the interpreter
+                // so the extra FunctionExpression lexical environment is preserved accurately.
+                if let Some(ref fn_name) = name
+                    && let Some(ref body_ast) = func.body
+                    && body_ast.statements.iter().any(|s| {
+                        matches!(s, tachyon_frontend::syntax::Statement::VariableDeclaration(vd)
+                            if vd.declarations.iter().any(|d| {
+                                matches!(&d.id.kind, tachyon_frontend::syntax::BindingPatternKind::BindingIdentifier(id)
+                                    if id.name.as_str() == fn_name.as_str())
+                            }))
+                    })
+                {
+                    return Err(FallbackReason::UnsupportedSyntax(
+                        "named function expression with shadowed binding".to_owned(),
+                    ));
+                }
                 let ret_ty = m.infer_func_return_type(func.span);
                 let fid = m.alloc_func_slot(name, ret_ty);
                 let outer = self.child_outer_scopes();

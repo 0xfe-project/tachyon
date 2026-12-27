@@ -216,6 +216,9 @@ impl Project<'_> {
                     finalizer: s.finally_block.map(|v| self.block(v)),
                 }))
             }
+            _ if n.flags().contains(NodeFlags::Reparsed) => {
+                Statement::EmptyStatement(Box::new(EmptyStatement { span }))
+            }
             _ => Statement::Unsupported(Box::new(span)),
         }
     }

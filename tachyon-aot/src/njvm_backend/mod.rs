@@ -217,6 +217,17 @@ pub(in crate::njvm_backend) struct SoaFrameBinding {
     pub(in crate::njvm_backend) fields: u32,
 }
 
+/// Active `try ... finally` frame used to intercept abrupt completions (`return`, `break`, `continue`).
+/// `pending_kind` values: 0 = normal, 1 = exception, 2 = return, 3.. = indexed break/continue exits.
+#[derive(Clone, Debug)]
+pub(in crate::njvm_backend) struct FinallyFrame {
+    pub(in crate::njvm_backend) finally_lbl: njvm_ir::LabelId,
+    pub(in crate::njvm_backend) pending_kind: u32,
+    pub(in crate::njvm_backend) break_depth: usize,
+    pub(in crate::njvm_backend) continue_depth: usize,
+    pub(in crate::njvm_backend) exit_targets: Vec<njvm_ir::LabelId>,
+}
+
 /// Loop-hoisted SoA buffer metadata (data pointer, length, capacity) when the loop never resizes the SoA.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::njvm_backend) struct HoistedSoaLocals {
@@ -266,6 +277,8 @@ pub(in crate::njvm_backend) struct FnCtx<'a> {
     pub(in crate::njvm_backend) break_targets: Vec<(Option<LabelId>, njvm_ir::LabelId)>,
     pub(in crate::njvm_backend) continue_targets: Vec<(Option<LabelId>, njvm_ir::LabelId)>,
     pub(in crate::njvm_backend) catch_targets: Vec<njvm_ir::LabelId>,
+    /// Active `try ... finally` frames for abrupt completion interception (return/break/continue).
+    pub(in crate::njvm_backend) finally_stack: Vec<FinallyFrame>,
     /// Hoisted buffers active in the current loop nest.
     pub(in crate::njvm_backend) fast_arrays: HashMap<LocalId, FastBufLocals>,
     pub(in crate::njvm_backend) fast_objects: HashMap<LocalId, FastObjLocals>,
@@ -288,6 +301,7 @@ impl<'a> FnCtx<'a> {
         self.catch_targets.last().copied().unwrap_or(self.err_label)
     }
 
+    #[allow(dead_code)]
     pub(in crate::njvm_backend) fn find_break(&self, label: Option<LabelId>) -> Option<njvm_ir::LabelId> {
         match label {
             None => self.break_targets.last().map(|(_, l)| *l),
@@ -300,6 +314,7 @@ impl<'a> FnCtx<'a> {
         }
     }
 
+    #[allow(dead_code)]
     pub(in crate::njvm_backend) fn find_continue(&self, label: Option<LabelId>) -> Option<njvm_ir::LabelId> {
         match label {
             None => self.continue_targets.last().map(|(_, l)| *l),
@@ -914,6 +929,7 @@ impl<'a> NjvmEmitter<'a> {
             break_targets: Vec::new(),
             continue_targets: Vec::new(),
             catch_targets: Vec::new(),
+            finally_stack: Vec::new(),
             fast_arrays: HashMap::new(),
             fast_objects: HashMap::new(),
             soa_bindings,
@@ -1058,6 +1074,7 @@ impl<'a> NjvmEmitter<'a> {
             break_targets: Vec::new(),
             continue_targets: Vec::new(),
             catch_targets: Vec::new(),
+            finally_stack: Vec::new(),
             fast_arrays: HashMap::new(),
             fast_objects: HashMap::new(),
             soa_bindings: HashMap::new(),

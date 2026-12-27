@@ -266,6 +266,7 @@ fn dump_stmt(out: &mut String, module: &AotModule, stmt: &Stmt, indent: usize) -
             subject,
             cases,
             default_body,
+            ..
         } => {
             writeln!(
                 out,

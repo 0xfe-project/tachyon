@@ -260,8 +260,11 @@ impl<'source> Parser<'source> {
                 let scope =
                     self.push_scope(crate::engine::compiler::model::scope::ScopeKind::Block);
                 let result = self.lower_tsrs_statements(&block.body, completion);
+                if result.is_err() {
+                    return result;
+                }
                 self.pop_scope(scope)?;
-                result
+                Ok(())
             }
             Statement::IfStatement(statement) => {
                 if completion == StatementCompletion::Eval
@@ -290,8 +293,11 @@ impl<'source> Parser<'source> {
                         self.patch_jump(otherwise, end)
                     }
                 })();
+                if result.is_err() {
+                    return result;
+                }
                 self.pop_scope(if_scope)?;
-                result
+                Ok(())
             }
             Statement::WhileStatement(statement) => {
                 if completion == StatementCompletion::Eval
@@ -1332,8 +1338,11 @@ impl<'source> Parser<'source> {
                 } else {
                     let block_scope = self.push_scope(ScopeKind::Block);
                     let res = self.lower_tsrs_function_declaration(function);
+                    if res.is_err() {
+                        return res;
+                    }
                     self.pop_scope(block_scope)?;
-                    res
+                    Ok(())
                 }
             } else {
                 self.lower_tsrs_function_declaration(function)
@@ -5059,6 +5068,22 @@ impl<'source> Parser<'source> {
             PropertyKey::StaticIdentifier(id) => id.name.as_str().to_owned(),
             PropertyKey::StringLiteral(s) => s.value.as_str().to_owned(),
             PropertyKey::NumericLiteral(n) => n.raw.as_deref().unwrap_or("0").to_owned(),
+            PropertyKey::Expression(expr) => match expr.as_ref() {
+                Expression::BigIntLiteral(b) => {
+                    let value =
+                        crate::engine::value::bigint::JsBigInt::parse_js_string(b.value.as_str())
+                            .map_err(|error| {
+                                let span = self.tsrs_span(b.span()).unwrap_or_default();
+                                Error::syntax(format!("invalid BigInt literal: {error}"), span)
+                            })?;
+                    value.to_string()
+                }
+                _ => {
+                    return Err(Error::internal(
+                        "computed object property reached the static-key path",
+                    ));
+                }
+            }
             _ => {
                 return Err(Error::internal(
                     "computed object property reached the static-key path",

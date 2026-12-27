@@ -73,6 +73,9 @@ pub enum StmtKind {
         subject: Expr,
         cases: Vec<SwitchCase>,
         default_body: Option<Vec<Stmt>>,
+        /// Source-order index into `cases` where the `default:` clause appeared
+        /// (0..=cases.len()). Used for accurate JS fallthrough semantics.
+        default_index: Option<usize>,
     },
     Break {
         label: Option<LabelId>,
@@ -244,6 +247,7 @@ impl Stmt {
         subject: Expr,
         cases: Vec<SwitchCase>,
         default_body: Option<Vec<Self>>,
+        default_index: Option<usize>,
     ) -> Self {
         let mut fx = subject.fx;
         for case in &cases {
@@ -258,6 +262,7 @@ impl Stmt {
                 subject,
                 cases,
                 default_body,
+                default_index,
             },
             fx,
         }
