@@ -188,7 +188,8 @@ fn devirt_stmts(stmts: &mut [Stmt], devirt: &HashMap<LocalId, (FuncId, ValType)>
             | StmtKind::AssignLocal { value: e, .. }
             | StmtKind::AssignGlobal { value: e, .. }
             | StmtKind::AssignUpvalue { value: e, .. }
-            | StmtKind::Throw { value: e, .. } => devirt_expr(e, devirt),
+            | StmtKind::Throw { value: e, .. }
+            | StmtKind::Suspend { value: e, .. } => devirt_expr(e, devirt),
         StmtKind::SoaSet { index, value, .. } => {
             devirt_expr(index, devirt);
             devirt_expr(value, devirt);

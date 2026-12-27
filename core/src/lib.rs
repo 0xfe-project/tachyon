@@ -24,7 +24,7 @@ pub mod shape;
 pub mod value;
 pub mod vm;
 
-pub use aot::{AotCx, AotEntry, AotEntryFn, AotStatus, CmpOp};
+pub use aot::{AotCx, AotEntry, AotEntryFn, AotStatus, AotSuspendResumeFn, CmpOp};
 pub use builtins::agent::ScriptRunner;
 pub use bytecode::{CodeStore, CodeUnit, CodeUnitId, Insn, Opcode, UnitRef, Units};
 pub use embed::{KeyName, NativeCx, PropertyDescriptor};

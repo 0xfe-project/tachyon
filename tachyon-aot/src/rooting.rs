@@ -171,6 +171,9 @@ fn assign_safepoints_stmt(stmt: &mut Stmt, abi_may_gc: &[bool], next_id: &mut u3
             assign_safepoints_expr(index, abi_may_gc, next_id);
             assign_safepoints_expr(value, abi_may_gc, next_id);
         }
+        StmtKind::Suspend { value, .. } => {
+            assign_safepoints_expr(value, abi_may_gc, next_id);
+        }
     }
 }
 
@@ -584,6 +587,10 @@ fn analyze_stmt_backward(
         StmtKind::SoaSet { index, value, .. } => {
             analyze_expr_backward(value, locals_jsval, live, live_at_sp);
             analyze_expr_backward(index, locals_jsval, live, live_at_sp);
+        }
+        StmtKind::Suspend { value, result_local, .. } => {
+            live.remove(result_local);
+            analyze_expr_backward(value, locals_jsval, live, live_at_sp);
         }
     }
 }

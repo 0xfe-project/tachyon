@@ -363,6 +363,9 @@ pub enum InternalData {
     /// A suspended generator or async frame; its registers are the record's
     /// slots from [`FRAME_SLOTS`].
     Frame(SavedFrame),
+    /// A suspended AOT-compiled coroutine frame (generator, async, or async-generator);
+    /// its spilled locals live in `slots[FRAME_SLOTS..]`.
+    AotFrame(SavedAotFrame),
     /// A collection's index; its entries are the record's slots.
     Table(Box<super::table::Table>),
     /// A collection iterator's position, moved by compactions.
@@ -414,6 +417,16 @@ pub struct SavedFrame {
     pub state: u8,
 }
 
+/// Header of a suspended AOT-compiled coroutine frame.
+#[derive(Clone, Copy, Debug)]
+pub struct SavedAotFrame {
+    pub resume_fn: crate::aot::AotSuspendResumeFn,
+    /// State-machine resume point (0 = start, 1..N = after suspend point k).
+    pub sm_state: u32,
+    /// Activation lifecycle state (`vm::suspend::{START, YIELD, EXECUTING, COMPLETED, AWAIT, DRAINING}`).
+    pub state: u8,
+}
+
 impl Record for Internal {
     fn vacant() -> Self {
         Internal {
@@ -433,6 +446,7 @@ impl Internal {
             + match &self.data {
                 InternalData::None
                 | InternalData::Frame(_)
+                | InternalData::AotFrame(_)
                 | InternalData::Cursor(_)
                 | InternalData::View(_)
                 | InternalData::Module(_)

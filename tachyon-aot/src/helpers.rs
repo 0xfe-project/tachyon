@@ -68,7 +68,8 @@ fn stmt_uses_this(s: &Stmt) -> bool {
         | StmtKind::AssignLocal { value: e, .. }
         | StmtKind::AssignGlobal { value: e, .. }
         | StmtKind::AssignUpvalue { value: e, .. }
-        | StmtKind::Throw { value: e, .. } => expr_uses_this(e),
+        | StmtKind::Throw { value: e, .. }
+        | StmtKind::Suspend { value: e, .. } => expr_uses_this(e),
         StmtKind::SoaSet { index, value, .. } => expr_uses_this(index) || expr_uses_this(value),
         StmtKind::PropSet {
             object, key, value, ..

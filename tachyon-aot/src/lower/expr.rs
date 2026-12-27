@@ -73,7 +73,13 @@ impl FnLowerer {
             Expression::BinaryExpression(bin) => self.lower_binary(m, bin),
             Expression::LogicalExpression(log) => {
                 let lhs = self.lower_expr(m, &log.left)?;
+                let before_rhs = self.pending_stmts.len();
                 let rhs = self.lower_expr(m, &log.right)?;
+                if self.pending_stmts.len() > before_rhs {
+                    return Err(FallbackReason::UnsupportedSyntax(
+                        "await/yield in short-circuit rhs".to_owned(),
+                    ));
+                }
                 match log.operator {
                     LogicalOperator::And => {
                         let cond = if lhs.ty == ValType::I32 {
@@ -101,8 +107,14 @@ impl FnLowerer {
             Expression::AssignmentExpression(a) => self.lower_assign_expr(m, a),
             Expression::ConditionalExpression(c) => {
                 let cond = self.lower_truthy(m, &c.test)?;
+                let before_arms = self.pending_stmts.len();
                 let then_expr = self.lower_expr(m, &c.consequent)?;
                 let else_expr = self.lower_expr(m, &c.alternate)?;
+                if self.pending_stmts.len() > before_arms {
+                    return Err(FallbackReason::UnsupportedSyntax(
+                        "await/yield in conditional branch".to_owned(),
+                    ));
+                }
                 Ok(Expr::select(cond, then_expr, else_expr))
             }
             Expression::ObjectExpression(obj) => {
@@ -240,6 +252,68 @@ impl FnLowerer {
                 let captures = m.lower_arrow_into(fid, arrow, &outer);
                 let cap_exprs = self.capture_exprs(m, captures);
                 Ok(Expr::make_closure(fid, cap_exprs))
+            }
+            Expression::AwaitExpression(aw) => {
+                if !matches!(
+                    self.coroutine,
+                    crate::module::CoroutineKind::Async
+                        | crate::module::CoroutineKind::AsyncGenerator
+                ) {
+                    return Err(FallbackReason::AsyncFunction);
+                }
+                let val = self.lower_expr(m, &aw.argument)?;
+                let boxed = coerce_expr(val, ValType::JsVal);
+                let state_id = self.next_suspend_state;
+                self.next_suspend_state += 1;
+                let res_local = self.alloc_temp("await", ValType::JsVal);
+                self.pending_stmts.push(crate::ir::Stmt::suspend(
+                    crate::ir::SuspendKind::Await,
+                    boxed,
+                    res_local,
+                    state_id,
+                ));
+                Ok(Expr::local(res_local, ValType::JsVal))
+            }
+            Expression::YieldExpression(y) => {
+                if y.delegate {
+                    return Err(FallbackReason::GeneratorFunction);
+                }
+                if !matches!(
+                    self.coroutine,
+                    crate::module::CoroutineKind::Generator
+                        | crate::module::CoroutineKind::AsyncGenerator
+                ) {
+                    return Err(FallbackReason::GeneratorFunction);
+                }
+                let val = match &y.argument {
+                    Some(arg) => coerce_expr(self.lower_expr(m, arg)?, ValType::JsVal),
+                    None => Expr::const_undefined(),
+                };
+                // For AsyncGenerator, spec requires awaiting the yielded value before yielding.
+                let yield_val = if self.coroutine == crate::module::CoroutineKind::AsyncGenerator {
+                    let aw_state = self.next_suspend_state;
+                    self.next_suspend_state += 1;
+                    let aw_local = self.alloc_temp("ayield_aw", ValType::JsVal);
+                    self.pending_stmts.push(crate::ir::Stmt::suspend(
+                        crate::ir::SuspendKind::Await,
+                        val,
+                        aw_local,
+                        aw_state,
+                    ));
+                    Expr::local(aw_local, ValType::JsVal)
+                } else {
+                    val
+                };
+                let state_id = self.next_suspend_state;
+                self.next_suspend_state += 1;
+                let res_local = self.alloc_temp("yield", ValType::JsVal);
+                self.pending_stmts.push(crate::ir::Stmt::suspend(
+                    crate::ir::SuspendKind::Yield,
+                    yield_val,
+                    res_local,
+                    state_id,
+                ));
+                Ok(Expr::local(res_local, ValType::JsVal))
             }
             other => Err(FallbackReason::UnsupportedExpression(format!(
                 "{:?}",

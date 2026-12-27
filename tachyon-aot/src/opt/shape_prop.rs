@@ -483,6 +483,10 @@ fn annotate_stmt(
             }
         }
         StmtKind::Throw { value, .. } => annotate_expr(value, shapes, known_shapes),
+        StmtKind::Suspend { value, .. } => {
+            annotate_expr(value, shapes, known_shapes);
+            known_shapes.clear();
+        }
         StmtKind::SoaSet { index, value, .. } => {
             annotate_expr(index, shapes, known_shapes);
             annotate_expr(value, shapes, known_shapes);

@@ -597,6 +597,54 @@ impl NativeCx<'_> {
         res
     }
 
+    /// Creates an AOT coroutine activation record (`kind`: 0=Generator, 1=Async, 2=AsyncGenerator).
+    pub fn create_aot_coroutine(
+        &mut self,
+        kind: u32,
+        resume_fn: crate::aot::AotSuspendResumeFn,
+        slot_count: usize,
+        init_slots: &[Value],
+    ) -> Result<Value, Throw> {
+        let mut cx = self.cx();
+        crate::vm::suspend::create_aot_activation(&mut cx, kind, resume_fn, slot_count, init_slots)
+    }
+
+    /// Reads the state-machine state (`sm_state`) of an AOT coroutine frame.
+    pub fn aot_coro_get_state(&self, frame: ObjectId) -> u32 {
+        match &self.heap.internal(frame).data {
+            InternalData::AotFrame(saved) => saved.sm_state,
+            _ => u32::MAX,
+        }
+    }
+
+    /// Writes the state-machine state (`sm_state`) of an AOT coroutine frame.
+    pub fn aot_coro_set_state(&mut self, frame: ObjectId, sm_state: u32) {
+        if let InternalData::AotFrame(saved) = &mut self.heap.internal_mut(frame).data {
+            saved.sm_state = sm_state;
+        }
+    }
+
+    /// Reads spilled slot `slot` (0-indexed after `FRAME_SLOTS`) from an AOT coroutine frame.
+    pub fn aot_coro_get_slot(&self, frame: ObjectId, slot: u32) -> Value {
+        let idx = crate::heap::object::FRAME_SLOTS + slot as usize;
+        self.heap
+            .internal(frame)
+            .slots
+            .get(idx)
+            .copied()
+            .unwrap_or(Value::UNDEFINED)
+    }
+
+    /// Writes `val` to spilled slot `slot` (0-indexed after `FRAME_SLOTS`) of an AOT coroutine frame.
+    pub fn aot_coro_set_slot(&mut self, frame: ObjectId, slot: u32, val: Value) {
+        let idx = crate::heap::object::FRAME_SLOTS + slot as usize;
+        let internal = self.heap.internal_mut(frame);
+        if idx >= internal.slots.len() {
+            internal.slots.resize(idx + 1, Value::UNDEFINED);
+        }
+        internal.slots[idx] = val;
+    }
+
     /// Fast path for `receiver.charCodeAt(index)` on primitive strings with pristine `String.prototype.charCodeAt`.
     pub fn str_char_code_at(&mut self, receiver: Value, index: Value) -> Result<Value, Throw> {
         if let Some(sid) = receiver.as_string() {

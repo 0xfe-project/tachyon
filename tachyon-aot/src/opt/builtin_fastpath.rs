@@ -54,7 +54,8 @@ fn rewrite_stmt(stmt: &mut Stmt, strings: &[String], compiled: &[bool], unsafe_l
         | StmtKind::AssignLocal { value: e, .. }
         | StmtKind::AssignGlobal { value: e, .. }
         | StmtKind::AssignUpvalue { value: e, .. }
-        | StmtKind::Throw { value: e, .. } => rewrite_expr(e, strings, compiled, unsafe_locals),
+        | StmtKind::Throw { value: e, .. }
+        | StmtKind::Suspend { value: e, .. } => rewrite_expr(e, strings, compiled, unsafe_locals),
         StmtKind::SoaSet { index, value, .. } => {
             rewrite_expr(index, strings, compiled, unsafe_locals);
             rewrite_expr(value, strings, compiled, unsafe_locals);

@@ -236,6 +236,23 @@ pub(in crate::njvm_backend) struct HoistedSoaLocals {
     pub(in crate::njvm_backend) cap_u64_local: u32,
 }
 
+/// Coroutine resume-function emission context (present only inside a coroutine's resume function).
+pub(in crate::njvm_backend) struct CoroResumeCtx {
+    /// Param 1: `frame_val: U64` (the GC-managed AotSuspendFrame object).
+    pub(in crate::njvm_backend) frame_val_local: u32,
+    /// Param 2: `input_val: U64` (resumption value: next/fulfilled/return/throw arg).
+    pub(in crate::njvm_backend) input_val_local: u32,
+    /// Param 3: `resume_mode: U32` (0=Start, 1=Next, 2=Return, 3=Throw).
+    pub(in crate::njvm_backend) resume_mode_local: u32,
+
+    /// Local holding the current `out_kind: u32` to write at `done_label`.
+    pub(in crate::njvm_backend) out_kind_local: u32,
+    /// Pre-allocated resume label per `state_id` (1..=N).
+    pub(in crate::njvm_backend) resume_labels: HashMap<u32, njvm_ir::LabelId>,
+    /// Slot index in AotSuspendFrame for each IR local (0-indexed after `_this` at slot 0).
+    pub(in crate::njvm_backend) local_frame_slots: HashMap<LocalId, u32>,
+}
+
 /// Per-function emission state.
 #[allow(dead_code)]
 pub(in crate::njvm_backend) struct FnCtx<'a> {
@@ -294,6 +311,8 @@ pub(in crate::njvm_backend) struct FnCtx<'a> {
     /// Optional single read-only `JsVal` parameter kept in a register under `lazy_shadow_frame`,
     /// spilled to slot 0 only when a cold slow path pushes the lazy shadow frame.
     pub(in crate::njvm_backend) lazy_shadow_param: Option<u32>,
+    /// Present when emitting the state-machine `resume` function of a coroutine.
+    pub(in crate::njvm_backend) coro: Option<CoroResumeCtx>,
 }
 
 impl<'a> FnCtx<'a> {
@@ -462,6 +481,8 @@ pub(in crate::njvm_backend) struct NjvmEmitter<'a> {
     pub(in crate::njvm_backend) shapes: Vec<ShapeGlobals>,
     /// Maps `AotFunction::id` -> `(direct_njvm_func_idx, entry_wrapper_njvm_func_idx)`.
     pub(in crate::njvm_backend) func_indices: HashMap<crate::ir::FuncId, (u32, u32)>,
+    /// Maps coroutine `AotFunction::id` -> `resume_njvm_func_idx`.
+    pub(in crate::njvm_backend) coro_resume_indices: HashMap<crate::ir::FuncId, u32>,
     /// Compiled functions that are pure & infallible (no GC, no throw, no `this`, no upvalues, no SoA)
     /// and therefore use a direct value-returning calling convention:
     /// `(...typed_params) -> ret_val` (or void) without `cx`, `_this`, `_out`, or shadow root frames.
@@ -482,6 +503,7 @@ impl<'a> NjvmEmitter<'a> {
             strings: Vec::new(),
             shapes: Vec::new(),
             func_indices: HashMap::new(),
+            coro_resume_indices: HashMap::new(),
             pure_fast_funcs: HashSet::new(),
             next_ic: 0,
             next_closure_cache: 0,
@@ -558,13 +580,28 @@ impl<'a> NjvmEmitter<'a> {
                     .module
                     .functions
                     .push(self.build_entry_placeholder());
+                if f.coroutine.is_coroutine() {
+                    let resume_idx = self.mb.module.functions.len() as u32;
+                    self.coro_resume_indices.insert(f.id, resume_idx);
+                    self.mb
+                        .module
+                        .functions
+                        .push(self.build_coro_resume_placeholder());
+                }
             }
         }
 
         // 3. Emit each compiled function body + its unified ABI entry wrapper
         for f in ordered_compiled {
             let (direct_idx, entry_idx) = self.func_indices[&f.id];
-            let direct_fn = self.emit_direct_function(f)?;
+            let direct_fn = if f.coroutine.is_coroutine() {
+                let resume_idx = self.coro_resume_indices[&f.id];
+                let resume_fn = self.emit_coro_resume_function(f)?;
+                self.mb.module.functions[resume_idx as usize] = resume_fn;
+                self.emit_coro_direct_wrapper(f, resume_idx)
+            } else {
+                self.emit_direct_function(f)?
+            };
             let entry_fn = self.emit_entry_wrapper(f, direct_idx);
             self.mb.module.functions[direct_idx as usize] = direct_fn;
             self.mb.module.functions[entry_idx as usize] = entry_fn;
@@ -703,6 +740,303 @@ impl<'a> NjvmEmitter<'a> {
                 vals: vec![c_i32(STATUS_OK)],
             }],
         }
+    }
+
+    fn build_coro_resume_placeholder(&self) -> njvm_ir::Function {
+        njvm_ir::Function {
+            params: vec![Type::Ptr, Type::U64, Type::U64, Type::U32, Type::Ptr, Type::Ptr],
+            results: vec![Type::I32],
+            locals: Vec::new(),
+            body: vec![Op::Return {
+                vals: vec![c_i32(STATUS_OK)],
+            }],
+        }
+    }
+
+    fn emit_coro_direct_wrapper(
+        &mut self,
+        func: &'a AotFunction,
+        resume_idx: u32,
+    ) -> njvm_ir::Function {
+        let mut params = vec![Type::Ptr, Type::U64];
+        let mut param_local_map: HashMap<LocalId, u32> = HashMap::new();
+        for &p in &func.params {
+            let decl = &func.locals[p.0 as usize];
+            if let Some(t) = val_type_to_njvm(decl.ty) {
+                let p_idx = params.len() as u32;
+                params.push(t);
+                param_local_map.insert(decl.id, p_idx);
+            }
+        }
+        let out_ptr_local = if func.return_type != ValType::None {
+            let idx = params.len() as u32;
+            params.push(Type::Ptr);
+            Some(idx)
+        } else {
+            None
+        };
+
+        let mut fb = FnBuilder::new(params, vec![Type::I32]);
+        let st_local = fb.add_local(Type::I32);
+        let init_count = 1 + func.params.len();
+        let total_slots = (1 + func.locals.len()) as u32;
+        let init_buf_off = fb.alloc_frame_slot((init_count * 8) as u32, 8);
+        let scratch_out_off = fb.alloc_frame_slot(8, 8);
+
+        fb.emit(store(MemType::I64, fb.frame_ptr(init_buf_off), lget(1), 0, 8));
+        for (i, &pid) in func.params.iter().enumerate() {
+            let decl = &func.locals[pid.0 as usize];
+            let p_idx = param_local_map[&pid];
+            let boxed_expr = match decl.ty {
+                ValType::JsVal => lget(p_idx),
+                ValType::I32 => box_i32_expr(lget(p_idx)),
+                ValType::U32 => box_u32_expr(lget(p_idx)),
+                ValType::F64 => {
+                    let b = fb.add_local(Type::U64);
+                    fb.emit_box_f64_into(lget(p_idx), b);
+                    lget(b)
+                }
+                ValType::Ptr | ValType::None => c_u64(VAL_UNDEFINED),
+            };
+            fb.emit(store(
+                MemType::I64,
+                fb.frame_ptr(init_buf_off + ((i + 1) * 8) as u32),
+                boxed_expr,
+                0,
+                8,
+            ));
+        }
+
+        let out_ptr_expr = match out_ptr_local {
+            Some(op) => lget(op),
+            None => fb.frame_ptr(scratch_out_off),
+        };
+        let fn_create = self.mb.fn_coro_create();
+        fb.emit(call_c_op(
+            fn_create,
+            vec![
+                lget(0),
+                c_u32(func.coroutine.abi_tag()),
+                NExpr::FuncAddr(resume_idx),
+                c_u32(total_slots),
+                fb.frame_ptr(init_buf_off),
+                c_u64(init_count as u64),
+                out_ptr_expr,
+            ],
+            Some(st_local),
+        ));
+        fb.emit(Op::Return {
+            vals: vec![lget(st_local)],
+        });
+        fb.finish(&mut self.mb)
+    }
+
+    fn emit_coro_resume_function(
+        &mut self,
+        func: &'a AotFunction,
+    ) -> Result<njvm_ir::Function, NjvmBackendError> {
+        let FunctionLowering::Compiled { body, .. } = &func.lowering else {
+            return Ok(self.build_coro_resume_placeholder());
+        };
+
+        let params = vec![Type::Ptr, Type::U64, Type::U64, Type::U32, Type::Ptr, Type::Ptr];
+        let mut fb = FnBuilder::new(params, vec![Type::I32]);
+        let cx_local = 0u32;
+        let frame_val_local = 1u32;
+        let input_val_local = 2u32;
+        let resume_mode_local = 3u32;
+        let out_kind_ptr_local = 4u32;
+        let out_val_ptr_local = 5u32;
+
+        let st_local = fb.add_local(Type::I32);
+        let ret_val_local = fb.add_local(Type::U64);
+        let out_kind_local = fb.add_local(Type::U32);
+        let done_label = fb.fresh_label();
+        let err_label = fb.fresh_label();
+
+        let mut jsval_root_slots = HashMap::new();
+        let mut scalar_locals = HashMap::new();
+        let mut local_frame_slots = HashMap::new();
+        let mut next_root_slot = 0u32;
+        let frame_root_slot = next_root_slot;
+        next_root_slot += 1;
+        let input_root_slot = next_root_slot;
+        next_root_slot += 1;
+        let this_root_slot = Some(next_root_slot);
+        next_root_slot += 1;
+
+        for (i, decl) in func.locals.iter().enumerate() {
+            local_frame_slots.insert(decl.id, (1 + i) as u32);
+            if decl.ty == ValType::JsVal {
+                jsval_root_slots.insert(decl.id, next_root_slot);
+                next_root_slot += 1;
+            } else if let Some(nt) = val_type_to_njvm(decl.ty) {
+                let lidx = fb.add_local(nt);
+                scalar_locals.insert(decl.id, lidx);
+            }
+        }
+        let fixed_root_slots = next_root_slot;
+        let total_root_capacity = fixed_root_slots + 32;
+        let root_frame_off = Some(fb.alloc_frame_slot(ROOT_FRAME_SIZE, 8));
+        let root_slots_off = Some(fb.alloc_frame_slot(total_root_capacity * 8, 8));
+
+        let scratch_u64_off = fb.alloc_frame_slot(8, 8);
+        let scratch_f64_off = fb.alloc_frame_slot(8, 8);
+        let scratch_u32_off = fb.alloc_frame_slot(4, 4);
+        let scratch_ptr_off = fb.alloc_frame_slot(8, 8);
+        let scratch_u8_off = fb.alloc_frame_slot(4, 4);
+
+        let mut state_ids = Vec::new();
+        collect_suspend_states(body, &mut state_ids);
+        let mut resume_labels = HashMap::new();
+        for &sid in &state_ids {
+            resume_labels.insert(sid, fb.fresh_label());
+        }
+
+        fb.emit(lset(st_local, c_i32(STATUS_OK)));
+        fb.emit(lset(ret_val_local, c_u64(VAL_UNDEFINED)));
+        fb.emit(lset(out_kind_local, c_u32(0)));
+
+        let s_off = root_slots_off.unwrap();
+        let f_off = root_frame_off.unwrap();
+        fb.emit(store(MemType::I64, fb.frame_ptr(s_off + frame_root_slot * 8), lget(frame_val_local), 0, 8));
+        fb.emit(store(MemType::I64, fb.frame_ptr(s_off + input_root_slot * 8), lget(input_val_local), 0, 8));
+        for slot in 2..fixed_root_slots {
+            fb.emit(store(MemType::I64, fb.frame_ptr(s_off + slot * 8), c_u64(VAL_UNDEFINED), 0, 8));
+        }
+        fb.emit_shadow_push(cx_local, f_off, s_off, fixed_root_slots);
+
+        let fn_get_slot = self.mb.fn_coro_get_slot();
+        let this_tmp = fb.add_local(Type::U64);
+        fb.emit(call_c_op(
+            fn_get_slot,
+            vec![lget(cx_local), lget(frame_val_local), c_u32(0)],
+            Some(this_tmp),
+        ));
+        fb.emit(store(
+            MemType::I64,
+            fb.frame_ptr(s_off + this_root_slot.unwrap() * 8),
+            lget(this_tmp),
+            0,
+            8,
+        ));
+
+        for decl in &func.locals {
+            let fslot = local_frame_slots[&decl.id];
+            let raw = fb.add_local(Type::U64);
+            fb.emit(call_c_op(
+                fn_get_slot,
+                vec![lget(cx_local), lget(frame_val_local), c_u32(fslot)],
+                Some(raw),
+            ));
+            if decl.ty == ValType::JsVal {
+                let rslot = jsval_root_slots[&decl.id];
+                fb.emit(store(
+                    MemType::I64,
+                    fb.frame_ptr(s_off + rslot * 8),
+                    lget(raw),
+                    0,
+                    8,
+                ));
+            } else if let Some(&lidx) = scalar_locals.get(&decl.id) {
+                match decl.ty {
+                    ValType::I32 => {
+                        let ftmp = fb.add_local(Type::F64);
+                        self.emit_unbox_f64_helper(&mut fb, cx_local, raw, ftmp, st_local, scratch_f64_off, err_label);
+                        fb.emit(lset(lidx, conv(Type::F64, Type::I32, lget(ftmp))));
+                    }
+                    ValType::U32 => {
+                        let ftmp = fb.add_local(Type::F64);
+                        self.emit_unbox_f64_helper(&mut fb, cx_local, raw, ftmp, st_local, scratch_f64_off, err_label);
+                        fb.emit(lset(lidx, conv(Type::F64, Type::U32, lget(ftmp))));
+                    }
+                    ValType::F64 => {
+                        self.emit_unbox_f64_helper(&mut fb, cx_local, raw, lidx, st_local, scratch_f64_off, err_label);
+                    }
+                    _ => {
+                        fb.emit(lset(lidx, default_zero_expr(decl.ty)));
+                    }
+                }
+            }
+        }
+
+        let fn_get_state = self.mb.fn_coro_get_state();
+        let sm_state_local = fb.add_local(Type::U32);
+        fb.emit(call_c_op(
+            fn_get_state,
+            vec![lget(cx_local), lget(frame_val_local)],
+            Some(sm_state_local),
+        ));
+        for &sid in &state_ids {
+            let lbl = resume_labels[&sid];
+            fb.emit(Op::JmpIf {
+                cond: bin(njvm_ir::BinaryOp::Eq, lget(sm_state_local), c_u32(sid), Type::U32),
+                target: lbl,
+            });
+        }
+
+        let mut ctx = FnCtx {
+            func,
+            cx_local,
+            this_local: this_tmp,
+            out_ptr_local: Some(out_val_ptr_local),
+            st_local,
+            ret_val_local: Some(ret_val_local),
+            done_label,
+            err_label,
+            scalar_locals,
+            jsval_root_slots,
+            this_root_slot,
+            root_frame_off,
+            root_slots_off,
+            fixed_root_slots,
+            active_temp_roots: 0,
+            max_temp_roots: 0,
+            total_root_capacity,
+            scratch_u64_off,
+            scratch_f64_off,
+            scratch_u32_off,
+            scratch_ptr_off,
+            scratch_u8_off,
+            break_targets: Vec::new(),
+            continue_targets: Vec::new(),
+            catch_targets: Vec::new(),
+            finally_stack: Vec::new(),
+            fast_arrays: HashMap::new(),
+            fast_objects: HashMap::new(),
+            soa_bindings: HashMap::new(),
+            fast_soas: HashMap::new(),
+            root_frame_touched: false,
+            lazy_shadow_frame: false,
+            lazy_shadow_param: None,
+            coro: Some(CoroResumeCtx {
+                frame_val_local,
+                input_val_local,
+                resume_mode_local,
+                out_kind_local,
+                resume_labels,
+                local_frame_slots,
+            }),
+        };
+
+        self.emit_stmts(&mut fb, &mut ctx, body)?;
+
+        fb.emit_label(done_label);
+        fb.emit_shadow_pop(cx_local, f_off);
+        fb.emit(store(MemType::I32, lget(out_kind_ptr_local), lget(out_kind_local), 0, 4));
+        fb.emit(store(MemType::I64, lget(out_val_ptr_local), lget(ret_val_local), 0, 8));
+        fb.emit(Op::Return {
+            vals: vec![c_i32(STATUS_OK)],
+        });
+
+        fb.emit_label(err_label);
+        fb.emit_shadow_pop(cx_local, f_off);
+        fb.emit(store(MemType::I32, lget(out_kind_ptr_local), c_u32(3), 0, 4));
+        fb.emit(Op::Return {
+            vals: vec![lget(st_local)],
+        });
+
+        Ok(fb.finish(&mut self.mb))
     }
 
     fn emit_direct_function(&mut self, func: &'a AotFunction) -> Result<njvm_ir::Function, NjvmBackendError> {
@@ -937,6 +1271,7 @@ impl<'a> NjvmEmitter<'a> {
             root_frame_touched: false,
             lazy_shadow_frame,
             lazy_shadow_param,
+            coro: None,
         };
 
         // Emit body statements
@@ -1082,6 +1417,7 @@ impl<'a> NjvmEmitter<'a> {
             root_frame_touched: false,
             lazy_shadow_frame: false,
             lazy_shadow_param: None,
+            coro: None,
         };
 
         self.emit_stmts(&mut fb, &mut ctx, body)?;
@@ -2124,10 +2460,50 @@ fn stmts_are_cold_gc_only(stmts: &[crate::ir::Stmt]) -> bool {
 /// Greatest-fixpoint analysis: finds compiled functions that never touch `cx`, `_this`,
 /// upvalues, heap/GC, exceptions, or non-pure callees, so they can use a direct value-return
 /// native calling convention without `cx`/`_this`/`_out`/status/shadow-frame overhead.
+fn collect_suspend_states(stmts: &[crate::ir::Stmt], out: &mut Vec<u32>) {
+    use crate::ir::StmtKind;
+    for s in stmts {
+        match &s.kind {
+            StmtKind::Suspend { state_id, .. } => out.push(*state_id),
+            StmtKind::Block { body, .. } => collect_suspend_states(body, out),
+            StmtKind::If { then_body, else_body, .. } => {
+                collect_suspend_states(then_body, out);
+                if let Some(eb) = else_body {
+                    collect_suspend_states(eb, out);
+                }
+            }
+            StmtKind::Loop { body, update, .. } => {
+                collect_suspend_states(body, out);
+                if let Some(up) = update {
+                    collect_suspend_states(up, out);
+                }
+            }
+            StmtKind::Switch { cases, default_body, .. } => {
+                for c in cases {
+                    collect_suspend_states(&c.body, out);
+                }
+                if let Some(db) = default_body {
+                    collect_suspend_states(db, out);
+                }
+            }
+            StmtKind::Try { try_body, catch_body, finally_body, .. } => {
+                collect_suspend_states(try_body, out);
+                if let Some(cb) = catch_body {
+                    collect_suspend_states(cb, out);
+                }
+                if let Some(fb) = finally_body {
+                    collect_suspend_states(fb, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn compute_pure_fast_funcs(module: &AotModule) -> HashSet<crate::ir::FuncId> {
     let mut candidates: HashSet<crate::ir::FuncId> = HashSet::new();
     for f in &module.functions {
-        if Some(f.id) == module.entry_function {
+        if f.coroutine.is_coroutine() || Some(f.id) == module.entry_function {
             continue;
         }
         let FunctionLowering::Compiled { body, .. } = &f.lowering else {

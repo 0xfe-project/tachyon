@@ -35,28 +35,47 @@ impl FnLowerer {
                 Ok(vec![Stmt::block(None, body)])
             }
             Statement::VariableDeclaration(decl) => self.lower_var_decl(m, decl),
-            Statement::ExpressionStatement(es) => match &es.expression {
-                Expression::AssignmentExpression(a) => Ok(vec![self.lower_assign_stmt(m, a)?]),
-                Expression::UpdateExpression(u) => Ok(vec![self.lower_update_stmt(m, u)?]),
-                other => Ok(vec![Stmt::expr(self.lower_expr(m, other)?)]),
-            },
+            Statement::ExpressionStatement(es) => {
+                let mut out = Vec::new();
+                let stmt = match &es.expression {
+                    Expression::AssignmentExpression(a) => self.lower_assign_stmt(m, a)?,
+                    Expression::UpdateExpression(u) => self.lower_update_stmt(m, u)?,
+                    other => Stmt::expr(self.lower_expr(m, other)?),
+                };
+                self.drain_pending(&mut out);
+                out.push(stmt);
+                Ok(out)
+            }
             Statement::IfStatement(if_stmt) => {
+                let mut out = Vec::new();
                 let cond = self.lower_truthy(m, &if_stmt.test)?;
+                self.drain_pending(&mut out);
                 let then_body = self.lower_stmt(m, &if_stmt.consequent)?;
                 let else_body = match &if_stmt.alternate {
                     Some(alt) => Some(self.lower_stmt(m, alt)?),
                     None => None,
                 };
-                Ok(vec![Stmt::if_stmt(cond, then_body, else_body)])
+                out.push(Stmt::if_stmt(cond, then_body, else_body));
+                Ok(out)
             }
             Statement::WhileStatement(w) => {
                 let cond = self.lower_truthy(m, &w.test)?;
+                if !self.pending_stmts.is_empty() {
+                    let mut cond_stmts = Vec::new();
+                    self.drain_pending(&mut cond_stmts);
+                    let neg = Expr::unary(UnOp::Not, ValType::I32, cond);
+                    cond_stmts.push(Stmt::if_stmt(neg, vec![Stmt::break_stmt(None)], None));
+                    let mut body = self.lower_stmt(m, &w.body)?;
+                    cond_stmts.append(&mut body);
+                    return Ok(vec![Stmt::loop_stmt(None, None, None, cond_stmts)]);
+                }
                 let body = self.lower_stmt(m, &w.body)?;
                 Ok(vec![Stmt::loop_stmt(None, Some(cond), None, body)])
             }
             Statement::DoWhileStatement(dw) => {
                 let mut body = self.lower_stmt(m, &dw.body)?;
                 let cond = self.lower_truthy(m, &dw.test)?;
+                self.drain_pending(&mut body);
                 let neg = Expr::unary(UnOp::Not, ValType::I32, cond);
                 body.push(Stmt::if_stmt(neg, vec![Stmt::break_stmt(None)], None));
                 Ok(vec![Stmt::loop_stmt(None, None, None, body)])
@@ -71,23 +90,46 @@ impl FnLowerer {
                         _ => {
                             if let Some(e) = init.as_expression() {
                                 let lowered = self.lower_expr(m, e)?;
+                                self.drain_pending(&mut out);
                                 out.push(Stmt::expr(lowered));
                             }
                         }
                     }
                 }
                 let cond = match &f.test {
-                    Some(t) => Some(self.lower_truthy(m, t)?),
+                    Some(t) => {
+                        let c = self.lower_truthy(m, t)?;
+                        if !self.pending_stmts.is_empty() {
+                            return Err(FallbackReason::UnsupportedSyntax(
+                                "await/yield in for-loop condition".to_owned(),
+                            ));
+                        }
+                        Some(c)
+                    }
                     None => None,
                 };
                 let update = match &f.update {
                     Some(Expression::AssignmentExpression(a)) => {
-                        Some(vec![self.lower_assign_stmt(m, a)?])
+                        let mut u = Vec::new();
+                        let s = self.lower_assign_stmt(m, a)?;
+                        self.drain_pending(&mut u);
+                        u.push(s);
+                        Some(u)
                     }
                     Some(Expression::UpdateExpression(u)) => {
-                        Some(vec![self.lower_update_stmt(m, u)?])
+                        let mut up = Vec::new();
+                        let s = self.lower_update_stmt(m, u)?;
+                        self.drain_pending(&mut up);
+                        up.push(s);
+                        Some(up)
                     }
-                    Some(u) => Some(vec![Stmt::expr(self.lower_expr(m, u)?)]),
+                    Some(u) => {
+                        let mut up = Vec::new();
+                        let e = self.lower_expr(m, u)?;
+                        self.drain_pending(&mut up);
+                        up.push(Stmt::expr(e));
+                        Some(up)
+                    }
                     None => None,
                 };
                 let body = self.lower_stmt(m, &f.body)?;
@@ -95,7 +137,9 @@ impl FnLowerer {
                 Ok(out)
             }
             Statement::SwitchStatement(sw) => {
+                let mut out = Vec::new();
                 let subject = self.lower_expr(m, &sw.discriminant)?;
+                self.drain_pending(&mut out);
                 let mut cases = Vec::new();
                 let mut default_body = None;
                 let mut default_index = None;
@@ -106,6 +150,11 @@ impl FnLowerer {
                     }
                     if let Some(test) = &c.test {
                         let test_expr = self.lower_expr(m, test)?;
+                        if !self.pending_stmts.is_empty() {
+                            return Err(FallbackReason::UnsupportedSyntax(
+                                "await/yield in switch case test".to_owned(),
+                            ));
+                        }
                         cases.push(SwitchCase {
                             test: test_expr,
                             body,
@@ -115,13 +164,14 @@ impl FnLowerer {
                         default_body = Some(body);
                     }
                 }
-                Ok(vec![Stmt::switch_stmt(
+                out.push(Stmt::switch_stmt(
                     None,
                     subject,
                     cases,
                     default_body,
                     default_index,
-                )])
+                ));
+                Ok(out)
             }
             Statement::LabeledStatement(labeled) => {
                 let label_id = LabelId(self.next_label);
@@ -158,14 +208,36 @@ impl FnLowerer {
                 Ok(vec![Stmt::continue_stmt(label)])
             }
             Statement::ReturnStatement(r) => {
+                let mut out = Vec::new();
                 let val = match &r.argument {
                     Some(arg) => {
                         let e = self.lower_expr(m, arg)?;
+                        self.drain_pending(&mut out);
                         Some(coerce_expr(e, self.return_type))
                     }
                     None => None,
                 };
-                Ok(vec![Stmt::return_stmt(val)])
+                // For AsyncGenerator, spec requires awaiting the returned value before completing.
+                let final_val = if self.coroutine == crate::module::CoroutineKind::AsyncGenerator {
+                    if let Some(v) = val {
+                        let aw_state = self.next_suspend_state;
+                        self.next_suspend_state += 1;
+                        let aw_local = self.alloc_temp("aret_aw", ValType::JsVal);
+                        out.push(Stmt::suspend(
+                            crate::ir::SuspendKind::Await,
+                            v,
+                            aw_local,
+                            aw_state,
+                        ));
+                        Some(Expr::local(aw_local, ValType::JsVal))
+                    } else {
+                        None
+                    }
+                } else {
+                    val
+                };
+                out.push(Stmt::return_stmt(final_val));
+                Ok(out)
             }
             Statement::TryStatement(t) => {
                 let mut try_body = Vec::new();
@@ -202,9 +274,15 @@ impl FnLowerer {
                     (None, None)
                 };
                 let finally_body = if let Some(fin) = &t.finalizer {
+                    let before_fin = self.next_suspend_state;
                     let mut fb = Vec::new();
                     for s in &fin.body {
                         fb.append(&mut self.lower_stmt(m, s)?);
+                    }
+                    if self.next_suspend_state > before_fin {
+                        return Err(FallbackReason::UnsupportedSyntax(
+                            "await/yield inside finally block".to_owned(),
+                        ));
                     }
                     Some(fb)
                 } else {
@@ -218,9 +296,12 @@ impl FnLowerer {
                 )])
             }
             Statement::ThrowStatement(t) => {
+                let mut out = Vec::new();
                 let val = self.lower_expr(m, &t.argument)?;
+                self.drain_pending(&mut out);
                 let boxed = coerce_expr(val, ValType::JsVal);
-                Ok(vec![Stmt::throw_stmt(boxed)])
+                out.push(Stmt::throw_stmt(boxed));
+                Ok(out)
             }
             Statement::FunctionDeclaration(func) => {
                 let name = func.id.as_ref().map(|i| i.name.to_string());
@@ -274,7 +355,11 @@ impl FnLowerer {
             let mut ty = meta.map_or(ValType::JsVal, binding_val_type);
 
             let init_expr = match &declarator.init {
-                Some(init) => Some(self.lower_expr(m, init)?),
+                Some(init) => {
+                    let e = self.lower_expr(m, init)?;
+                    self.drain_pending(&mut out);
+                    Some(e)
+                }
                 None => None,
             };
 

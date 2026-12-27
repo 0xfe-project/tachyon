@@ -328,6 +328,9 @@ fn dump_stmt(out: &mut String, module: &AotModule, stmt: &Stmt, indent: usize) -
         StmtKind::SoaSet { soa, index, field, value } => {
             writeln!(out, "{pad}soa{}[{}].f{field} = {}", soa.0, fmt_expr(module, index), fmt_expr(module, value))
         }
+        StmtKind::Suspend { kind, value, result_local, state_id } => {
+            writeln!(out, "{pad}l{} = suspend({kind:?}#{state_id}, {})", result_local.0, fmt_expr(module, value))
+        }
         StmtKind::Throw { value, safepoint } => {
             writeln!(
                 out,

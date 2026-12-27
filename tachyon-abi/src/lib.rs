@@ -1182,6 +1182,82 @@ pub extern "C" fn tachyon_upvalue_set(cx: *mut c_void, slot: u32, value: u64) {
         .set_object_slot(env, slot, Value::from_bits(value));
 }
 
+// ---- AOT Coroutines (Generator / Async / AsyncGenerator) ----
+
+/// Creates an AOT coroutine activation record (`kind`: 0=Generator, 1=Async, 2=AsyncGenerator).
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_coro_create(
+    cx: *mut c_void,
+    kind: u32,
+    resume_fn: *const c_void,
+    slot_count: u32,
+    init_slots: *const u64,
+    init_count: usize,
+    out_val: *mut u64,
+) -> TachyonAbiStatus {
+    let cx = unsafe { cx_mut(cx) };
+    let resume: tachyon_core::AotSuspendResumeFn = unsafe { core::mem::transmute(resume_fn) };
+    let init_slice: &[Value] = if init_count > 0 && !init_slots.is_null() {
+        unsafe { slice::from_raw_parts(init_slots.cast::<Value>(), init_count) }
+    } else {
+        &[]
+    };
+    match cx
+        .native_mut()
+        .create_aot_coroutine(kind, resume, slot_count as usize, init_slice)
+    {
+        Ok(val) => {
+            if !out_val.is_null() {
+                unsafe { *out_val = val.bits() };
+            }
+            TachyonAbiStatus::Ok
+        }
+        Err(throw) => {
+            cx.set_exception(throw.0);
+            TachyonAbiStatus::Threw
+        }
+    }
+}
+
+/// Reads the state-machine `sm_state` of an AOT coroutine frame.
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_coro_get_state(cx: *const c_void, frame_val: u64) -> u32 {
+    let cx = unsafe { cx_ref(cx) };
+    let Some(obj) = Value::from_bits(frame_val).as_object() else {
+        return u32::MAX;
+    };
+    cx.native().aot_coro_get_state(obj)
+}
+
+/// Writes the state-machine `sm_state` of an AOT coroutine frame.
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_coro_set_state(cx: *mut c_void, frame_val: u64, sm_state: u32) {
+    let cx = unsafe { cx_mut(cx) };
+    if let Some(obj) = Value::from_bits(frame_val).as_object() {
+        cx.native_mut().aot_coro_set_state(obj, sm_state);
+    }
+}
+
+/// Reads spilled slot `slot` from an AOT coroutine frame.
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_coro_get_slot(cx: *const c_void, frame_val: u64, slot: u32) -> u64 {
+    let cx = unsafe { cx_ref(cx) };
+    let Some(obj) = Value::from_bits(frame_val).as_object() else {
+        return Value::UNDEFINED.bits();
+    };
+    cx.native().aot_coro_get_slot(obj, slot).bits()
+}
+
+/// Writes `val` to spilled slot `slot` of an AOT coroutine frame.
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_coro_set_slot(cx: *mut c_void, frame_val: u64, slot: u32, val: u64) {
+    let cx = unsafe { cx_mut(cx) };
+    if let Some(obj) = Value::from_bits(frame_val).as_object() {
+        cx.native_mut()
+            .aot_coro_set_slot(obj, slot, Value::from_bits(val));
+    }
+}
+
 // ---- Calls & Constructors ----
 
 /// Calls `callee` with `this_val` and `args[0..argc]`.

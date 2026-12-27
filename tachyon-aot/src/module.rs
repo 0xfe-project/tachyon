@@ -89,6 +89,33 @@ pub struct SoaArrayDecl {
     pub field_count: u32,
 }
 
+/// Coroutine kind of an `AotFunction`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CoroutineKind {
+    None,
+    Generator,
+    Async,
+    AsyncGenerator,
+}
+
+impl CoroutineKind {
+    #[must_use]
+    pub const fn is_coroutine(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    /// ABI discriminant for `tachyon_coro_create`: 0=Generator, 1=Async, 2=AsyncGenerator.
+    #[must_use]
+    pub const fn abi_tag(self) -> u32 {
+        match self {
+            Self::Generator => 0,
+            Self::Async => 1,
+            Self::AsyncGenerator => 2,
+            Self::None => u32::MAX,
+        }
+    }
+}
+
 /// One JavaScript function (or top-level script entry) in an `AotModule`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AotFunction {
@@ -99,6 +126,7 @@ pub struct AotFunction {
     pub upvalues: Vec<UpvalueDecl>,
     pub soa_arrays: Vec<SoaArrayDecl>,
     pub return_type: ValType,
+    pub coroutine: CoroutineKind,
     pub lowering: FunctionLowering,
 }
 

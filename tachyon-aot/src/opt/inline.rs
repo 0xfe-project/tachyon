@@ -14,7 +14,7 @@ pub fn run(module: &mut AotModule) {
     // Identify inlineable single-return pure-wrapper functions.
     let mut candidates: HashMap<FuncId, (Vec<LocalId>, Expr)> = HashMap::new();
     for func in &module.functions {
-        if !func.upvalues.is_empty() || func.params.len() > 4 {
+        if func.coroutine.is_coroutine() || !func.upvalues.is_empty() || func.params.len() > 4 {
             continue;
         }
         let FunctionLowering::Compiled { body, .. } = &func.lowering else {
@@ -288,6 +288,9 @@ fn inline_in_stmts(
             StmtKind::Break { .. } | StmtKind::Continue { .. } => {}
             StmtKind::SoaSet { index, value, .. } => {
                 inline_in_expr(index, caller_id, candidates, locals, &mut pre);
+                inline_in_expr(value, caller_id, candidates, locals, &mut pre);
+            }
+            StmtKind::Suspend { value, .. } => {
                 inline_in_expr(value, caller_id, candidates, locals, &mut pre);
             }
         }

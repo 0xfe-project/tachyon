@@ -337,7 +337,8 @@ fn rewrite_stmts(stmts: &mut [Stmt], demoted: &HashSet<LocalId>) {
             StmtKind::Expr(e)
             | StmtKind::AssignGlobal { value: e, .. }
             | StmtKind::AssignUpvalue { value: e, .. }
-            | StmtKind::Throw { value: e, .. } => rewrite_expr(e, demoted),
+            | StmtKind::Throw { value: e, .. }
+            | StmtKind::Suspend { value: e, .. } => rewrite_expr(e, demoted),
         StmtKind::SoaSet { index, value, .. } => {
             rewrite_expr(index, demoted);
             rewrite_expr(value, demoted);

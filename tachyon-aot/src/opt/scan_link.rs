@@ -136,7 +136,8 @@ fn collect_explain_stmts(
             | StmtKind::AssignLocal { value: e, .. }
             | StmtKind::AssignGlobal { value: e, .. }
             | StmtKind::AssignUpvalue { value: e, .. }
-            | StmtKind::Throw { value: e, .. } => {
+            | StmtKind::Throw { value: e, .. }
+            | StmtKind::Suspend { value: e, .. } => {
                 collect_explain_expr(e, dyn_calls, guarded_calls, eval_or_globals);
             }
             StmtKind::Return { value } => {
@@ -380,7 +381,8 @@ fn scan_stmts(
             StmtKind::Expr(e)
             | StmtKind::AssignGlobal { value: e, .. }
             | StmtKind::AssignUpvalue { value: e, .. }
-            | StmtKind::Throw { value: e, .. } => {
+            | StmtKind::Throw { value: e, .. }
+            | StmtKind::Suspend { value: e, .. } => {
                 scan_expr(fid, e, fn_ret, local_val, array_elem, changed);
             }
             StmtKind::PropSet {

@@ -469,6 +469,124 @@ impl<'a> NjvmEmitter<'a> {
                 fb.emit(Op::Jmp { target });
                 Ok(())
             }
+            StmtKind::Suspend {
+                kind,
+                value,
+                result_local,
+                state_id,
+            } => {
+                // 1. Evaluate suspend expression and box to JsVal
+                let v = self.emit_expr(fb, ctx, value)?;
+                let vbox = self.emit_box_jsval(fb, ctx, v, value)?;
+                let coro = ctx
+                    .coro
+                    .as_ref()
+                    .expect("StmtKind::Suspend outside coroutine resume function");
+                let frame_val_local = coro.frame_val_local;
+                let input_val_local = coro.input_val_local;
+                let resume_mode_local = coro.resume_mode_local;
+                let out_kind_local = coro.out_kind_local;
+                let resume_lbl = coro.resume_labels[state_id];
+                let local_frame_slots: Vec<(LocalId, u32)> = coro
+                    .local_frame_slots
+                    .iter()
+                    .map(|(&lid, &slot)| (lid, slot))
+                    .collect();
+
+                // 2. Spill all IR locals into AotSuspendFrame slots
+                let fn_set_slot = self.mb.fn_coro_set_slot();
+                for (lid, fslot) in local_frame_slots {
+                    let decl = &ctx.func.locals[lid.0 as usize];
+                    let raw_expr = match decl.ty {
+                        ValType::JsVal => ctx.read_local(fb, lid),
+                        ValType::I32 => super::ir_helpers::box_i32_expr(ctx.read_local(fb, lid)),
+                        ValType::U32 => super::ir_helpers::box_u32_expr(ctx.read_local(fb, lid)),
+                        ValType::F64 => {
+                            let b = fb.add_local(Type::U64);
+                            fb.emit_box_f64_into(ctx.read_local(fb, lid), b);
+                            lget(b)
+                        }
+                        ValType::Ptr | ValType::None => c_u64(super::abi::VAL_UNDEFINED),
+                    };
+                    fb.emit(call_c_op(
+                        fn_set_slot,
+                        vec![
+                            lget(ctx.cx_local),
+                            lget(frame_val_local),
+                            c_u32(fslot),
+                            raw_expr,
+                        ],
+                        None,
+                    ));
+                }
+
+                // 3. Save sm_state = *state_id
+                let fn_set_state = self.mb.fn_coro_set_state();
+                fb.emit(call_c_op(
+                    fn_set_state,
+                    vec![lget(ctx.cx_local), lget(frame_val_local), c_u32(*state_id)],
+                    None,
+                ));
+
+                // 4. Write out_kind (1 = YIELD, 2 = AWAIT) and ret_val = vbox, then jump to done_label
+                let kind_code = match kind {
+                    crate::ir::SuspendKind::Yield => 1u32,
+                    crate::ir::SuspendKind::Await => 2u32,
+                };
+                fb.emit(lset(out_kind_local, c_u32(kind_code)));
+                if let Some(rv) = ctx.ret_val_local {
+                    fb.emit(lset(rv, lget(vbox)));
+                }
+                fb.emit(Op::Jmp {
+                    target: ctx.done_label,
+                });
+
+                // 5. Resume point label
+                fb.emit_label(resume_lbl);
+
+                // Check resume_mode: 3 = THROW -> throw input_val
+                let not_throw_lbl = fb.fresh_label();
+                fb.emit(Op::JmpIf {
+                    cond: bin(BinaryOp::Ne, lget(resume_mode_local), c_u32(3), Type::U32),
+                    target: not_throw_lbl,
+                });
+                let fn_throw = self.mb.fn_throw();
+                fb.emit(call_c_op(
+                    fn_throw,
+                    vec![lget(ctx.cx_local), lget(input_val_local)],
+                    Some(ctx.st_local),
+                ));
+                fb.emit(Op::Jmp {
+                    target: ctx.err_target(),
+                });
+                fb.emit_label(not_throw_lbl);
+
+                // Check resume_mode: 2 = RETURN -> run finally_stack or complete with input_val
+                let not_return_lbl = fb.fresh_label();
+                fb.emit(Op::JmpIf {
+                    cond: bin(BinaryOp::Ne, lget(resume_mode_local), c_u32(2), Type::U32),
+                    target: not_return_lbl,
+                });
+                fb.emit(lset(out_kind_local, c_u32(0)));
+                if let Some(rv) = ctx.ret_val_local {
+                    fb.emit(lset(rv, lget(input_val_local)));
+                }
+                if let Some(frame) = ctx.finally_stack.last() {
+                    let pk = frame.pending_kind;
+                    let fl = frame.finally_lbl;
+                    fb.emit(lset(pk, c_i32(2)));
+                    fb.emit(Op::Jmp { target: fl });
+                } else {
+                    fb.emit(Op::Jmp {
+                        target: ctx.done_label,
+                    });
+                }
+                fb.emit_label(not_return_lbl);
+
+                // Normal resumption (NEXT / FULFILLED): write input_val into result_local
+                ctx.write_local(fb, *result_local, lget(input_val_local));
+                Ok(())
+            }
             StmtKind::Return { value } => {
                 if let Some(expr) = value {
                     let v = self.emit_expr(fb, ctx, expr)?;
@@ -485,6 +603,9 @@ impl<'a> NjvmEmitter<'a> {
                     }
                 } else if let Some(rv) = ctx.ret_val_local {
                     fb.emit(lset(rv, super::default_zero_expr(ctx.func.return_type)));
+                }
+                if let Some(coro) = &ctx.coro {
+                    fb.emit(lset(coro.out_kind_local, c_u32(0)));
                 }
                 if let Some(frame) = ctx.finally_stack.last() {
                     let pk = frame.pending_kind;
@@ -2424,7 +2545,8 @@ fn collect_soa_stmts(stmts: &[Stmt], used: &mut HashSet<SoaId>, mutated: &mut Ha
             | StmtKind::AssignLocal { value: e, .. }
             | StmtKind::AssignGlobal { value: e, .. }
             | StmtKind::AssignUpvalue { value: e, .. }
-            | StmtKind::Throw { value: e, .. } => collect_soa_expr(e, used, mutated),
+            | StmtKind::Throw { value: e, .. }
+            | StmtKind::Suspend { value: e, .. } => collect_soa_expr(e, used, mutated),
             StmtKind::PropSet {
                 object, key, value, ..
             } => {

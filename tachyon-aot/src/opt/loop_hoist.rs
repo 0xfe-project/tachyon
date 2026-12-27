@@ -421,6 +421,7 @@ pub fn stmt_may_call(s: &Stmt) -> bool {
         | StmtKind::AssignGlobal { value: e, .. }
         | StmtKind::AssignUpvalue { value: e, .. }
         | StmtKind::Throw { value: e, .. } => expr_may_call(e),
+        StmtKind::Suspend { .. } => true,
         StmtKind::SoaSet { index, value, .. } => expr_may_call(index) || expr_may_call(value),
         StmtKind::PropSet {
             object, key, value, ..
@@ -492,6 +493,10 @@ fn collect_containers_stmts(
             | StmtKind::AssignGlobal { value: e, .. }
             | StmtKind::AssignUpvalue { value: e, .. }
             | StmtKind::Throw { value: e, .. } => collect_containers_expr(e, out, seen),
+            StmtKind::Suspend { value, result_local, .. } => {
+                reassigned.insert(*result_local);
+                collect_containers_expr(value, out, seen);
+            }
         StmtKind::SoaSet { index, value, .. } => {
             collect_containers_expr(index, out, seen);
             collect_containers_expr(value, out, seen);
@@ -724,6 +729,10 @@ fn find_hoistable_objects(
                 | StmtKind::AssignGlobal { value: e, .. }
                 | StmtKind::AssignUpvalue { value: e, .. }
                 | StmtKind::Throw { value: e, .. } => walk_expr(e, objs, conflict),
+                StmtKind::Suspend { value, result_local, .. } => {
+                    reassigned.insert(*result_local);
+                    walk_expr(value, objs, conflict);
+                }
         StmtKind::SoaSet { index, value, .. } => {
             walk_expr(index, objs, conflict);
             walk_expr(value, objs, conflict);

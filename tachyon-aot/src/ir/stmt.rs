@@ -5,6 +5,15 @@ use tachyon_frontend::TypedArrayKind;
 use super::expr::Expr;
 use super::types::{DenseAxpyHint, Effects, HoistedContainer, HoistedObject, LabelId, LocalId, PropKey, SafepointId, ShapeSlotHint, SoaId, StringId};
 
+/// Kind of coroutine suspension point.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SuspendKind {
+    /// `await expr` (suspends until the awaited Promise settles).
+    Await,
+    /// `yield expr` (yields a value from a generator or async generator).
+    Yield,
+}
+
 /// One `case` arm inside a structured `Switch` statement.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SwitchCase {
@@ -102,6 +111,14 @@ pub enum StmtKind {
         index: Expr,
         field: u32,
         value: Expr,
+    },
+    /// Coroutine suspension point (`await` or `yield`).
+    /// Suspends with `value`, then on resumption assigns the resumed input value into `result_local`.
+    Suspend {
+        kind: SuspendKind,
+        value: Expr,
+        result_local: LocalId,
+        state_id: u32,
     },
 }
 
@@ -315,6 +332,19 @@ impl Stmt {
                 finally_body,
             },
             fx,
+        }
+    }
+
+    #[must_use]
+    pub fn suspend(kind: SuspendKind, value: Expr, result_local: LocalId, state_id: u32) -> Self {
+        Self {
+            kind: StmtKind::Suspend {
+                kind,
+                value,
+                result_local,
+                state_id,
+            },
+            fx: Effects::CALL | Effects::READ_MEM | Effects::WRITE_MEM | Effects::WRITE_LOCAL,
         }
     }
 

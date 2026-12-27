@@ -219,6 +219,7 @@ fn collect_closure_targets_stmt(stmt: &Stmt, out: &mut Vec<FuncId>) {
                 collect_closure_targets_stmts(finally_body, out);
             }
         }
+        StmtKind::Suspend { value, .. } => collect_closure_targets_expr(value, out),
         StmtKind::Break { .. } | StmtKind::Continue { .. } | StmtKind::Return { value: None } => {}
     }
 }
@@ -487,6 +488,7 @@ impl<'a> ModuleLowerer<'a> {
             upvalues: Vec::new(),
             soa_arrays: Vec::new(),
             return_type,
+            coroutine: crate::module::CoroutineKind::None,
             lowering: FunctionLowering::Compiled {
                 body: Vec::new(),
                 safepoints: Vec::new(),
@@ -509,8 +511,10 @@ impl<'a> ModuleLowerer<'a> {
             self.named_funcs.insert(name.to_owned(), (fid, ty));
             hoisted.push((fid, i, name));
         }
-        for &(fid, i, _) in &hoisted {
+        for &(fid, i, name) in &hoisted {
             self.lower_function_into(fid, &function(i), &[]);
+            let actual_ret = self.module.functions[fid.0 as usize].return_type;
+            self.named_funcs.insert(name.to_owned(), (fid, actual_ret));
         }
         let mut shared_globals = std::collections::HashSet::new();
         for f in self.module.functions.iter().skip(1) {
@@ -574,20 +578,21 @@ impl<'a> ModuleLowerer<'a> {
         func: &Function,
         outer_scopes: &[OuterScope],
     ) -> Vec<(String, ValType)> {
-        if func.r#async {
-            self.module.functions[func_id.0 as usize].lowering = FunctionLowering::Fallback {
-                reason: FallbackReason::AsyncFunction,
-            };
-            return Vec::new();
-        }
-        if func.generator {
-            self.module.functions[func_id.0 as usize].lowering = FunctionLowering::Fallback {
-                reason: FallbackReason::GeneratorFunction,
-            };
-            return Vec::new();
+        let coro_kind = match (func.r#async, func.generator) {
+            (false, false) => crate::module::CoroutineKind::None,
+            (false, true) => crate::module::CoroutineKind::Generator,
+            (true, false) => crate::module::CoroutineKind::Async,
+            (true, true) => crate::module::CoroutineKind::AsyncGenerator,
+        };
+        if coro_kind.is_coroutine() {
+            // Coroutine functions always return JsVal (Promise or Generator/AsyncGenerator object)
+            // and their internal return value is always JsVal.
+            self.module.functions[func_id.0 as usize].return_type = ValType::JsVal;
+            self.module.functions[func_id.0 as usize].coroutine = coro_kind;
         }
         let ret_ty = self.module.functions[func_id.0 as usize].return_type;
         let mut fn_ctx = FnLowerer::new(func_id, ret_ty, outer_scopes.to_vec());
+        fn_ctx.coroutine = coro_kind;
 
         if func.params.rest.is_some() {
             self.module.functions[func_id.0 as usize].lowering = FunctionLowering::Fallback {
@@ -632,6 +637,13 @@ impl<'a> ModuleLowerer<'a> {
         }
 
         let captures = fn_ctx.captured_outer_names;
+        if coro_kind.is_coroutine() && !fn_ctx.upvalues.is_empty() && fallback.is_none() {
+            fallback = Some(match coro_kind {
+                crate::module::CoroutineKind::Generator
+                | crate::module::CoroutineKind::AsyncGenerator => FallbackReason::GeneratorFunction,
+                _ => FallbackReason::AsyncFunction,
+            });
+        }
         let slot = &mut self.module.functions[func_id.0 as usize];
         slot.params = fn_ctx.params;
         slot.locals = fn_ctx.locals;
@@ -652,12 +664,14 @@ impl<'a> ModuleLowerer<'a> {
         arrow: &tachyon_frontend::syntax::ArrowFunctionExpression,
         outer_scopes: &[OuterScope],
     ) -> Vec<(String, ValType)> {
-        if arrow.r#async {
-            self.module.functions[func_id.0 as usize].lowering = FunctionLowering::Fallback {
-                reason: FallbackReason::AsyncFunction,
-            };
-            return Vec::new();
-        }
+        let coro_kind = if arrow.r#async {
+            self.module.functions[func_id.0 as usize].return_type = ValType::JsVal;
+            self.module.functions[func_id.0 as usize].coroutine =
+                crate::module::CoroutineKind::Async;
+            crate::module::CoroutineKind::Async
+        } else {
+            crate::module::CoroutineKind::None
+        };
         if arrow.params.rest.is_some() {
             self.module.functions[func_id.0 as usize].lowering = FunctionLowering::Fallback {
                 reason: FallbackReason::UnsupportedPattern("rest parameter".to_owned()),
@@ -666,6 +680,7 @@ impl<'a> ModuleLowerer<'a> {
         }
         let ret_ty = self.module.functions[func_id.0 as usize].return_type;
         let mut fn_ctx = FnLowerer::new(func_id, ret_ty, outer_scopes.to_vec());
+        fn_ctx.coroutine = coro_kind;
         for param in &arrow.params.items {
             if let Err(reason) = fn_ctx.declare_param(self, &param.pattern) {
                 self.module.functions[func_id.0 as usize].lowering =
@@ -680,6 +695,7 @@ impl<'a> ModuleLowerer<'a> {
             if let Some(Statement::ExpressionStatement(es)) = arrow.body.statements.first() {
                 match fn_ctx.lower_expr(self, &es.expression) {
                     Ok(expr) => {
+                        fn_ctx.drain_pending(&mut body);
                         let coerced = coerce_expr(expr, ret_ty);
                         body.push(Stmt::return_stmt(Some(coerced)));
                     }
@@ -699,6 +715,9 @@ impl<'a> ModuleLowerer<'a> {
         }
 
         let captures = fn_ctx.captured_outer_names;
+        if coro_kind.is_coroutine() && !fn_ctx.upvalues.is_empty() && fallback.is_none() {
+            fallback = Some(FallbackReason::AsyncFunction);
+        }
         let slot = &mut self.module.functions[func_id.0 as usize];
         slot.params = fn_ctx.params;
         slot.locals = fn_ctx.locals;
@@ -731,6 +750,9 @@ pub(super) struct FnLowerer {
     pub(super) labels: HashMap<String, LabelId>,
     pub(super) next_label: u32,
     pub(super) shared_globals: std::collections::HashSet<String>,
+    pub(super) coroutine: crate::module::CoroutineKind,
+    pub(super) next_suspend_state: u32,
+    pub(super) pending_stmts: Vec<Stmt>,
 }
 
 impl FnLowerer {
@@ -751,6 +773,28 @@ impl FnLowerer {
             labels: HashMap::new(),
             next_label: 0,
             shared_globals: std::collections::HashSet::new(),
+            coroutine: crate::module::CoroutineKind::None,
+            next_suspend_state: 1,
+            pending_stmts: Vec::new(),
+        }
+    }
+
+    pub(super) fn alloc_temp(&mut self, prefix: &str, ty: ValType) -> LocalId {
+        let id = LocalId(self.locals.len() as u32);
+        let name = format!("__{prefix}_{}", id.0);
+        self.locals.push(LocalDecl {
+            id,
+            name,
+            ty,
+            is_param: false,
+            symbol_id: None,
+        });
+        id
+    }
+
+    pub(super) fn drain_pending(&mut self, out: &mut Vec<Stmt>) {
+        if !self.pending_stmts.is_empty() {
+            out.append(&mut self.pending_stmts);
         }
     }
 

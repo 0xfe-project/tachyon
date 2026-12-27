@@ -48,13 +48,16 @@ pub(crate) enum Resumption {
 pub(crate) fn state(cx: &Cx<'_>, object: ObjectId) -> u8 {
     match &cx.heap.internal(object).data {
         InternalData::Frame(saved) => saved.state,
+        InternalData::AotFrame(saved) => saved.state,
         _ => COMPLETED,
     }
 }
 
 pub(crate) fn set_state(cx: &mut Cx<'_>, object: ObjectId, state: u8) {
-    if let InternalData::Frame(saved) = &mut cx.heap.internal_mut(object).data {
-        saved.state = state;
+    match &mut cx.heap.internal_mut(object).data {
+        InternalData::Frame(saved) => saved.state = state,
+        InternalData::AotFrame(saved) => saved.state = state,
+        _ => {}
     }
 }
 
@@ -124,6 +127,9 @@ pub(crate) fn resume(
     record: ObjectId,
     resumption: Resumption,
 ) -> Result<Value, Throw> {
+    if let InternalData::AotFrame(aot_saved) = cx.heap.internal(record).data {
+        return resume_aot(cx, record, aot_saved.resume_fn, resumption);
+    }
     let InternalData::Frame(saved) = cx.heap.internal(record).data else {
         return Err(error::type_error(cx, "not a suspended activation"));
     };
@@ -195,11 +201,136 @@ pub(crate) fn resume(
 }
 
 /// Marks a finished activation completed and drops its registers.
+/// Resumes an AOT-compiled coroutine frame and translates its out_kind into
+/// the exact same lifecycle state transitions (`YIELD` / `AWAIT` / `EXECUTING`)
+/// expected by `builtins::generator`, `start_async`, and `vm::async_generator`.
+fn resume_aot(
+    cx: &mut Cx<'_>,
+    record: ObjectId,
+    resume_fn: crate::aot::AotSuspendResumeFn,
+    resumption: Resumption,
+) -> Result<Value, Throw> {
+    use crate::aot::{
+        AOT_RESUME_NEXT, AOT_RESUME_RETURN, AOT_RESUME_START, AOT_RESUME_THROW,
+        AOT_SUSPEND_AWAIT, AOT_SUSPEND_YIELD,
+    };
+    let (input, mode) = match resumption {
+        Resumption::Start => (Value::UNDEFINED, AOT_RESUME_START),
+        Resumption::Next(v) | Resumption::Fulfilled(v) => (v, AOT_RESUME_NEXT),
+        Resumption::Return(v) => (v, AOT_RESUME_RETURN),
+        Resumption::Throw(v) | Resumption::Rejected(v) => (v, AOT_RESUME_THROW),
+    };
+    set_state(cx, record, EXECUTING);
+    cx.heap.vm.active.push(record);
+    let outcome = if !cx.heap.vm.enter_native() {
+        Err(error::stack_overflow(cx))
+    } else {
+        let (out_kind, res) =
+            crate::aot::call_aot_suspend_resume(cx, resume_fn, record, input, mode);
+        cx.heap.vm.leave_native();
+        match (out_kind, res) {
+            (AOT_SUSPEND_YIELD, Ok(val)) => {
+                set_state(cx, record, YIELD);
+                Ok(val)
+            }
+            (AOT_SUSPEND_AWAIT, Ok(val)) => {
+                let mark = cx.heap.roots().mark();
+                cx.heap.roots().push(val);
+                let await_res = await_value(cx, val);
+                cx.heap.roots().truncate(mark);
+                match await_res {
+                    Ok(()) => {
+                        set_state(cx, record, AWAIT);
+                        Ok(Value::UNDEFINED)
+                    }
+                    Err(err) => Err(err),
+                }
+            }
+            (_, res) => res,
+        }
+    };
+    cx.heap.vm.active.pop();
+    outcome
+}
+
+/// Allocates a new AOT-compiled coroutine activation record.
+/// `kind`: 0 = Generator, 1 = AsyncFunction, 2 = AsyncGenerator.
+pub(crate) fn create_aot_activation(
+    cx: &mut Cx<'_>,
+    kind: u32,
+    resume_fn: crate::aot::AotSuspendResumeFn,
+    slot_count: usize,
+    init_slots: &[Value],
+) -> Result<Value, Throw> {
+    use crate::heap::object::{InternalTag, SavedAotFrame};
+    let mark = cx.heap.roots().mark();
+    for &v in init_slots {
+        cx.heap.roots().push(v);
+    }
+    let result = (|| -> Result<Value, Throw> {
+        let (tag, prototype, aux) = match kind {
+            0 => (
+                InternalTag::Generator,
+                cx.realm.intrinsic(Intrinsic::GeneratorPrototype),
+                Value::UNDEFINED,
+            ),
+            1 => {
+                let promise_proto = cx.realm.intrinsic(Intrinsic::PromisePrototype);
+                let promise = super::jobs::new_promise(cx, promise_proto)?;
+                cx.heap.roots().push(Value::object(promise));
+                (
+                    InternalTag::AsyncFunction,
+                    cx.realm.intrinsic(Intrinsic::ObjectPrototype),
+                    Value::object(promise),
+                )
+            }
+            2 => (
+                InternalTag::AsyncGenerator,
+                cx.realm.intrinsic(Intrinsic::AsyncGeneratorPrototype),
+                Value::UNDEFINED,
+            ),
+            _ => return Err(error::type_error(cx, "invalid AOT coroutine kind")),
+        };
+        let total = FRAME_SLOTS + slot_count.max(init_slots.len());
+        let mut slots = Vec::with_capacity(total);
+        slots.push(Value::UNDEFINED); // slot 0: function placeholder (not needed for AOT)
+        slots.push(aux);              // slot 1: promise (async) or queue (async-gen)
+        slots.extend_from_slice(init_slots);
+        slots.resize(total, Value::UNDEFINED);
+        let record = cx
+            .heap
+            .alloc_internal(
+                ObjectKind::Builtin,
+                tag,
+                Some(prototype),
+                0,
+                &slots,
+                InternalData::AotFrame(SavedAotFrame {
+                    resume_fn,
+                    sm_state: 0,
+                    state: START,
+                }),
+                0,
+            )
+            .map_err(|err| error::heap_error(cx, err))?;
+        if kind == 1 {
+            // AsyncFunction: immediately run until first await or completion and return promise.
+            start_async(cx, record)
+        } else {
+            Ok(Value::object(record))
+        }
+    })();
+    cx.heap.roots().truncate(mark);
+    result
+}
+
 pub(crate) fn complete(cx: &mut Cx<'_>, record: ObjectId) {
     let internal = cx.heap.internal_mut(record);
     internal.slots.truncate(FRAME_SLOTS);
-    if let InternalData::Frame(saved) = &mut internal.data {
-        saved.state = COMPLETED;
+    match &mut internal.data {
+        InternalData::Frame(saved) => saved.state = COMPLETED,
+        InternalData::AotFrame(saved) => saved.state = COMPLETED,
+        _ => {}
     }
 }
 

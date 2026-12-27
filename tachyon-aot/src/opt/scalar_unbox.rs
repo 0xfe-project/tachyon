@@ -22,7 +22,9 @@ use crate::module::{AotFunction, AotModule, FunctionLowering};
 
 pub fn run(module: &mut AotModule) {
     for func in &mut module.functions {
-        optimize_function(func);
+        if !func.coroutine.is_coroutine() {
+            optimize_function(func);
+        }
     }
     promote_numeric_return_types(module);
 }
@@ -35,7 +37,10 @@ fn promote_numeric_return_types(module: &mut AotModule) {
 
     let mut candidates: HashSet<FuncId> = HashSet::new();
     for f in &module.functions {
-        if f.return_type != ValType::JsVal || Some(f.id) == module.entry_function {
+        if f.coroutine.is_coroutine()
+            || f.return_type != ValType::JsVal
+            || Some(f.id) == module.entry_function
+        {
             continue;
         }
         let FunctionLowering::Compiled { body, .. } = &f.lowering else {
@@ -246,6 +251,9 @@ fn rewrite_promoted_calls_stmts(
             }
             StmtKind::SoaSet { index, value, .. } => {
                 rewrite_promoted_calls_expr(index, candidates);
+                rewrite_promoted_calls_expr(value, candidates);
+            }
+            StmtKind::Suspend { value, .. } => {
                 rewrite_promoted_calls_expr(value, candidates);
             }
             StmtKind::PropSet {
@@ -793,7 +801,7 @@ fn rewrite_stmt(stmt: &mut Stmt, promoted: &HashSet<LocalId>) {
                 rewrite_expr(v, promoted);
             }
         }
-        StmtKind::Throw { value, .. } => rewrite_expr(value, promoted),
+        StmtKind::Throw { value, .. } | StmtKind::Suspend { value, .. } => rewrite_expr(value, promoted),
         StmtKind::SoaSet { index, value, .. } => {
             rewrite_expr(index, promoted);
             rewrite_expr(value, promoted);

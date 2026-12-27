@@ -172,6 +172,9 @@ fn analyze_stmts(stmts: &[Stmt], strings: &[String], usage: &mut HashMap<LocalId
                 analyze_expr(index, strings, usage);
                 analyze_expr(value, strings, usage);
             }
+            StmtKind::Suspend { value, .. } => {
+                analyze_expr(value, strings, usage);
+            }
         }
     }
 }
@@ -431,6 +434,9 @@ fn rewrite_stmts(stmts: &mut [Stmt], strings: &[String], targets: &HashSet<Local
             }
             StmtKind::SoaSet { index, value, .. } => {
                 rewrite_expr(index, strings, targets);
+                rewrite_expr(value, strings, targets);
+            }
+            StmtKind::Suspend { value, .. } => {
                 rewrite_expr(value, strings, targets);
             }
         }

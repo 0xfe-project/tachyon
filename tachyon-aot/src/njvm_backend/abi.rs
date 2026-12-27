@@ -401,6 +401,54 @@ impl ModuleBuilder {
         )
     }
 
+    pub(super) fn fn_coro_create(&mut self) -> u32 {
+        self.intern_extern_fn(
+            "tachyon_coro_create",
+            vec![
+                AbiType::Ptr,
+                AbiType::U32,
+                AbiType::Ptr,
+                AbiType::U32,
+                AbiType::Ptr,
+                AbiType::U64,
+                AbiType::Ptr,
+            ],
+            AbiType::I32,
+        )
+    }
+
+    pub(super) fn fn_coro_get_state(&mut self) -> u32 {
+        self.intern_extern_fn(
+            "tachyon_coro_get_state",
+            vec![AbiType::Ptr, AbiType::U64],
+            AbiType::U32,
+        )
+    }
+
+    pub(super) fn fn_coro_set_state(&mut self) -> u32 {
+        self.intern_extern_fn(
+            "tachyon_coro_set_state",
+            vec![AbiType::Ptr, AbiType::U64, AbiType::U32],
+            AbiType::Void,
+        )
+    }
+
+    pub(super) fn fn_coro_get_slot(&mut self) -> u32 {
+        self.intern_extern_fn(
+            "tachyon_coro_get_slot",
+            vec![AbiType::Ptr, AbiType::U64, AbiType::U32],
+            AbiType::U64,
+        )
+    }
+
+    pub(super) fn fn_coro_set_slot(&mut self) -> u32 {
+        self.intern_extern_fn(
+            "tachyon_coro_set_slot",
+            vec![AbiType::Ptr, AbiType::U64, AbiType::U32, AbiType::U64],
+            AbiType::Void,
+        )
+    }
+
     pub(super) fn fn_new_array_sized(&mut self) -> u32 {
         self.intern_extern_fn(
             "tachyon_new_array_sized",

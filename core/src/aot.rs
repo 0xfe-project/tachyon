@@ -554,6 +554,29 @@ impl Drop for AotCx<'_> {
 }
 
 /// Raw C-ABI signature of an AOT-compiled function entry.
+/// Result kind written to `out_kind` by an AOT suspendable resume function.
+pub const AOT_SUSPEND_COMPLETED: u32 = 0;
+pub const AOT_SUSPEND_YIELD: u32 = 1;
+pub const AOT_SUSPEND_AWAIT: u32 = 2;
+pub const AOT_SUSPEND_THREW: u32 = 3;
+
+/// Resumption mode passed to an AOT suspendable resume function.
+pub const AOT_RESUME_START: u32 = 0;
+pub const AOT_RESUME_NEXT: u32 = 1;
+pub const AOT_RESUME_RETURN: u32 = 2;
+pub const AOT_RESUME_THROW: u32 = 3;
+
+/// C-ABI entry point for a compiled AOT coroutine (generator / async / async-generator)
+/// state machine resume function.
+pub type AotSuspendResumeFn = unsafe extern "C" fn(
+    cx: *mut core::ffi::c_void,
+    frame_val: u64,
+    input_val: u64,
+    resume_mode: u32,
+    out_kind: *mut u32,
+    out_val: *mut u64,
+) -> i32;
+
 pub type AotEntryFn = unsafe extern "C" fn(
     cx: *mut AotCx<'_>,
     this_val: u64,
@@ -699,5 +722,38 @@ pub(crate) fn call_aot_closure_from_vm(
         AotStatus::Ok => Ok(Value::from_bits(out_bits)),
         AotStatus::Threw => Err(Throw(exc.unwrap_or(Value::UNDEFINED))),
         AotStatus::Fallback => Err(Throw(Value::UNDEFINED)),
+    }
+}
+
+/// Invokes an `AotSuspendResumeFn` from `vm::suspend::resume`.
+/// Returns `(out_kind, Result<Value, Throw>)`.
+pub(crate) fn call_aot_suspend_resume(
+    cx: &mut Cx<'_>,
+    resume_fn: AotSuspendResumeFn,
+    record: crate::value::ObjectId,
+    input: Value,
+    resume_mode: u32,
+) -> (u32, Result<Value, Throw>) {
+    let mut out_kind: u32 = AOT_SUSPEND_COMPLETED;
+    let mut out_bits: u64 = Value::UNDEFINED.bits();
+    let (status, exc) = {
+        let mut aot_cx = AotCx::new(NativeCx::from_cx(cx));
+        let st = unsafe {
+            resume_fn(
+                (&mut aot_cx as *mut AotCx<'_>).cast(),
+                Value::object(record).bits(),
+                input.bits(),
+                resume_mode,
+                &mut out_kind,
+                &mut out_bits,
+            )
+        };
+        (st, aot_cx.take_exception())
+    };
+    if status == AotStatus::Threw as i32 || out_kind == AOT_SUSPEND_THREW {
+        let err = exc.unwrap_or_else(|| Value::from_bits(out_bits));
+        (AOT_SUSPEND_THREW, Err(Throw(err)))
+    } else {
+        (out_kind, Ok(Value::from_bits(out_bits)))
     }
 }

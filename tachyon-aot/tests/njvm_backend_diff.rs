@@ -489,3 +489,119 @@ fn diff_tachyon_struct_and_unsafe_raw_memory() {
     "#;
     assert_diff("tachyon_struct_unsafe", src, SourceKind::TypeScript);
 }
+
+#[test]
+fn diff_native_async_functions() {
+    let src = r#"
+        async function addAsync(a, b) {
+            const x = await Promise.resolve(a);
+            const y = await Promise.resolve(b);
+            return x + y;
+        }
+        async function sumWithTry(n) {
+            let acc = 0;
+            for (let i = 1; i <= n; i++) {
+                acc += await Promise.resolve(i);
+            }
+            try {
+                await Promise.reject(100);
+            } catch (e) {
+                acc += e;
+            } finally {
+                acc += 5;
+            }
+            return acc;
+        }
+        const arrowAsync = async (x) => (await Promise.resolve(x)) * 3;
+        async function main() {
+            const a = await addAsync(20, 22);
+            const b = await sumWithTry(10);
+            const c = await arrowAsync(7);
+            console.log("async", a, b, c);
+        }
+        main();
+    "#;
+    let module = lower_source("async.js", src, SourceKind::JavaScript, ParseGoal::Script).unwrap();
+    assert!(
+        module.functions.iter().all(|f| f.is_compiled()),
+        "expected all async functions to compile natively without fallback"
+    );
+    assert_diff("native_async", src, SourceKind::JavaScript);
+}
+
+#[test]
+fn diff_native_generators() {
+    let src = r#"
+        function* counter(start, end) {
+            let sum = 0;
+            for (let i = start; i < end; i++) {
+                const step = yield i;
+                sum += step ? step : i;
+            }
+            return sum;
+        }
+        function* withCleanup() {
+            let log = "";
+            try {
+                yield 1;
+                yield 2;
+            } catch (e) {
+                log += "caught:" + e + ";";
+                yield 99;
+            } finally {
+                console.log("finally:" + log);
+            }
+            return "done";
+        }
+        const g = counter(1, 4);
+        const r1 = g.next();
+        const r2 = g.next(10);
+        const r3 = g.next(20);
+        const r4 = g.next(30);
+        console.log("gen", r1.value, r1.done, r2.value, r2.done, r3.value, r3.done, r4.value, r4.done);
+
+        const g1 = withCleanup();
+        console.log("g1", g1.next().value, g1.throw("boom").value, g1.next().value);
+
+        const g2 = withCleanup();
+        const a = g2.next();
+        const b = g2.return("early");
+        console.log("g2", a.value, b.value, b.done);
+    "#;
+    let module = lower_source("gen.js", src, SourceKind::JavaScript, ParseGoal::Script).unwrap();
+    assert!(
+        module.functions.iter().all(|f| f.is_compiled()),
+        "expected all generator functions to compile natively without fallback"
+    );
+    assert_diff("native_gen", src, SourceKind::JavaScript);
+}
+
+#[test]
+fn diff_native_async_generators() {
+    let src = r#"
+        async function* agen(n) {
+            for (let i = 1; i <= n; i++) {
+                const v = await Promise.resolve(i * 10);
+                yield v;
+            }
+            return 999;
+        }
+        async function run() {
+            const g = agen(3);
+            const out = [];
+            while (true) {
+                const r = await g.next();
+                out.push(r.value + ":" + r.done);
+                if (r.done) break;
+            }
+            console.log("agen", out.join(","));
+        }
+        run();
+    "#;
+    let module = lower_source("agen.js", src, SourceKind::JavaScript, ParseGoal::Script).unwrap();
+    assert!(
+        module.functions.iter().all(|f| f.is_compiled()),
+        "expected all async generator functions to compile natively without fallback"
+    );
+    assert_diff("native_agen", src, SourceKind::JavaScript);
+}

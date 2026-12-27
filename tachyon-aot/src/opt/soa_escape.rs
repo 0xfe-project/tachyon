@@ -367,6 +367,9 @@ fn collect_candidates(
                 scan_expr(index, strings, arrs, objs);
                 scan_expr(value, strings, arrs, objs);
             }
+            StmtKind::Suspend { value, .. } => {
+                scan_expr(value, strings, arrs, objs);
+            }
         }
     }
 }
@@ -803,6 +806,16 @@ fn collect_reads_before_def(stmts: &[Stmt], out: &mut HashSet<LocalId>) {
                         out.insert(lid);
                     }
                 }
+            }
+            StmtKind::Suspend { value, result_local, .. } => {
+                let mut r = HashSet::new();
+                collect_expr_locals(value, &mut r);
+                for lid in r {
+                    if !defined.contains(&lid) {
+                        out.insert(lid);
+                    }
+                }
+                defined.insert(*result_local);
             }
             StmtKind::Break { .. } | StmtKind::Continue { .. } => {}
         }
@@ -1324,6 +1337,9 @@ fn rewrite_stmts(stmts: &mut Vec<Stmt>, strings: &[String], plan: &SoaPlan) {
             }
             StmtKind::SoaSet { index, value, .. } => {
                 rewrite_expr(index, strings, plan);
+                rewrite_expr(value, strings, plan);
+            }
+            StmtKind::Suspend { value, .. } => {
                 rewrite_expr(value, strings, plan);
             }
         }

@@ -277,7 +277,8 @@ pub(super) fn collect_referenced_globals_stmts(
                     collect_referenced_globals_stmts(fb, strings, out);
                 }
             }
-            crate::ir::StmtKind::Throw { value, .. } => {
+            crate::ir::StmtKind::Throw { value, .. }
+            | crate::ir::StmtKind::Suspend { value, .. } => {
                 collect_referenced_globals_expr(value, strings, out);
             }
             crate::ir::StmtKind::SoaSet { index, value, .. } => {
