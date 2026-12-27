@@ -16,28 +16,94 @@ use crate::ir::{
 use crate::module::{AotFunction, AotModule, FunctionLowering};
 
 pub fn run(module: &mut AotModule) {
+    let safe_callees: HashSet<crate::ir::FuncId> = module
+        .functions
+        .iter()
+        .filter_map(|f| {
+            let FunctionLowering::Compiled { body, .. } = &f.lowering else {
+                return None;
+            };
+            let no_mut = body.iter().all(|s| !stmt_may_call(s) && !stmt_mutates_container(s));
+            no_mut.then_some(f.id)
+        })
+        .collect();
     for func in &mut module.functions {
         let local_tys: Vec<ValType> = func.locals.iter().map(|l| l.ty).collect();
         let FunctionLowering::Compiled { body, .. } = &mut func.lowering else {
             continue;
         };
         let mut active = HashSet::new();
-        hoist_stmts(&local_tys, body, &mut active);
+        hoist_stmts(&local_tys, body, &mut active, &safe_callees);
     }
 }
 
-fn hoist_stmts(local_tys: &[ValType], stmts: &mut [Stmt], active: &mut HashSet<LocalId>) {
+fn stmt_mutates_container(s: &Stmt) -> bool {
+    match &s.kind {
+        StmtKind::ElemSet { .. } | StmtKind::PropSet { .. } | StmtKind::AssignGlobal { .. } => true,
+        StmtKind::Block { body, .. } => body.iter().any(stmt_mutates_container),
+        StmtKind::If {
+            then_body,
+            else_body,
+            ..
+        } => {
+            then_body.iter().any(stmt_mutates_container)
+                || else_body
+                    .as_deref()
+                    .is_some_and(|eb| eb.iter().any(stmt_mutates_container))
+        }
+        StmtKind::Loop { body, update, .. } => {
+            body.iter().any(stmt_mutates_container)
+                || update
+                    .as_deref()
+                    .is_some_and(|u| u.iter().any(stmt_mutates_container))
+        }
+        StmtKind::Switch {
+            cases,
+            default_body,
+            ..
+        } => {
+            cases
+                .iter()
+                .any(|c| c.body.iter().any(stmt_mutates_container))
+                || default_body
+                    .as_deref()
+                    .is_some_and(|d| d.iter().any(stmt_mutates_container))
+        }
+        StmtKind::Try {
+            try_body,
+            catch_body,
+            finally_body,
+            ..
+        } => {
+            try_body.iter().any(stmt_mutates_container)
+                || catch_body
+                    .as_deref()
+                    .is_some_and(|b| b.iter().any(stmt_mutates_container))
+                || finally_body
+                    .as_deref()
+                    .is_some_and(|b| b.iter().any(stmt_mutates_container))
+        }
+        _ => false,
+    }
+}
+
+fn hoist_stmts(
+    local_tys: &[ValType],
+    stmts: &mut [Stmt],
+    active: &mut HashSet<LocalId>,
+    safe_callees: &HashSet<crate::ir::FuncId>,
+) {
     for stmt in stmts {
         match &mut stmt.kind {
-            StmtKind::Block { body, .. } => hoist_stmts(local_tys, body, active),
+            StmtKind::Block { body, .. } => hoist_stmts(local_tys, body, active, safe_callees),
             StmtKind::If {
                 then_body,
                 else_body,
                 ..
             } => {
-                hoist_stmts(local_tys, then_body, active);
+                hoist_stmts(local_tys, then_body, active, safe_callees);
                 if let Some(eb) = else_body {
-                    hoist_stmts(local_tys, eb, active);
+                    hoist_stmts(local_tys, eb, active, safe_callees);
                 }
             }
             StmtKind::Loop {
@@ -55,6 +121,7 @@ fn hoist_stmts(local_tys: &[ValType], stmts: &mut [Stmt], active: &mut HashSet<L
                     body,
                     update.as_deref(),
                     active,
+                    safe_callees,
                 );
                 *hoisted_containers = candidates.clone();
                 *hoisted_objects = find_hoistable_objects(
@@ -73,9 +140,9 @@ fn hoist_stmts(local_tys: &[ValType], stmts: &mut [Stmt], active: &mut HashSet<L
                     body,
                     active,
                 );
-                hoist_stmts(local_tys, body, active);
+                hoist_stmts(local_tys, body, active, safe_callees);
                 if let Some(u) = update {
-                    hoist_stmts(local_tys, u, active);
+                    hoist_stmts(local_tys, u, active, safe_callees);
                 }
                 for c in &candidates {
                     active.remove(&c.local);
@@ -87,10 +154,10 @@ fn hoist_stmts(local_tys: &[ValType], stmts: &mut [Stmt], active: &mut HashSet<L
                 ..
             } => {
                 for case in cases {
-                    hoist_stmts(local_tys, &mut case.body, active);
+                    hoist_stmts(local_tys, &mut case.body, active, safe_callees);
                 }
                 if let Some(def) = default_body {
-                    hoist_stmts(local_tys, def, active);
+                    hoist_stmts(local_tys, def, active, safe_callees);
                 }
             }
             StmtKind::Try {
@@ -99,16 +166,146 @@ fn hoist_stmts(local_tys: &[ValType], stmts: &mut [Stmt], active: &mut HashSet<L
                 finally_body,
                 ..
             } => {
-                hoist_stmts(local_tys, try_body, active);
+                hoist_stmts(local_tys, try_body, active, safe_callees);
                 if let Some(cb) = catch_body {
-                    hoist_stmts(local_tys, cb, active);
+                    hoist_stmts(local_tys, cb, active, safe_callees);
                 }
                 if let Some(fb) = finally_body {
-                    hoist_stmts(local_tys, fb, active);
+                    hoist_stmts(local_tys, fb, active, safe_callees);
                 }
             }
             _ => {}
         }
+    }
+}
+
+fn expr_may_mutate_containers(e: &Expr, safe_callees: &HashSet<crate::ir::FuncId>) -> bool {
+    match &e.kind {
+        ExprKind::CallDynamic {
+            callee,
+            this_arg,
+            args,
+            is_new: false,
+            known_callee: Some(fid),
+            ..
+        } if safe_callees.contains(fid) => {
+            expr_may_mutate_containers(callee, safe_callees)
+                || this_arg
+                    .as_deref()
+                    .is_some_and(|t| expr_may_mutate_containers(t, safe_callees))
+                || args
+                    .iter()
+                    .any(|a| expr_may_mutate_containers(a, safe_callees))
+        }
+        ExprKind::CallDirect { func, args, .. } if safe_callees.contains(func) => args
+            .iter()
+            .any(|a| expr_may_mutate_containers(a, safe_callees)),
+        ExprKind::Binary { op, lhs, rhs, .. } => {
+            (op.may_call()
+                && !matches!(
+                    op,
+                    BinOp::JsAdd
+                        | BinOp::JsEq
+                        | BinOp::JsLt
+                        | BinOp::JsLe
+                        | BinOp::JsGt
+                        | BinOp::JsGe
+                ))
+                || expr_may_mutate_containers(lhs, safe_callees)
+                || expr_may_mutate_containers(rhs, safe_callees)
+        }
+        ExprKind::Unary { op, arg, .. } => {
+            (op.may_call() && !matches!(op, UnOp::JsToNumber | UnOp::JsTruthy))
+                || expr_may_mutate_containers(arg, safe_callees)
+        }
+        ExprKind::Convert { arg, .. } | ExprKind::LenGet { container: arg } => {
+            expr_may_mutate_containers(arg, safe_callees)
+        }
+        ExprKind::Select {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
+            expr_may_mutate_containers(cond, safe_callees)
+                || expr_may_mutate_containers(then_expr, safe_callees)
+                || expr_may_mutate_containers(else_expr, safe_callees)
+        }
+        ExprKind::ElemGet {
+            container, index, ..
+        } => {
+            expr_may_mutate_containers(container, safe_callees)
+                || expr_may_mutate_containers(index, safe_callees)
+        }
+        ExprKind::PropGet { object, key, .. } => {
+            expr_may_mutate_containers(object, safe_callees)
+                || matches!(key, PropKey::Computed(k) if expr_may_mutate_containers(k, safe_callees))
+        }
+        ExprKind::Const(_)
+        | ExprKind::Local(_)
+        | ExprKind::GlobalGet { .. }
+        | ExprKind::UpvalueGet { .. }
+        | ExprKind::This => false,
+        _ => true,
+    }
+}
+
+fn stmt_may_mutate_containers(s: &Stmt, safe_callees: &HashSet<crate::ir::FuncId>) -> bool {
+    match &s.kind {
+        StmtKind::Expr(e)
+        | StmtKind::AssignLocal { value: e, .. }
+        | StmtKind::AssignGlobal { value: e, .. }
+        | StmtKind::AssignUpvalue { value: e, .. }
+        | StmtKind::Throw { value: e, .. } => expr_may_mutate_containers(e, safe_callees),
+        StmtKind::Return { value } => value
+            .as_ref()
+            .is_some_and(|v| expr_may_mutate_containers(v, safe_callees)),
+        StmtKind::ElemSet {
+            container,
+            index,
+            value,
+            ..
+        } => {
+            expr_may_mutate_containers(container, safe_callees)
+                || expr_may_mutate_containers(index, safe_callees)
+                || expr_may_mutate_containers(value, safe_callees)
+        }
+        StmtKind::PropSet {
+            object, key, value, ..
+        } => {
+            expr_may_mutate_containers(object, safe_callees)
+                || matches!(key, PropKey::Computed(k) if expr_may_mutate_containers(k, safe_callees))
+                || expr_may_mutate_containers(value, safe_callees)
+        }
+        StmtKind::Block { body, .. } => body
+            .iter()
+            .any(|x| stmt_may_mutate_containers(x, safe_callees)),
+        StmtKind::If {
+            cond,
+            then_body,
+            else_body,
+        } => {
+            expr_may_mutate_containers(cond, safe_callees)
+                || then_body
+                    .iter()
+                    .any(|x| stmt_may_mutate_containers(x, safe_callees))
+                || else_body
+                    .as_deref()
+                    .is_some_and(|eb| eb.iter().any(|x| stmt_may_mutate_containers(x, safe_callees)))
+        }
+        StmtKind::Loop {
+            cond, update, body, ..
+        } => {
+            cond.as_ref()
+                .is_some_and(|c| expr_may_mutate_containers(c, safe_callees))
+                || body
+                    .iter()
+                    .any(|x| stmt_may_mutate_containers(x, safe_callees))
+                || update
+                    .as_deref()
+                    .is_some_and(|u| u.iter().any(|x| stmt_may_mutate_containers(x, safe_callees)))
+        }
+        StmtKind::Break { .. } | StmtKind::Continue { .. } => false,
+        _ => true,
     }
 }
 
@@ -118,10 +315,13 @@ fn find_hoistable_containers(
     body: &[Stmt],
     update: Option<&[Stmt]>,
     already_active: &HashSet<LocalId>,
+    safe_callees: &HashSet<crate::ir::FuncId>,
 ) -> Vec<HoistedContainer> {
-    let has_call = cond.is_some_and(expr_may_call)
-        || body.iter().any(stmt_may_call)
-        || update.is_some_and(|u| u.iter().any(stmt_may_call));
+    let has_call = cond.is_some_and(|c| expr_may_mutate_containers(c, safe_callees))
+        || body
+            .iter()
+            .any(|s| stmt_may_mutate_containers(s, safe_callees))
+        || update.is_some_and(|u| u.iter().any(|s| stmt_may_mutate_containers(s, safe_callees)));
     if has_call {
         return Vec::new();
     }
@@ -409,6 +609,25 @@ fn collect_containers_expr(
             collect_containers_expr(object, out, seen);
             if let PropKey::Computed(k) = key {
                 collect_containers_expr(k, out, seen);
+            }
+        }
+        ExprKind::CallDynamic {
+            callee,
+            this_arg,
+            args,
+            ..
+        } => {
+            collect_containers_expr(callee, out, seen);
+            if let Some(t) = this_arg {
+                collect_containers_expr(t, out, seen);
+            }
+            for a in args {
+                collect_containers_expr(a, out, seen);
+            }
+        }
+        ExprKind::CallDirect { args, .. } => {
+            for a in args {
+                collect_containers_expr(a, out, seen);
             }
         }
         _ => {}

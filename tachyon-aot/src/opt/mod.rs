@@ -10,6 +10,7 @@ pub mod inline;
 pub mod int_loop;
 pub mod loop_hoist;
 pub mod scalar_unbox;
+pub mod scan_link;
 pub mod shape_prop;
 pub mod soa_escape;
 
@@ -22,6 +23,7 @@ pub fn optimize_module(module: &mut AotModule) {
     inline::run(module);
     escape::run(module);
     soa_escape::run(module);
+    scan_link::run(module);
     scalar_unbox::run(module);
     int_loop::run(module);
     shape_prop::run(module);

@@ -7,7 +7,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         eprintln!(
-            "Usage: tachyonc <input.js|ts> [-o <output>] [--release] [--gc-stress=N] [--emit-obj <path>] [--emit-js <path>]"
+            "Usage: tachyonc <input.js|ts> [-o <output>] [--release] [--gc-stress=N] [--explain] [--dump-ir] [--emit-obj <path>] [--emit-js <path>]"
         );
         return ExitCode::from(2);
     }
@@ -18,6 +18,8 @@ fn main() -> ExitCode {
     let mut gc_stress_interval = 0u32;
     let mut emit_obj_path: Option<PathBuf> = None;
     let mut emit_js_path: Option<PathBuf> = None;
+    let mut explain = false;
+    let mut dump_ir = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -27,6 +29,8 @@ fn main() -> ExitCode {
                 output = args.get(i).map(PathBuf::from);
             }
             "--release" => release = true,
+            "--explain" => explain = true,
+            "--dump-ir" => dump_ir = true,
             "--emit-obj" => {
                 i += 1;
                 emit_obj_path = args.get(i).map(PathBuf::from);
@@ -86,6 +90,33 @@ fn main() -> ExitCode {
         }
         if output.is_none() {
             return ExitCode::SUCCESS;
+        }
+    }
+
+    if explain || dump_ir {
+        match tachyon_aot::lower_source(&filename, &source, source_kind, ParseGoal::Script) {
+            Ok(module) => {
+                if dump_ir {
+                    if let Ok(ir_txt) = tachyon_aot::compile_with_backend(&module, &tachyon_aot::TextDumpBackend) { eprintln!("{ir_txt}"); }
+                }
+                if explain {
+                    let notes = tachyon_aot::opt::scan_link::explain_module(&module);
+                    if notes.is_empty() {
+                        eprintln!("Nothing to fix. The compiler found no slow code.");
+                    } else {
+                        for n in notes {
+                            eprintln!("[{}] {}: {}", n.severity, n.func_name, n.reason);
+                        }
+                    }
+                }
+                if output.is_none() && emit_obj_path.is_none() {
+                    return ExitCode::SUCCESS;
+                }
+            }
+            Err(e) => {
+                eprintln!("AOT IR lowering failed: {e}");
+                return ExitCode::from(1);
+            }
         }
     }
 

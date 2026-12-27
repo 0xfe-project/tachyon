@@ -89,6 +89,7 @@ pub enum ExprKind {
         this_arg: Option<Box<Expr>>,
         args: Vec<Expr>,
         is_new: bool,
+        known_callee: Option<FuncId>,
         safepoint: Option<SafepointId>,
     },
     CallAbi {
@@ -546,6 +547,7 @@ impl Expr {
                 this_arg: this_arg.map(Box::new),
                 args,
                 is_new,
+                known_callee: None,
                 safepoint: None,
             },
             ty: ValType::JsVal,

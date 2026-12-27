@@ -358,6 +358,7 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool], unsafe_l
             args,
             is_new: false,
             safepoint,
+            ..
         } => {
             if let ExprKind::PropGet {
                 object,

@@ -341,6 +341,7 @@ impl<'a> NjvmEmitter<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_call_dynamic(
         &mut self,
         fb: &mut FnBuilder,
@@ -349,8 +350,232 @@ impl<'a> NjvmEmitter<'a> {
         this_arg: Option<&Expr>,
         args: &[Expr],
         is_new: bool,
+        known_callee: Option<FuncId>,
         res_ty: ValType,
     ) -> Result<u32, NjvmBackendError> {
+        // Scan->Link IsClosureOf fast path: when static analysis proves `callee` is a
+        // single compiled closure target `fid`, emit a 1-compare `entry_ptr == FuncAddr(entry_idx)`
+        // guard and call `direct_idx` directly with UNBOXED register arguments (zero stack arg
+        // array, zero boxing/unboxing, zero indirect call).
+        if !is_new
+            && let Some(target_fid) = known_callee
+            && let Some(&(direct_idx, entry_idx)) = self.func_indices.get(&target_fid)
+        {
+            let target_fn = &self.aot_module.functions[target_fid.0 as usize];
+            if target_fn.is_compiled() && !self.pure_fast_funcs.contains(&target_fid) {
+                let target_ret_ty = target_fn.return_type;
+                let target_param_tys: Vec<ValType> = target_fn
+                    .params
+                    .iter()
+                    .map(|pid| target_fn.locals[pid.0 as usize].ty)
+                    .collect();
+                let saved = ctx.active_temp_roots;
+                let this_box = if let Some(t) = this_arg {
+                    let tv = self.emit_expr(fb, ctx, t)?;
+                    let tb = self.emit_box_jsval(fb, ctx, tv, t)?;
+                    ctx.push_temp_roots(fb, &[lget(tb)]);
+                    Some(tb)
+                } else {
+                    None
+                };
+                let cv = self.emit_expr(fb, ctx, callee)?;
+                let callee_box = self.emit_box_jsval(fb, ctx, cv, callee)?;
+                let args_may_alloc = args.iter().any(super::expr_may_allocate);
+                if args_may_alloc {
+                    ctx.push_temp_roots(fb, &[lget(callee_box)]);
+                }
+                let mut eval_raw: Vec<(u32, ValType)> = Vec::with_capacity(args.len());
+                for (i, a) in args.iter().enumerate() {
+                    let pty = target_param_tys.get(i).copied().unwrap_or(ValType::JsVal);
+                    let unwrapped = if pty.is_numeric() {
+                        match &a.kind {
+                            ExprKind::Convert {
+                                op: crate::ir::ConvertOp::BoxI32
+                                    | crate::ir::ConvertOp::BoxU32
+                                    | crate::ir::ConvertOp::BoxF64,
+                                arg,
+                            } => arg.as_ref(),
+                            _ => a,
+                        }
+                    } else {
+                        a
+                    };
+                    let av = self.emit_expr(fb, ctx, unwrapped)?;
+                    if unwrapped.ty == ValType::JsVal && args_may_alloc {
+                        ctx.push_temp_roots(fb, &[lget(av)]);
+                    }
+                    eval_raw.push((av, unwrapped.ty));
+                }
+
+                let dst = fb.add_local(Type::U64);
+                fb.emit(lset(dst, c_u64(VAL_UNDEFINED)));
+                let slow = fb.fresh_label();
+                let done = fb.fresh_label();
+
+                // IsClosureOf check via TachyonClosureSlot
+                fb.emit(Op::JmpIf {
+                    cond: bin(
+                        BinaryOp::Eq,
+                        is_tag_hi(lget(callee_box), TAG_OBJECT_HI),
+                        c_i32(0),
+                        Type::I32,
+                    ),
+                    target: slow,
+                });
+                let hv = fb.add_local(Type::Ptr);
+                fb.emit(lset(hv, load_heap_view(lget(ctx.cx_local))));
+                let slots = fb.add_local(Type::Ptr);
+                fb.emit(lset(slots, load(MemType::Ptr, lget(hv), HV_CLOSURES, 8)));
+                fb.emit(Op::JmpIf {
+                    cond: bin(
+                        BinaryOp::Eq,
+                        conv(Type::Ptr, Type::U64, lget(slots)),
+                        c_u64(0),
+                        Type::U64,
+                    ),
+                    target: slow,
+                });
+                let oid = fb.add_local(Type::U32);
+                fb.emit(lset(oid, conv(Type::U64, Type::U32, lget(callee_box))));
+                let idx = bin(BinaryOp::And, lget(oid), c_u32(2047), Type::U32);
+                let hit = fb.add_local(Type::Ptr);
+                fb.emit(lset(
+                    hit,
+                    ptr_elem_u32(lget(slots), idx, u64::from(CLOSURE_SLOT_SIZE)),
+                ));
+                fb.emit(Op::JmpIf {
+                    cond: bin(
+                        BinaryOp::Ne,
+                        load_u32(lget(hit), CLOSURE_SLOT_ID),
+                        lget(oid),
+                        Type::U32,
+                    ),
+                    target: slow,
+                });
+                let entry_ptr = load(MemType::Ptr, lget(hit), CLOSURE_SLOT_ENTRY, 8);
+                fb.emit(Op::JmpIf {
+                    cond: bin(
+                        BinaryOp::Ne,
+                        entry_ptr,
+                        NExpr::FuncAddr(entry_idx),
+                        Type::Ptr,
+                    ),
+                    target: slow,
+                });
+
+                // Fast path: swap env_obj and direct-call `direct_idx` with unboxed args!
+                let env_id = load_u32(lget(hit), CLOSURE_SLOT_ENV);
+                let prev_env = self.emit_swap_env_inline(fb, ctx.cx_local, env_id);
+                let dummy = Expr::const_undefined();
+                let mut call_args = Vec::with_capacity(2 + target_param_tys.len() + 1);
+                call_args.push(lget(ctx.cx_local));
+                call_args.push(this_box.map_or_else(|| c_u64(VAL_UNDEFINED), lget));
+                for (i, &pty) in target_param_tys.iter().enumerate() {
+                    if pty == ValType::None {
+                        continue;
+                    }
+                    if let Some(&(al, aty)) = eval_raw.get(i) {
+                        let c = self.emit_coerce_local(fb, ctx, al, aty, pty, &dummy)?;
+                        call_args.push(lget(c));
+                    } else {
+                        call_args.push(default_zero_expr(pty));
+                    }
+                }
+                let out_off = if target_ret_ty != ValType::None {
+                    Some(fb.alloc_frame_slot(8, 8))
+                } else {
+                    None
+                };
+                if let Some(off) = out_off {
+                    call_args.push(fb.frame_ptr(off));
+                }
+                fb.emit(lset(
+                    ctx.st_local,
+                    NExpr::Call {
+                        func_idx: direct_idx,
+                        args: call_args,
+                    },
+                ));
+                self.emit_restore_env_inline(fb, ctx.cx_local, prev_env);
+                fb.emit_check_status(ctx.st_local, ctx.err_target());
+                if let Some(off) = out_off {
+                    match target_ret_ty {
+                        ValType::JsVal => {
+                            fb.emit(lset(dst, load_u64(fb.frame_ptr(off), 0)));
+                        }
+                        ValType::F64 => {
+                            let fv = load(MemType::F64, fb.frame_ptr(off), 0, 8);
+                            fb.emit_box_f64_into(fv, dst);
+                        }
+                        ValType::I32 => {
+                            let iv = load(MemType::I32, fb.frame_ptr(off), 0, 4);
+                            fb.emit(lset(dst, super::ir_helpers::box_i32_expr(iv)));
+                        }
+                        ValType::U32 => {
+                            let uv = load_u32(fb.frame_ptr(off), 0);
+                            fb.emit(lset(dst, box_u32_expr(uv)));
+                        }
+                        ValType::Ptr => {
+                            let pv = load(MemType::Ptr, fb.frame_ptr(off), 0, 8);
+                            fb.emit(lset(dst, conv(Type::Ptr, Type::U64, pv)));
+                        }
+                        ValType::None => {}
+                    }
+                }
+                fb.emit(Op::Jmp { target: done });
+
+                // Slow fallback: box args and invoke generic `tachyon_call`
+                fb.emit_label(slow);
+                let slow_saved = ctx.active_temp_roots;
+                if !args_may_alloc {
+                    ctx.push_temp_roots(fb, &[lget(callee_box)]);
+                }
+                let mut boxed_args = Vec::with_capacity(eval_raw.len());
+                for (i, &(al, aty)) in eval_raw.iter().enumerate() {
+                    let ab = self.emit_coerce_local(fb, ctx, al, aty, ValType::JsVal, &args[i])?;
+                    if aty == ValType::JsVal && !args_may_alloc {
+                        ctx.push_temp_roots(fb, &[lget(ab)]);
+                    }
+                    boxed_args.push(ab);
+                }
+                let (args_ptr, argc) = if boxed_args.is_empty() {
+                    (c_null(), 0u64)
+                } else {
+                    let off = fb.alloc_frame_slot((boxed_args.len() as u32) * 8, 8);
+                    for (i, &bl) in boxed_args.iter().enumerate() {
+                        fb.emit(store(
+                            MemType::I64,
+                            fb.frame_ptr(off + (i as u32) * 8),
+                            lget(bl),
+                            0,
+                            8,
+                        ));
+                    }
+                    (fb.frame_ptr(off), boxed_args.len() as u64)
+                };
+                let fn_call = self.mb.fn_call();
+                fb.emit(call_c_op(
+                    fn_call,
+                    vec![
+                        lget(ctx.cx_local),
+                        lget(callee_box),
+                        this_box.map_or_else(|| c_u64(VAL_UNDEFINED), lget),
+                        args_ptr,
+                        c_u64(argc),
+                        fb.frame_ptr(ctx.scratch_u64_off),
+                    ],
+                    Some(ctx.st_local),
+                ));
+                ctx.pop_temp_roots(fb, slow_saved);
+                fb.emit_check_status(ctx.st_local, ctx.err_target());
+                fb.emit(lset(dst, load_u64(fb.frame_ptr(ctx.scratch_u64_off), 0)));
+                self.emit_refresh_fast_buffers(fb, ctx);
+
+                fb.emit_label(done);
+                ctx.pop_temp_roots(fb, saved);
+                return self.emit_coerce_local(fb, ctx, dst, ValType::JsVal, res_ty, &dummy);
+            }
+        }
         fn expr_needs_root(ctx: &FnCtx<'_>, e: &Expr) -> bool {
             if matches!(e.ty, ValType::I32 | ValType::U32 | ValType::F64 | ValType::None) {
                 return false;

@@ -441,6 +441,7 @@ fn devirt_expr(expr: &mut Expr, devirt: &HashMap<LocalId, (FuncId, ValType)>) {
         args,
         is_new: false,
         safepoint,
+        ..
     } = &mut expr.kind
         && let ExprKind::Local(lid) = callee.kind
         && let Some(&(target_fid, ret_ty)) = devirt.get(&lid)
