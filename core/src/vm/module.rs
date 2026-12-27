@@ -323,6 +323,13 @@ fn load_fresh(
     name: &str,
     attributes: &[(String, String)],
 ) -> Result<ObjectId, Throw> {
+    if name == "tachyon:unsafe" {
+        let exports = crate::builtins::unsafe_mem::module_exports(cx)?;
+        let mark = cx.heap.roots().mark();
+        let res = synthetic_module(cx, name, &exports);
+        cx.heap.roots().truncate(mark);
+        return res;
+    }
     let Some(host) = cx.host.module_host else {
         return Err(error::throw(
             cx,
@@ -356,13 +363,17 @@ fn load_fresh(
     let requests = data(cx, module).tables.requests.clone();
     let mut requested = Vec::with_capacity(requests.len());
     for request in &requests {
-        let normalized = (host.normalize)(
-            &mut Compiler::new(cx.heap, cx.static_code, cx.realm),
-            name,
-            &request.specifier,
-            &request.attributes,
-        );
-        let normalized = normalized.map_err(|failure| compile_error(cx, failure))?;
+        let normalized = if request.specifier == "tachyon:unsafe" {
+            request.specifier.clone()
+        } else {
+            let n = (host.normalize)(
+                &mut Compiler::new(cx.heap, cx.static_code, cx.realm),
+                name,
+                &request.specifier,
+                &request.attributes,
+            );
+            n.map_err(|failure| compile_error(cx, failure))?
+        };
         requested.push(load(cx, &normalized, &request.attributes)?);
     }
     data_mut(cx, module).requested = requested;

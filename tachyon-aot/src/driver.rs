@@ -30,6 +30,8 @@ pub struct NativeBuildConfig {
     pub strip: bool,
     /// Optional path to keep the emitted object file (`.o` / `.obj`) for inspection.
     pub keep_obj_path: Option<PathBuf>,
+    /// Extra linker arguments (e.g. shared libraries or rpath for FFI tests).
+    pub extra_linker_args: Vec<String>,
 }
 
 impl NativeBuildConfig {
@@ -53,6 +55,7 @@ impl NativeBuildConfig {
             gc_stress_interval: 0,
             strip: release,
             keep_obj_path: None,
+            extra_linker_args: Vec::new(),
         }
     }
 }
@@ -160,6 +163,7 @@ pub fn compile_source_to_native(
     cmd.arg(&obj_path)
         .arg(&config.abi_static_lib)
         .args(&linker_args)
+        .args(&config.extra_linker_args)
         .args(&sys_libs)
         .arg("-o")
         .arg(output_exe);

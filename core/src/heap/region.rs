@@ -122,6 +122,12 @@ impl Region {
     }
 
     #[inline]
+    /// Raw starting pointer of the region's backing bytes.
+    pub fn base_ptr(&self) -> *mut u8 {
+        self.base as *mut u8
+    }
+
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
