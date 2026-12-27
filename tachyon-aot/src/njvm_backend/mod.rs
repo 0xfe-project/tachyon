@@ -119,6 +119,8 @@ fn target_layout_for(spec: TargetSpec) -> TargetLayout {
 pub struct NjvmBackendOutput {
     /// Relocatable object file bytes (ELF64 / Mach-O 64 / PE-COFF 64).
     pub object_bytes: Vec<u8>,
+    /// Linkerless `Tachyon Image v1` bytes (present when `emit_main` is true and arch is supported).
+    pub image_bytes: Option<Vec<u8>>,
     pub compiled_functions: usize,
     pub fallback_functions: usize,
     pub uses_hybrid_fallback: bool,
@@ -582,9 +584,15 @@ impl<'a> NjvmEmitter<'a> {
         let object_bytes = emit_artifact_object(&artifact).map_err(|e| NjvmBackendError {
             message: format!("aot-core object emission failed: {e:?}"),
         })?;
+        let image_bytes = if self.config.emit_main {
+            crate::image::emit_tachyon_image(&artifact).ok()
+        } else {
+            None
+        };
 
         Ok(NjvmBackendOutput {
             object_bytes,
+            image_bytes,
             compiled_functions,
             fallback_functions,
             uses_hybrid_fallback,

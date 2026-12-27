@@ -20,8 +20,12 @@ use crate::njvm_backend::{NjvmBackend, NjvmBackendConfig, NjvmBackendOutput, hos
 pub struct NativeBuildConfig {
     /// Path to system linker driver (`/usr/bin/clang` or `/usr/bin/cc`) used only for final linking.
     pub linker: PathBuf,
-    /// Path to `libtachyon_abi.a`.
+    /// Path to `libtachyon_abi.a` (used when falling back to system linker).
     pub abi_static_lib: PathBuf,
+    /// Optional path to prebuilt `tachyon-stub` runtime host binary for zero-linker packing.
+    pub stub_exe: Option<PathBuf>,
+    /// Force system linker even when `stub_exe` is available.
+    pub force_linker: bool,
     /// NJVM optimization level (`O0` / `O1` / `O2` / `O3`).
     pub opt_level: OptimizationLevel,
     /// Compile-time GC stress interval (`TACHYON_GC_STRESS_INTERVAL`).
@@ -47,6 +51,8 @@ impl NativeBuildConfig {
         Self {
             linker,
             abi_static_lib: workspace_root.join(format!("target/{profile}/libtachyon_abi.a")),
+            stub_exe: Some(workspace_root.join(format!("target/{profile}/tachyon-stub"))),
+            force_linker: false,
             opt_level: if release {
                 OptimizationLevel::O3
             } else {
@@ -113,15 +119,52 @@ pub fn compile_source_to_native(
         .keep_obj_path
         .clone()
         .unwrap_or_else(|| output_exe.with_extension(default_ext));
-    if let Some(parent) = obj_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
     if let Some(parent) = output_exe.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    std::fs::write(&obj_path, &njvm_output.object_bytes).map_err(|e| NativeBuildError {
-        message: format!("failed to write {}: {e}", obj_path.display()),
-    })?;
+    if config.keep_obj_path.is_some() {
+        if let Some(parent) = obj_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::write(&obj_path, &njvm_output.object_bytes).map_err(|e| NativeBuildError {
+            message: format!("failed to write {}: {e}", obj_path.display()),
+        })?;
+    }
+
+    // Linkerless fast path: pack Tachyon Image directly onto prebuilt `tachyon-stub` (zero clang/ld!).
+    if !config.force_linker
+        && config.extra_linker_args.is_empty()
+        && let Some(stub_path) = &config.stub_exe
+        && stub_path.exists()
+        && let Some(image_bytes) = &njvm_output.image_bytes
+    {
+        let stub_bytes = std::fs::read(stub_path).map_err(|e| NativeBuildError {
+            message: format!("failed to read stub {}: {e}", stub_path.display()),
+        })?;
+        let packed = crate::image::pack_standalone_executable(&stub_bytes, image_bytes);
+        std::fs::write(output_exe, packed).map_err(|e| NativeBuildError {
+            message: format!("failed to write {}: {e}", output_exe.display()),
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(output_exe, std::fs::Permissions::from_mode(0o755));
+        }
+        return Ok(NativeBuildArtifact {
+            executable: output_exe.to_path_buf(),
+            object_path: obj_path,
+            njvm_output,
+        });
+    }
+
+    if config.keep_obj_path.is_none() {
+        if let Some(parent) = obj_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::write(&obj_path, &njvm_output.object_bytes).map_err(|e| NativeBuildError {
+            message: format!("failed to write {}: {e}", obj_path.display()),
+        })?;
+    }
 
     if !config.abi_static_lib.exists() {
         return Err(NativeBuildError {

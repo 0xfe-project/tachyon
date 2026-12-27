@@ -5,6 +5,7 @@
 pub mod backend;
 pub mod driver;
 pub(crate) mod helpers;
+pub mod image;
 pub mod ir;
 pub mod lower;
 pub mod module;

@@ -20,6 +20,7 @@ fn main() -> ExitCode {
     let mut emit_js_path: Option<PathBuf> = None;
     let mut explain = false;
     let mut dump_ir = false;
+    let mut force_linker = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -31,6 +32,7 @@ fn main() -> ExitCode {
             "--release" => release = true,
             "--explain" => explain = true,
             "--dump-ir" => dump_ir = true,
+            "--linker" => force_linker = true,
             "--emit-obj" => {
                 i += 1;
                 emit_obj_path = args.get(i).map(PathBuf::from);
@@ -127,6 +129,7 @@ fn main() -> ExitCode {
     let mut cfg = NativeBuildConfig::for_workspace(&workspace_root, release);
     cfg.gc_stress_interval = gc_stress_interval;
     cfg.keep_obj_path = emit_obj_path;
+    cfg.force_linker = force_linker;
 
     let out_exe = output.unwrap_or_else(|| input_path.with_extension("out"));
     match compile_source_to_native(
