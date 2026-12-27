@@ -274,6 +274,26 @@ impl<'a> NjvmEmitter<'a> {
                 } else {
                     let key_str = &self.aot_module.strings[sid.0 as usize];
                     if key_str == "length" {
+                        if let ExprKind::Local(lid) = object.kind
+                            && let Some(fa) = ctx.fast_arrays.get(&lid).cloned()
+                        {
+                            let slow = fb.fresh_label();
+                            let done = fb.fresh_label();
+                            fb.emit(Op::JmpIf {
+                                cond: bin(
+                                    BinaryOp::Eq,
+                                    conv(Type::Ptr, Type::U64, lget(fa.ptr_local)),
+                                    c_u64(0),
+                                    Type::U64,
+                                ),
+                                target: slow,
+                            });
+                            fb.emit(lset(dst, super::ir_helpers::box_u32_expr(lget(fa.len_local))));
+                            fb.emit(Op::Jmp { target: done });
+                            fb.emit_label(slow);
+                            self.emit_prop_get_ic(fb, ctx, obj_box, *sid, dst);
+                            fb.emit_label(done);
+                        } else {
                         let slow = fb.fresh_label();
                         let done = fb.fresh_label();
                         self.emit_str_len_fast(fb, ctx.cx_local, obj_box, dst, slow);
@@ -281,6 +301,7 @@ impl<'a> NjvmEmitter<'a> {
                         fb.emit_label(slow);
                         self.emit_prop_get_ic(fb, ctx, obj_box, *sid, dst);
                         fb.emit_label(done);
+                        }
                     } else {
                         self.emit_prop_get_ic(fb, ctx, obj_box, *sid, dst);
                     }

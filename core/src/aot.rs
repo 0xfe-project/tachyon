@@ -159,12 +159,18 @@ struct ClosureSlot {
     id: u32,
     env: u32,
     entry: Option<AotEntryFn>,
+    env_slots_start: u32,
+    env_slots_cap: u32,
+    _pad: u64,
 }
 
 const EMPTY_SLOT: ClosureSlot = ClosureSlot {
     id: u32::MAX,
     env: u32::MAX,
     entry: None,
+    env_slots_start: 0,
+    env_slots_cap: 0,
+    _pad: 0,
 };
 
 /// Heap-owned stable storage for `AotHeapView`.
@@ -202,7 +208,14 @@ impl Default for AotHeapViewCell {
 }
 
 impl AotHeapViewCell {
-    pub(crate) fn cache_closure(&mut self, id: u32, env: u32, entry: AotEntryFn) {
+    pub(crate) fn cache_closure(
+        &mut self,
+        id: u32,
+        env: u32,
+        entry: AotEntryFn,
+        env_slots_start: u32,
+        env_slots_cap: u32,
+    ) {
         let cache = self
             .cache
             .get_or_insert_with(|| Box::new([EMPTY_SLOT; 2048]));
@@ -210,6 +223,9 @@ impl AotHeapViewCell {
             id,
             env,
             entry: Some(entry),
+            env_slots_start,
+            env_slots_cap,
+            _pad: 0,
         };
         unsafe { (*self.view.get()).closures = cache.as_ptr() };
     }
@@ -495,10 +511,12 @@ const _: () = {
     assert!(offset_of!(ObjectHeader, kind) == 18);
     assert!(offset_of!(ObjectHeader, flags) == 19);
 
-    assert!(size_of::<ClosureSlot>() == 16);
+    assert!(size_of::<ClosureSlot>() == 32);
     assert!(offset_of!(ClosureSlot, id) == 0);
     assert!(offset_of!(ClosureSlot, env) == 4);
     assert!(offset_of!(ClosureSlot, entry) == 8);
+    assert!(offset_of!(ClosureSlot, env_slots_start) == 16);
+    assert!(offset_of!(ClosureSlot, env_slots_cap) == 20);
 
     assert!(size_of::<AotStringEntry>() == 32);
     assert!(offset_of!(AotStringEntry, bytes_ptr) == 0);

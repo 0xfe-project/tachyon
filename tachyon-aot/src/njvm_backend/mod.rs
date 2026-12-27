@@ -8,7 +8,9 @@ mod abi;
 mod expr;
 mod expr_access;
 mod expr_calls;
+mod ho_fast;
 mod ir_helpers;
+mod loop_versioning;
 mod stmt;
 
 use std::collections::{HashMap, HashSet};

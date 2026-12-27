@@ -48,10 +48,12 @@ pub(super) const OBJ_HDR_ELEMENTS_LOG: u32 = 17;
 pub(super) const OBJ_HDR_KIND: u32 = 18;
 pub(super) const OBJ_HDR_FLAGS: u32 = 19;
 
-pub(super) const CLOSURE_SLOT_SIZE: u32 = 16;
+pub(super) const CLOSURE_SLOT_SIZE: u32 = 32;
 pub(super) const CLOSURE_SLOT_ID: u32 = 0;
 pub(super) const CLOSURE_SLOT_ENV: u32 = 4;
 pub(super) const CLOSURE_SLOT_ENTRY: u32 = 8;
+pub(super) const CLOSURE_SLOT_ENV_SLOTS_START: u32 = 16;
+pub(super) const CLOSURE_SLOT_ENV_SLOTS_CAP: u32 = 20;
 
 pub(super) const STR_ENTRY_SIZE: u32 = 32;
 pub(super) const STR_ENTRY_BYTES_PTR: u32 = 0;

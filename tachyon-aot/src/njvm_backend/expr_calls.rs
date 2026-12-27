@@ -890,6 +890,13 @@ impl<'a> NjvmEmitter<'a> {
         let loop_exit = fb.fresh_label();
         let mi = fb.add_local(Type::U32);
         fb.emit(lset(mi, c_u32(0)));
+        let emitted_fast_ho = if method_id == 1 && cap_locals.is_empty() {
+            self.try_emit_fast_map(fb, ctx, rbox, mlen, dst, mi, callback, loop_exit)
+        } else if method_id == 3 {
+            self.try_emit_fast_foreach_bucket(fb, ctx, rbox, mbuf_off, mlen, &cap_locals, mi, callback, loop_exit)
+        } else {
+            false
+        };
         fb.emit_label(loop_head);
         fb.emit(Op::JmpIf {
             cond: bin(BinaryOp::Ge, lget(mi), lget(mlen), Type::U32),
@@ -899,8 +906,10 @@ impl<'a> NjvmEmitter<'a> {
         let mel = fb.add_local(Type::U64);
         let get_slow = fb.fresh_label();
         let get_done = fb.fresh_label();
-        self.emit_elem_get_fast(fb, ctx.cx_local, rbox, mi, mel, get_slow);
-        fb.emit(Op::Jmp { target: get_done });
+        if !emitted_fast_ho {
+            self.emit_elem_get_fast(fb, ctx.cx_local, rbox, mi, mel, get_slow);
+            fb.emit(Op::Jmp { target: get_done });
+        }
         fb.emit_label(get_slow);
         let fn_ge = self.mb.fn_get_elem();
         fb.emit(call_c_op(
@@ -921,7 +930,7 @@ impl<'a> NjvmEmitter<'a> {
         ctx.push_temp_roots(fb, &[lget(mel)]);
 
         let cb_fn = &self.aot_module.functions[callback.0 as usize];
-        let cb_ret_ty = cb_fn.return_type;
+        let mut cb_ret_ty = cb_fn.return_type;
         let cb_param_tys: Vec<ValType> = cb_fn
             .params
             .iter()
@@ -929,6 +938,25 @@ impl<'a> NjvmEmitter<'a> {
             .collect();
         let is_reduce = method.is_reduce();
         let dummy = Expr::const_undefined();
+        let cb_ret_local = if emitted_fast_ho {
+            let raw_args = if is_reduce {
+                vec![
+                    load_u64(fb.frame_ptr(acc_slot_off), 0),
+                    lget(mel),
+                    box_u32_expr(lget(mi)),
+                    lget(rbox),
+                ]
+            } else {
+                vec![lget(mel), box_u32_expr(lget(mi)), lget(rbox)]
+            };
+            let res = self.emit_cold_cb_entry_call(fb, ctx, callback, &raw_args, cb_err);
+            if let Some((l, ty)) = res {
+                cb_ret_ty = ty;
+                Some(l)
+            } else {
+                None
+            }
+        } else {
         let mut cb_args = Vec::with_capacity(cb_param_tys.len());
         for (pi, &pty) in cb_param_tys.iter().enumerate() {
             let raw_l = fb.add_local(Type::U64);
@@ -955,7 +983,7 @@ impl<'a> NjvmEmitter<'a> {
             }
         }
 
-        let cb_ret_local = if self.pure_fast_funcs.contains(&callback) {
+        if self.pure_fast_funcs.contains(&callback) {
             let (direct_idx, _) = self.func_indices[&callback];
             let call_expr = NExpr::Call {
                 func_idx: direct_idx,
@@ -1000,6 +1028,7 @@ impl<'a> NjvmEmitter<'a> {
                 fb.emit(lset(l, val_expr));
                 l
             })
+        }
         };
 
         if method_id == 0 {
@@ -1035,8 +1064,10 @@ impl<'a> NjvmEmitter<'a> {
             };
             let set_slow = fb.fresh_label();
             let set_done = fb.fresh_label();
-            self.emit_elem_set_fast(fb, ctx.cx_local, dst, mi, mval, set_slow);
-            fb.emit(Op::Jmp { target: set_done });
+            if !emitted_fast_ho {
+                self.emit_elem_set_fast(fb, ctx.cx_local, dst, mi, mval, set_slow);
+                fb.emit(Op::Jmp { target: set_done });
+            }
             fb.emit_label(set_slow);
             let fn_se = self.mb.fn_set_elem();
             fb.emit(call_c_op(
@@ -1217,6 +1248,20 @@ impl<'a> NjvmEmitter<'a> {
         fb.emit(lset(mi, c_u32(0)));
         let mfi = fb.add_local(Type::U32);
         fb.emit(lset(mfi, c_u32(0)));
+        let emitted_fast_fmr = self.try_emit_fast_fmr(
+            fb,
+            ctx,
+            mbuf_off,
+            mlen,
+            ibox,
+            acc_slot_off,
+            acc_root_idx,
+            mi,
+            filter_cb,
+            map_cb,
+            reduce_cb,
+            loop_exit,
+        );
         fb.emit_label(loop_head);
         fb.emit(Op::JmpIf {
             cond: bin(BinaryOp::Ge, lget(mi), lget(mlen), Type::U32),
@@ -1226,8 +1271,10 @@ impl<'a> NjvmEmitter<'a> {
         let mel = fb.add_local(Type::U64);
         let get_slow = fb.fresh_label();
         let get_done = fb.fresh_label();
-        self.emit_elem_get_fast(fb, ctx.cx_local, rbox, mi, mel, get_slow);
-        fb.emit(Op::Jmp { target: get_done });
+        if !emitted_fast_fmr {
+            self.emit_elem_get_fast(fb, ctx.cx_local, rbox, mi, mel, get_slow);
+            fb.emit(Op::Jmp { target: get_done });
+        }
         fb.emit_label(get_slow);
         let fn_ge = self.mb.fn_get_elem();
         fb.emit(call_c_op(
@@ -1248,8 +1295,12 @@ impl<'a> NjvmEmitter<'a> {
         ctx.push_temp_roots(fb, &[lget(mel)]);
         let dummy = Expr::const_undefined();
 
-        // 1. Filter callback
-        let f_ret = self.emit_inline_cb_call(fb, ctx, filter_cb, &[lget(mel), box_u32_expr(lget(mi)), lget(rbox)], cb_err)?;
+        // 1. Filter callback (use cold entry call when fast loop already handles the hot path)
+        let f_ret = if emitted_fast_fmr {
+            self.emit_cold_cb_entry_call(fb, ctx, filter_cb, &[lget(mel), box_u32_expr(lget(mi)), lget(rbox)], cb_err)
+        } else {
+            self.emit_inline_cb_call(fb, ctx, filter_cb, &[lget(mel), box_u32_expr(lget(mi)), lget(rbox)], cb_err)?
+        };
         if let Some((fl, fty)) = f_ret {
             let truth = self.emit_truthy_local(fb, ctx, fl, fty);
             fb.emit(Op::JmpIf {
@@ -1261,7 +1312,11 @@ impl<'a> NjvmEmitter<'a> {
         }
 
         // 2. Map callback
-        let m_ret = self.emit_inline_cb_call(fb, ctx, map_cb, &[lget(mel), box_u32_expr(lget(mfi)), c_u64(VAL_UNDEFINED)], cb_err)?;
+        let m_ret = if emitted_fast_fmr {
+            self.emit_cold_cb_entry_call(fb, ctx, map_cb, &[lget(mel), box_u32_expr(lget(mfi)), c_u64(VAL_UNDEFINED)], cb_err)
+        } else {
+            self.emit_inline_cb_call(fb, ctx, map_cb, &[lget(mel), box_u32_expr(lget(mfi)), c_u64(VAL_UNDEFINED)], cb_err)?
+        };
         let mapped = if let Some((ml, mty)) = m_ret {
             self.emit_coerce_local(fb, ctx, ml, mty, ValType::JsVal, &dummy)?
         } else {
@@ -1273,7 +1328,11 @@ impl<'a> NjvmEmitter<'a> {
 
         // 3. Reduce callback
         let cur_acc = load_u64(fb.frame_ptr(acc_slot_off), 0);
-        let r_ret = self.emit_inline_cb_call(fb, ctx, reduce_cb, &[cur_acc, lget(mapped), box_u32_expr(lget(mfi)), c_u64(VAL_UNDEFINED)], cb_err)?;
+        let r_ret = if emitted_fast_fmr {
+            self.emit_cold_cb_entry_call(fb, ctx, reduce_cb, &[cur_acc, lget(mapped), box_u32_expr(lget(mfi)), c_u64(VAL_UNDEFINED)], cb_err)
+        } else {
+            self.emit_inline_cb_call(fb, ctx, reduce_cb, &[cur_acc, lget(mapped), box_u32_expr(lget(mfi)), c_u64(VAL_UNDEFINED)], cb_err)?
+        };
         let next_acc = if let Some((rl, rty)) = r_ret {
             self.emit_coerce_local(fb, ctx, rl, rty, ValType::JsVal, &dummy)?
         } else {
@@ -1379,6 +1438,16 @@ impl<'a> NjvmEmitter<'a> {
         let loop_exit = fb.fresh_label();
         let mi = fb.add_local(Type::U32);
         fb.emit(lset(mi, c_u32(0)));
+        let emitted_fast_flen = self.try_emit_fast_filter_len(
+            fb,
+            ctx,
+            mbuf_off,
+            mlen,
+            mi,
+            dst,
+            filter_cb,
+            loop_exit,
+        );
         fb.emit_label(loop_head);
         fb.emit(Op::JmpIf {
             cond: bin(BinaryOp::Ge, lget(mi), lget(mlen), Type::U32),
@@ -1387,8 +1456,10 @@ impl<'a> NjvmEmitter<'a> {
         let mel = fb.add_local(Type::U64);
         let get_slow = fb.fresh_label();
         let get_done = fb.fresh_label();
-        self.emit_elem_get_fast(fb, ctx.cx_local, rbox, mi, mel, get_slow);
-        fb.emit(Op::Jmp { target: get_done });
+        if !emitted_fast_flen {
+            self.emit_elem_get_fast(fb, ctx.cx_local, rbox, mi, mel, get_slow);
+            fb.emit(Op::Jmp { target: get_done });
+        }
         fb.emit_label(get_slow);
         let fn_ge = self.mb.fn_get_elem();
         fb.emit(call_c_op(
@@ -1407,7 +1478,11 @@ impl<'a> NjvmEmitter<'a> {
 
         let iter_saved = ctx.active_temp_roots;
         ctx.push_temp_roots(fb, &[lget(mel)]);
-        let f_ret = self.emit_inline_cb_call(fb, ctx, filter_cb, &[lget(mel), box_u32_expr(lget(mi)), lget(rbox)], cb_err)?;
+        let f_ret = if emitted_fast_flen {
+            self.emit_cold_cb_entry_call(fb, ctx, filter_cb, &[lget(mel), box_u32_expr(lget(mi)), lget(rbox)], cb_err)
+        } else {
+            self.emit_inline_cb_call(fb, ctx, filter_cb, &[lget(mel), box_u32_expr(lget(mi)), lget(rbox)], cb_err)?
+        };
         if let Some((fl, fty)) = f_ret {
             let truth = self.emit_truthy_local(fb, ctx, fl, fty);
             fb.emit(Op::JmpIf {
@@ -1454,6 +1529,47 @@ impl<'a> NjvmEmitter<'a> {
         ctx.pop_temp_roots(fb, saved);
         self.emit_refresh_fast_buffers(fb, ctx);
         Ok(dst)
+    }
+
+    /// Calls a compiled callback via its unified ABI entry wrapper (`tachyon_entry_K`)
+    /// so NJVM does not inline cold fallback callback bodies into large caller functions.
+    fn emit_cold_cb_entry_call(
+        &mut self,
+        fb: &mut FnBuilder,
+        ctx: &mut FnCtx<'a>,
+        cb_id: FuncId,
+        raw_args: &[NExpr],
+        on_err: njvm_ir::LabelId,
+    ) -> Option<(u32, ValType)> {
+        let (_, entry_idx) = self.func_indices[&cb_id];
+        let (args_ptr, argc) = if raw_args.is_empty() {
+            (c_null(), 0u64)
+        } else {
+            let off = fb.alloc_frame_slot((raw_args.len() as u32) * 8, 8);
+            for (i, a) in raw_args.iter().enumerate() {
+                fb.emit(store(MemType::I64, fb.frame_ptr(off + (i as u32) * 8), a.clone(), 0, 8));
+            }
+            (fb.frame_ptr(off), raw_args.len() as u64)
+        };
+        let out_off = fb.alloc_frame_slot(8, 8);
+        fb.emit(store(MemType::I64, fb.frame_ptr(out_off), c_u64(VAL_UNDEFINED), 0, 8));
+        fb.emit(lset(
+            ctx.st_local,
+            NExpr::Call {
+                func_idx: entry_idx,
+                args: vec![
+                    lget(ctx.cx_local),
+                    c_u64(VAL_UNDEFINED),
+                    args_ptr,
+                    c_u64(argc),
+                    fb.frame_ptr(out_off),
+                ],
+            },
+        ));
+        fb.emit_check_status(ctx.st_local, on_err);
+        let l = fb.add_local(Type::U64);
+        fb.emit(lset(l, load_u64(fb.frame_ptr(out_off), 0)));
+        Some((l, ValType::JsVal))
     }
 
     fn emit_inline_cb_call(

@@ -287,6 +287,24 @@ impl<'a> NjvmEmitter<'a> {
                         update.as_deref(),
                         end_lbl,
                     );
+                } else if !hoisted_containers.is_empty() && hoisted_objects.is_empty() {
+                    if !self.try_emit_versioned_closure_loop(
+                        fb,
+                        ctx,
+                        cond.as_ref(),
+                        body,
+                        update.as_deref(),
+                        end_lbl,
+                    ) {
+                        self.try_emit_versioned_numeric_array_loop(
+                            fb,
+                            ctx,
+                            cond.as_ref(),
+                            body,
+                            update.as_deref(),
+                            end_lbl,
+                        );
+                    }
                 }
 
                 ctx.break_targets.push((*label, end_lbl));

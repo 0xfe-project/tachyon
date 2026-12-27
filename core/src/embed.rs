@@ -591,6 +591,9 @@ impl NativeCx<'_> {
             Some(record),
         );
         self.heap.roots().truncate(mark);
+        if let Ok(obj) = res {
+            self.heap.cache_aot_closure_slot(obj, entry, env);
+        }
         res
     }
 

@@ -662,6 +662,8 @@ typedef struct TachyonHeapView {
     const struct TachyonClosureSlot {
         uint32_t id, env;
         TachyonAbiStatus_t (*entry)(void *, uint64_t, const uint64_t *, size_t, uint64_t *);
+        uint32_t env_slots_start, env_slots_cap;
+        uint64_t _pad;
     } *closures;
     const TachyonStringEntry *strings_ptr;
     uint32_t strings_len;

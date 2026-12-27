@@ -349,13 +349,28 @@ impl Heap {
         }
     }
 
+    pub fn cache_aot_closure_slot(
+        &mut self,
+        object: ObjectId,
+        entry: crate::aot::AotEntryFn,
+        env: Option<ObjectId>,
+    ) {
+        let (env_idx, sstart, scap) = if let Some(eid) = env {
+            let r = self.objects.get(eid.0).slots();
+            (eid.index(), r.start, r.len)
+        } else {
+            (u32::MAX, 0, 0)
+        };
+        self.aot_view
+            .cache_closure(object.index(), env_idx, entry, sstart, scap);
+    }
+
     pub fn resolve_aot_closure(
         &mut self,
         object: ObjectId,
     ) -> Option<(crate::aot::AotEntryFn, Option<ObjectId>)> {
         let (entry, env) = self.aot_closure_parts(object)?;
-        self.aot_view
-            .cache_closure(object.index(), env.map_or(u32::MAX, ObjectId::index), entry);
+        self.cache_aot_closure_slot(object, entry, env);
         Some((entry, env))
     }
 
