@@ -176,3 +176,44 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# Compact profile for `tachyon-stub` (precompiled AOT runtime host): optimizes all
+# cold runtime/parser/interpreter crates for size (-Oz) while AOT hot loops run in
+# NJVM-compiled native machine code.
+[profile.stub]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.stub.package."*"]
+opt-level = "z"
+
+[profile.stub.package.tachyon-core]
+opt-level = "s"
+
+[profile.stub.package.tachyon-abi]
+opt-level = "s"
+
+[profile.stub.package.tachyon]
+opt-level = "z"
+
+[profile.stub.package.tachyon-regexp]
+opt-level = "z"
+
+[profile.stub.package.tachyon-frontend]
+opt-level = "z"
+
+[profile.stub.package.tsrs_parser]
+opt-level = "z"
+
+[profile.stub.package.tsrs_scanner]
+opt-level = "z"
+
+[profile.stub.package.tsrs_binder]
+opt-level = "z"
+
+[profile.stub.package.tsrs_ast]
+opt-level = "z"

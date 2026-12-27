@@ -48,10 +48,20 @@ impl NativeBuildConfig {
             PathBuf::from("/usr/bin/cc")
         };
         let profile = if release { "release" } else { "debug" };
+        let stub_exe = if release {
+            let compact = workspace_root.join("target/stub/tachyon-stub");
+            if compact.exists() {
+                compact
+            } else {
+                workspace_root.join("target/release/tachyon-stub")
+            }
+        } else {
+            workspace_root.join("target/debug/tachyon-stub")
+        };
         Self {
             linker,
             abi_static_lib: workspace_root.join(format!("target/{profile}/libtachyon_abi.a")),
-            stub_exe: Some(workspace_root.join(format!("target/{profile}/tachyon-stub"))),
+            stub_exe: Some(stub_exe),
             force_linker: false,
             opt_level: if release {
                 OptimizationLevel::O3
