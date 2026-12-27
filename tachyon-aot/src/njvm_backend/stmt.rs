@@ -6,6 +6,7 @@ use tachyon_frontend::TypedArrayKind;
 use std::collections::HashSet;
 
 use crate::ir::{
+    ConstLit,
     BinOp, ConvertOp, DenseAxpyHint, Expr, ExprKind, LocalId, PropKey, SoaId, Stmt, StmtKind,
     UnOp, ValType,
 };
@@ -275,6 +276,17 @@ impl<'a> NjvmEmitter<'a> {
                 // Emit vectorizable dense f64 AXPY fast path before the scalar fallback loop.
                 if let Some(axpy) = dense_axpy {
                     self.emit_dense_axpy_fast_loop(fb, ctx, axpy, end_lbl)?;
+                } else if hoisted_containers.is_empty() && hoisted_objects.is_empty() {
+                    // Loop Versioning (Bun-style): try a pure-I64 fast version with entry
+                    // integer-range guards and zero-side-effect fallback/iteration-restart.
+                    self.try_emit_versioned_i64_loop(
+                        fb,
+                        ctx,
+                        cond.as_ref(),
+                        body,
+                        update.as_deref(),
+                        end_lbl,
+                    );
                 }
 
                 ctx.break_targets.push((*label, end_lbl));
@@ -1405,6 +1417,140 @@ impl<'a> NjvmEmitter<'a> {
     }
 
     /// Emits a vectorizable unboxed-f64 AXPY fast path for `DenseAxpyHint` loops.
+    /// Loop Versioning: emits a speculative pure-I64 fast loop for numeric integer/modulo loops.
+    ///
+    /// On entry, validates that all referenced F64 locals are exact non-negative integers in
+    /// `[0, 2^31 - 1]`. Inside the loop, every arithmetic op runs in native 64-bit integer
+    /// registers (with Mersenne `2^k - 1`, power-of-2 bitmask, and Barrett constant-divisor
+    /// reductions instead of `idiv`). If an intermediate value ever leaves `[0, 2^52]`, the
+    /// fast loop writes back the pre-iteration state of mutated locals and jumps to the slow
+    /// F64 loop to restart the current iteration with exact IEEE-754 semantics.
+    fn try_emit_versioned_i64_loop(
+        &self,
+        fb: &mut FnBuilder,
+        ctx: &FnCtx<'a>,
+        cond: Option<&Expr>,
+        body: &[Stmt],
+        update: Option<&[Stmt]>,
+        loop_end_lbl: njvm_ir::LabelId,
+    ) {
+        let Some(cond_expr) = cond else {
+            return;
+        };
+        let mut read_f64: Vec<LocalId> = Vec::new();
+        let mut written_f64: Vec<LocalId> = Vec::new();
+        let mut has_rem = false;
+        if !i64_loop_expr_ok(cond_expr, ctx, &mut read_f64, &mut has_rem)
+            || !i64_loop_stmts_ok(body, ctx, &mut read_f64, &mut written_f64, &mut has_rem)
+            || !update.is_none_or(|u| i64_loop_stmts_ok(u, ctx, &mut read_f64, &mut written_f64, &mut has_rem))
+        {
+            return;
+        }
+        // Only worthwhile when the loop actually operates on F64 locals and has a Rem/Mul/Add
+        // (plain I32 loops already run in native I32).
+        if written_f64.is_empty() || !has_rem {
+            return;
+        }
+        read_f64.sort_by_key(|id| id.0);
+        read_f64.dedup();
+        written_f64.sort_by_key(|id| id.0);
+        written_f64.dedup();
+        let mut all_f64 = read_f64.clone();
+        for &w in &written_f64 {
+            if !all_f64.contains(&w) {
+                all_f64.push(w);
+            }
+        }
+        all_f64.sort_by_key(|id| id.0);
+
+        // Guard entry: every read F64 local must be an exact non-negative integer < 2^31.
+        let fallback_entry = fb.fresh_label();
+        let mut i64_map: std::collections::HashMap<LocalId, u32> = std::collections::HashMap::new();
+        for &lid in &all_f64 {
+            let il = fb.add_local(Type::I64);
+            i64_map.insert(lid, il);
+            let fv = ctx.read_local(fb, lid);
+            if read_f64.contains(&lid) {
+                let fl = fb.add_local(Type::F64);
+                fb.emit(lset(fl, fv));
+                fb.emit(Op::JmpIf {
+                    cond: bin(
+                        BinaryOp::Eq,
+                        bin(BinaryOp::Ge, lget(fl), c_f64(0.0), Type::F64),
+                        c_i32(0),
+                        Type::I32,
+                    ),
+                    target: fallback_entry,
+                });
+                fb.emit(Op::JmpIf {
+                    cond: bin(BinaryOp::Ge, lget(fl), c_f64(2_147_483_648.0), Type::F64),
+                    target: fallback_entry,
+                });
+                fb.emit(lset(il, conv(Type::F64, Type::I64, lget(fl))));
+                fb.emit(Op::JmpIf {
+                    cond: bin(
+                        BinaryOp::Ne,
+                        conv(Type::I64, Type::F64, lget(il)),
+                        lget(fl),
+                        Type::F64,
+                    ),
+                    target: fallback_entry,
+                });
+            } else {
+                fb.emit(lset(il, super::ir_helpers::c_i64(0)));
+            }
+        }
+
+        // Snapshot slots for iteration-restart on overflow inside the fast loop.
+        let mut snap_map: Vec<(LocalId, u32, u32)> = Vec::with_capacity(written_f64.len());
+        for &lid in &written_f64 {
+            let snap = fb.add_local(Type::I64);
+            snap_map.push((lid, i64_map[&lid], snap));
+        }
+
+        let fast_head = fb.fresh_label();
+        let fast_done = fb.fresh_label();
+        let fast_restart = fb.fresh_label();
+
+        fb.emit_label(fast_head);
+        // Evaluate condition in I64
+        let cval = emit_i64_loop_expr(fb, ctx, cond_expr, &i64_map, fast_restart);
+        fb.emit(Op::JmpIf {
+            cond: bin(BinaryOp::Eq, lget(cval), super::ir_helpers::c_i64(0), Type::I64),
+            target: fast_done,
+        });
+
+        // Snapshot pre-iteration values of mutated F64 locals so any mid-iteration guard failure
+        // can cleanly restore them and restart the iteration in the slow F64 loop.
+        for &(_, cur, snap) in &snap_map {
+            fb.emit(lset(snap, lget(cur)));
+        }
+
+        emit_i64_loop_stmts(fb, ctx, body, &i64_map, fast_restart);
+        if let Some(upd) = update {
+            emit_i64_loop_stmts(fb, ctx, upd, &i64_map, fast_restart);
+        }
+        fb.emit(Op::Jmp { target: fast_head });
+
+        // Normal exit: write back all mutated F64 locals and skip slow loop.
+        fb.emit_label(fast_done);
+        for &lid in &written_f64 {
+            let il = i64_map[&lid];
+            ctx.write_local(fb, lid, conv(Type::I64, Type::F64, lget(il)));
+        }
+        fb.emit(Op::Jmp {
+            target: loop_end_lbl,
+        });
+
+        // Iteration restart: restore pre-iteration snapshot and fall through to slow F64 loop.
+        fb.emit_label(fast_restart);
+        for &(lid, _, snap) in &snap_map {
+            ctx.write_local(fb, lid, conv(Type::I64, Type::F64, lget(snap)));
+        }
+
+        fb.emit_label(fallback_entry);
+    }
+
     fn emit_dense_axpy_fast_loop(
         &mut self,
         fb: &mut FnBuilder,
@@ -1511,10 +1657,52 @@ impl<'a> NjvmEmitter<'a> {
             target: fallback,
         });
 
-        // Pre-scan: ensure all elements in dst[idx..limit] and src[idx..limit] are finite IEEE f64.
-        // Uses pointer induction + hoisted exp_mask + 2x unrolling for minimal overhead.
+        // V128 SIMD pre-scan: ensure all elements in dst[idx..limit] and src[idx..limit]
+        // are finite IEEE f64 (exponent bits != 0x7FF), accumulating any mismatch into a
+        // single V128 mask with zero inner-loop branches and 4x unrolling (32 bytes / iter).
         let exp_mask_l = fb.add_local(Type::U64);
         fb.emit(lset(exp_mask_l, c_u64(0x7FF0_0000_0000_0000)));
+        let mut mask_bytes = [0u8; 16];
+        mask_bytes[0..8].copy_from_slice(&0x7FF0_0000_0000_0000u64.to_le_bytes());
+        mask_bytes[8..16].copy_from_slice(&0x7FF0_0000_0000_0000u64.to_le_bytes());
+        let mut one_bytes = [0u8; 16];
+        one_bytes[0..8].copy_from_slice(&0x0010_0000_0000_0000u64.to_le_bytes());
+        one_bytes[8..16].copy_from_slice(&0x0010_0000_0000_0000u64.to_le_bytes());
+        let mut sign_bytes = [0u8; 16];
+        sign_bytes[0..8].copy_from_slice(&0x8000_0000_0000_0000u64.to_le_bytes());
+        sign_bytes[8..16].copy_from_slice(&0x8000_0000_0000_0000u64.to_le_bytes());
+        let v_mask = fb.add_local(Type::V128);
+        fb.emit(lset(
+            v_mask,
+            NExpr::Const {
+                ty: Type::V128,
+                val: njvm_ir::ConstVal::V128(mask_bytes),
+            },
+        ));
+        let v_one = fb.add_local(Type::V128);
+        fb.emit(lset(
+            v_one,
+            NExpr::Const {
+                ty: Type::V128,
+                val: njvm_ir::ConstVal::V128(one_bytes),
+            },
+        ));
+        let v_sign = fb.add_local(Type::V128);
+        fb.emit(lset(
+            v_sign,
+            NExpr::Const {
+                ty: Type::V128,
+                val: njvm_ir::ConstVal::V128(sign_bytes),
+            },
+        ));
+        let v_bad = fb.add_local(Type::V128);
+        fb.emit(lset(
+            v_bad,
+            NExpr::Const {
+                ty: Type::V128,
+                val: njvm_ir::ConstVal::V128([0u8; 16]),
+            },
+        ));
         let scan_k = fb.add_local(Type::I32);
         fb.emit(lset(scan_k, lget(idx_i)));
         let scan_dp = fb.add_local(Type::Ptr);
@@ -1528,64 +1716,70 @@ impl<'a> NjvmEmitter<'a> {
             scan_sp,
             ptr_elem_u32(lget(src_fb.ptr_local), start_u, 8),
         ));
-        let scan2_lim = fb.add_local(Type::I32);
+        // For any IEEE-754 double or NaN-boxed JsVal w, exponent == 0x7FF iff
+        // bit 63 of ((w & 0x7FF0...) + 0x0010...) is 1.
+        let simd_bad_bits = |v: NExpr, vm: u32, vo: u32| -> NExpr {
+            let masked = NExpr::SimdBinary {
+                op: njvm_ir::SimdBinaryOp::V128And,
+                lhs: Box::new(v),
+                rhs: Box::new(lget(vm)),
+            };
+            NExpr::SimdBinary {
+                op: njvm_ir::SimdBinaryOp::Add(njvm_ir::SimdLaneShape::I64x2),
+                lhs: Box::new(masked),
+                rhs: Box::new(lget(vo)),
+            }
+        };
+        let simd_or = |a: NExpr, b: NExpr| -> NExpr {
+            NExpr::SimdBinary {
+                op: njvm_ir::SimdBinaryOp::V128Or,
+                lhs: Box::new(a),
+                rhs: Box::new(b),
+            }
+        };
+
+        let scan4_lim = fb.add_local(Type::I32);
         fb.emit(lset(
-            scan2_lim,
-            bin(BinaryOp::Sub, lget(lim_i), c_i32(1), Type::I32),
+            scan4_lim,
+            bin(BinaryOp::Sub, lget(lim_i), c_i32(3), Type::I32),
         ));
-        let scan2_head = fb.fresh_label();
+        let scan4_head = fb.fresh_label();
         let scan_tail = fb.fresh_label();
         let scan_done = fb.fresh_label();
-        fb.emit_label(scan2_head);
+        fb.emit_label(scan4_head);
         fb.emit(Op::JmpIf {
-            cond: bin(BinaryOp::Ge, lget(scan_k), lget(scan2_lim), Type::I32),
+            cond: bin(BinaryOp::Ge, lget(scan_k), lget(scan4_lim), Type::I32),
             target: scan_tail,
         });
-        // Check 2 elements from dst and 2 from src using bitwise trick:
-        // ((w & exp_mask) == exp_mask) iff (((w & exp_mask) ^ exp_mask) == 0).
-        let d0 = bin(
-            BinaryOp::Eq,
-            bin(BinaryOp::And, load_u64(lget(scan_dp), 0), lget(exp_mask_l), Type::U64),
-            lget(exp_mask_l),
-            Type::U64,
-        );
-        let s0 = bin(
-            BinaryOp::Eq,
-            bin(BinaryOp::And, load_u64(lget(scan_sp), 0), lget(exp_mask_l), Type::U64),
-            lget(exp_mask_l),
-            Type::U64,
-        );
-        let d1 = bin(
-            BinaryOp::Eq,
-            bin(BinaryOp::And, load_u64(lget(scan_dp), 8), lget(exp_mask_l), Type::U64),
-            lget(exp_mask_l),
-            Type::U64,
-        );
-        let s1 = bin(
-            BinaryOp::Eq,
-            bin(BinaryOp::And, load_u64(lget(scan_sp), 8), lget(exp_mask_l), Type::U64),
-            lget(exp_mask_l),
-            Type::U64,
-        );
-        let bad01 = bin(
-            BinaryOp::Or,
-            bin(BinaryOp::Or, d0, s0, Type::I32),
-            bin(BinaryOp::Or, d1, s1, Type::I32),
-            Type::I32,
-        );
-        fb.emit(Op::JmpIf {
-            cond: bad01,
-            target: fallback,
-        });
-        fb.emit(lset(scan_dp, ptr_add_const(lget(scan_dp), 16)));
-        fb.emit(lset(scan_sp, ptr_add_const(lget(scan_sp), 16)));
+        let vd0 = simd_bad_bits(load(MemType::V128, lget(scan_dp), 0, 8), v_mask, v_one);
+        let vs0 = simd_bad_bits(load(MemType::V128, lget(scan_sp), 0, 8), v_mask, v_one);
+        let vd1 = simd_bad_bits(load(MemType::V128, lget(scan_dp), 16, 8), v_mask, v_one);
+        let vs1 = simd_bad_bits(load(MemType::V128, lget(scan_sp), 16, 8), v_mask, v_one);
+        let b01 = simd_or(simd_or(vd0, vs0), simd_or(vd1, vs1));
+        fb.emit(lset(v_bad, simd_or(lget(v_bad), b01)));
+        fb.emit(lset(scan_dp, ptr_add_const(lget(scan_dp), 32)));
+        fb.emit(lset(scan_sp, ptr_add_const(lget(scan_sp), 32)));
         fb.emit(lset(
             scan_k,
-            bin(BinaryOp::Add, lget(scan_k), c_i32(2), Type::I32),
+            bin(BinaryOp::Add, lget(scan_k), c_i32(4), Type::I32),
         ));
-        fb.emit(Op::Jmp { target: scan2_head });
+        fb.emit(Op::Jmp { target: scan4_head });
 
         fb.emit_label(scan_tail);
+        let bad_sign = NExpr::SimdBinary {
+            op: njvm_ir::SimdBinaryOp::V128And,
+            lhs: Box::new(lget(v_bad)),
+            rhs: Box::new(lget(v_sign)),
+        };
+        fb.emit(Op::JmpIf {
+            cond: NExpr::SimdUnary {
+                op: njvm_ir::SimdUnaryOp::V128AnyTrue,
+                val: Box::new(bad_sign),
+            },
+            target: fallback,
+        });
+        let scan_tail_loop = fb.fresh_label();
+        fb.emit_label(scan_tail_loop);
         fb.emit(Op::JmpIf {
             cond: bin(BinaryOp::Ge, lget(scan_k), lget(lim_i), Type::I32),
             target: scan_done,
@@ -1606,6 +1800,13 @@ impl<'a> NjvmEmitter<'a> {
             cond: bin(BinaryOp::Or, dt, st, Type::I32),
             target: fallback,
         });
+        fb.emit(lset(scan_dp, ptr_add_const(lget(scan_dp), 8)));
+        fb.emit(lset(scan_sp, ptr_add_const(lget(scan_sp), 8)));
+        fb.emit(lset(
+            scan_k,
+            bin(BinaryOp::Add, lget(scan_k), c_i32(1), Type::I32),
+        ));
+        fb.emit(Op::Jmp { target: scan_tail_loop });
         fb.emit_label(scan_done);
 
         // Tight pure-F64 AXPY kernel (pointer-based, zero boxing, ready for NJVM O2+ auto-vectorization)
@@ -1747,6 +1948,294 @@ fn emit_dense_number(
         }
         _ => unreachable!(),
     }
+}
+
+fn i64_exact_const(e: &Expr) -> Option<i64> {
+    match &e.kind {
+        ExprKind::Const(ConstLit::I32(v)) if *v >= 0 => Some(i64::from(*v)),
+        ExprKind::Const(ConstLit::U32(v)) => Some(i64::from(*v)),
+        ExprKind::Const(ConstLit::F64(v))
+            if v.is_finite() && *v >= 0.0 && *v <= 2_147_483_647.0 && (*v as i64) as f64 == *v =>
+        {
+            Some(*v as i64)
+        }
+        _ => None,
+    }
+}
+
+fn i64_loop_expr_ok(
+    e: &Expr,
+    ctx: &FnCtx<'_>,
+    read_f64: &mut Vec<LocalId>,
+    has_rem: &mut bool,
+) -> bool {
+    match &e.kind {
+        ExprKind::Const(_) => i64_exact_const(e).is_some(),
+        ExprKind::Local(lid) => match ctx.func.locals[lid.0 as usize].ty {
+            ValType::I32 => true,
+            ValType::F64 => {
+                read_f64.push(*lid);
+                true
+            }
+            _ => false,
+        },
+        ExprKind::Convert {
+            op: ConvertOp::I32ToF64,
+            arg,
+        } => i64_loop_expr_ok(arg, ctx, read_f64, has_rem),
+        ExprKind::Binary { op, lhs, rhs, .. } => match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                i64_loop_expr_ok(lhs, ctx, read_f64, has_rem)
+                    && i64_loop_expr_ok(rhs, ctx, read_f64, has_rem)
+            }
+            BinOp::Rem => {
+                *has_rem = true;
+                i64_exact_const(rhs).is_some_and(|c| c >= 2 && c <= 2_147_483_647)
+                    && i64_loop_expr_ok(lhs, ctx, read_f64, has_rem)
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn i64_loop_stmts_ok(
+    stmts: &[Stmt],
+    ctx: &FnCtx<'_>,
+    read_f64: &mut Vec<LocalId>,
+    written_f64: &mut Vec<LocalId>,
+    has_rem: &mut bool,
+) -> bool {
+    stmts.iter().all(|s| match &s.kind {
+        StmtKind::AssignLocal { local, value } => {
+            let ty = ctx.func.locals[local.0 as usize].ty;
+            match ty {
+                ValType::I32 => i64_loop_expr_ok(value, ctx, read_f64, has_rem),
+                ValType::F64 => {
+                    written_f64.push(*local);
+                    i64_loop_expr_ok(value, ctx, read_f64, has_rem)
+                }
+                _ => false,
+            }
+        }
+        StmtKind::Block { label: None, body } => {
+            i64_loop_stmts_ok(body, ctx, read_f64, written_f64, has_rem)
+        }
+        StmtKind::If {
+            cond,
+            then_body,
+            else_body,
+        } => {
+            i64_loop_expr_ok(cond, ctx, read_f64, has_rem)
+                && i64_loop_stmts_ok(then_body, ctx, read_f64, written_f64, has_rem)
+                && else_body
+                    .as_deref()
+                    .is_none_or(|eb| i64_loop_stmts_ok(eb, ctx, read_f64, written_f64, has_rem))
+        }
+        _ => false,
+    })
+}
+
+fn emit_i64_loop_stmts(
+    fb: &mut FnBuilder,
+    ctx: &FnCtx<'_>,
+    stmts: &[Stmt],
+    i64_map: &std::collections::HashMap<LocalId, u32>,
+    restart: njvm_ir::LabelId,
+) {
+    for s in stmts {
+        match &s.kind {
+            StmtKind::AssignLocal { local, value } => {
+                let v = emit_i64_loop_expr(fb, ctx, value, i64_map, restart);
+                if let Some(&il) = i64_map.get(local) {
+                    // Ensure assigned value stays within exact non-negative JS safe-int range [0, 2^52].
+                    fb.emit(Op::JmpIf {
+                        cond: bin(
+                            BinaryOp::Gt,
+                            conv(Type::I64, Type::U64, lget(v)),
+                            c_u64(1u64 << 52),
+                            Type::U64,
+                        ),
+                        target: restart,
+                    });
+                    fb.emit(lset(il, lget(v)));
+                } else {
+                    // I32 induction variable
+                    ctx.write_local(fb, *local, conv(Type::I64, Type::I32, lget(v)));
+                }
+            }
+            StmtKind::Block { body, .. } => {
+                emit_i64_loop_stmts(fb, ctx, body, i64_map, restart);
+            }
+            StmtKind::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                let cv = emit_i64_loop_expr(fb, ctx, cond, i64_map, restart);
+                let else_lbl = fb.fresh_label();
+                let end_lbl = fb.fresh_label();
+                fb.emit(Op::JmpIf {
+                    cond: bin(
+                        BinaryOp::Eq,
+                        lget(cv),
+                        super::ir_helpers::c_i64(0),
+                        Type::I64,
+                    ),
+                    target: if else_body.is_some() { else_lbl } else { end_lbl },
+                });
+                emit_i64_loop_stmts(fb, ctx, then_body, i64_map, restart);
+                if let Some(eb) = else_body {
+                    fb.emit(Op::Jmp { target: end_lbl });
+                    fb.emit_label(else_lbl);
+                    emit_i64_loop_stmts(fb, ctx, eb, i64_map, restart);
+                }
+                fb.emit_label(end_lbl);
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
+fn emit_i64_loop_expr(
+    fb: &mut FnBuilder,
+    ctx: &FnCtx<'_>,
+    e: &Expr,
+    i64_map: &std::collections::HashMap<LocalId, u32>,
+    restart: njvm_ir::LabelId,
+) -> u32 {
+    let dst = fb.add_local(Type::I64);
+    match &e.kind {
+        ExprKind::Const(_) => {
+            let v = i64_exact_const(e).unwrap_or(0);
+            fb.emit(lset(dst, super::ir_helpers::c_i64(v)));
+        }
+        ExprKind::Local(lid) => {
+            if let Some(&il) = i64_map.get(lid) {
+                fb.emit(lset(dst, lget(il)));
+            } else {
+                fb.emit(lset(dst, conv(Type::I32, Type::I64, ctx.read_local(fb, *lid))));
+            }
+        }
+        ExprKind::Convert {
+            op: ConvertOp::I32ToF64,
+            arg,
+        } => {
+            let v = emit_i64_loop_expr(fb, ctx, arg, i64_map, restart);
+            fb.emit(lset(dst, lget(v)));
+        }
+        ExprKind::Binary { op, lhs, rhs, .. } => {
+            let l = emit_i64_loop_expr(fb, ctx, lhs, i64_map, restart);
+            if *op == BinOp::Rem {
+                let d = i64_exact_const(rhs).unwrap();
+                // Guard dividend is in [0, 2^52] (unsigned check catches negative values too)
+                fb.emit(Op::JmpIf {
+                    cond: bin(
+                        BinaryOp::Gt,
+                        conv(Type::I64, Type::U64, lget(l)),
+                        c_u64(1u64 << 52),
+                        Type::U64,
+                    ),
+                    target: restart,
+                });
+                let du = d as u64;
+                if du.is_power_of_two() {
+                    fb.emit(lset(
+                        dst,
+                        bin(BinaryOp::And, lget(l), super::ir_helpers::c_i64(d - 1), Type::I64),
+                    ));
+                } else if du == 0x7fff_ffff {
+                    // Exact Mersenne prime reduction mod (2^31 - 1) for all 0 <= n <= 2^52:
+                    // t = (n & M) + (n >> 31); if t >= M { t -= M; }
+                    let m_c = super::ir_helpers::c_i64(0x7fff_ffff);
+                    let t = fb.add_local(Type::I64);
+                    let lo = bin(BinaryOp::And, lget(l), m_c.clone(), Type::I64);
+                    let hi = bin(BinaryOp::Shr, lget(l), super::ir_helpers::c_i64(31), Type::I64);
+                    fb.emit(lset(t, bin(BinaryOp::Add, lo, hi, Type::I64)));
+                    let ok_lbl = fb.fresh_label();
+                    fb.emit(Op::JmpIf {
+                        cond: bin(BinaryOp::Lt, lget(t), m_c.clone(), Type::I64),
+                        target: ok_lbl,
+                    });
+                    fb.emit(lset(t, bin(BinaryOp::Sub, lget(t), m_c, Type::I64)));
+                    fb.emit_label(ok_lbl);
+                    fb.emit(lset(dst, lget(t)));
+                } else {
+                    // Barrett reduction for 0 <= n < 2^31 using m = floor(2^32 / d);
+                    // fallback to U64 Rem if n >= 2^31.
+                    let big_lbl = fb.fresh_label();
+                    let done_lbl = fb.fresh_label();
+                    fb.emit(Op::JmpIf {
+                        cond: bin(
+                            BinaryOp::Ge,
+                            lget(l),
+                            super::ir_helpers::c_i64(0x8000_0000),
+                            Type::I64,
+                        ),
+                        target: big_lbl,
+                    });
+                    let magic = (1u64 << 32) / du;
+                    let nu = conv(Type::I64, Type::U64, lget(l));
+                    let q = bin(
+                        BinaryOp::Shr,
+                        bin(BinaryOp::Mul, nu.clone(), c_u64(magic), Type::U64),
+                        c_u64(32),
+                        Type::U64,
+                    );
+                    let r = fb.add_local(Type::U64);
+                    fb.emit(lset(
+                        r,
+                        bin(
+                            BinaryOp::Sub,
+                            nu,
+                            bin(BinaryOp::Mul, q, c_u64(du), Type::U64),
+                            Type::U64,
+                        ),
+                    ));
+                    let r_ok = fb.fresh_label();
+                    fb.emit(Op::JmpIf {
+                        cond: bin(BinaryOp::Lt, lget(r), c_u64(du), Type::U64),
+                        target: r_ok,
+                    });
+                    fb.emit(lset(r, bin(BinaryOp::Sub, lget(r), c_u64(du), Type::U64)));
+                    fb.emit_label(r_ok);
+                    fb.emit(lset(dst, conv(Type::U64, Type::I64, lget(r))));
+                    fb.emit(Op::Jmp { target: done_lbl });
+                    fb.emit_label(big_lbl);
+                    fb.emit(lset(
+                        dst,
+                        bin(BinaryOp::Rem, lget(l), super::ir_helpers::c_i64(d), Type::I64),
+                    ));
+                    fb.emit_label(done_lbl);
+                }
+                return dst;
+            }
+            let r = emit_i64_loop_expr(fb, ctx, rhs, i64_map, restart);
+            match op {
+                BinOp::Add => fb.emit(lset(dst, bin(BinaryOp::Add, lget(l), lget(r), Type::I64))),
+                BinOp::Sub => fb.emit(lset(dst, bin(BinaryOp::Sub, lget(l), lget(r), Type::I64))),
+                BinOp::Mul => fb.emit(lset(dst, bin(BinaryOp::Mul, lget(l), lget(r), Type::I64))),
+                BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
+                    let nop = match op {
+                        BinOp::Eq => BinaryOp::Eq,
+                        BinOp::Ne => BinaryOp::Ne,
+                        BinOp::Lt => BinaryOp::Lt,
+                        BinOp::Le => BinaryOp::Le,
+                        BinOp::Gt => BinaryOp::Gt,
+                        BinOp::Ge => BinaryOp::Ge,
+                        _ => unreachable!(),
+                    };
+                    fb.emit(lset(
+                        dst,
+                        conv(Type::I32, Type::I64, bin(nop, lget(l), lget(r), Type::I64)),
+                    ));
+                }
+                _ => unreachable!(),
+            }
+        }
+        _ => unreachable!(),
+    }
+    dst
 }
 
 fn collect_soa_stmts(stmts: &[Stmt], used: &mut HashSet<SoaId>, mutated: &mut HashSet<SoaId>) {

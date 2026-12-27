@@ -11,7 +11,7 @@ mod expr_calls;
 mod ir_helpers;
 mod stmt;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use aot_core::emit_artifact_object;
@@ -443,6 +443,10 @@ pub(in crate::njvm_backend) struct NjvmEmitter<'a> {
     pub(in crate::njvm_backend) shapes: Vec<ShapeGlobals>,
     /// Maps `AotFunction::id` -> `(direct_njvm_func_idx, entry_wrapper_njvm_func_idx)`.
     pub(in crate::njvm_backend) func_indices: HashMap<crate::ir::FuncId, (u32, u32)>,
+    /// Compiled functions that are pure & infallible (no GC, no throw, no `this`, no upvalues, no SoA)
+    /// and therefore use a direct value-returning calling convention:
+    /// `(...typed_params) -> ret_val` (or void) without `cx`, `_this`, `_out`, or shadow root frames.
+    pub(in crate::njvm_backend) pure_fast_funcs: HashSet<crate::ir::FuncId>,
     /// Counter for unique per-site property IC symbols in `.data`.
     pub(in crate::njvm_backend) next_ic: u32,
     /// Counter for unique closure-cache symbols in `.data`.
@@ -459,6 +463,7 @@ impl<'a> NjvmEmitter<'a> {
             strings: Vec::new(),
             shapes: Vec::new(),
             func_indices: HashMap::new(),
+            pure_fast_funcs: HashSet::new(),
             next_ic: 0,
             next_closure_cache: 0,
         }
@@ -510,6 +515,9 @@ impl<'a> NjvmEmitter<'a> {
         // 1. Allocate static tables for strings & shapes
         self.emit_string_table();
         self.emit_shape_table();
+
+        // 1b. Compute pure-infallible functions eligible for direct value-return calling convention.
+        self.pure_fast_funcs = compute_pure_fast_funcs(self.aot_module);
 
         // 2. Reserve NJVM function indices for all compiled functions:
         //    each compiled AotFunction gets two NJVM functions:
@@ -622,6 +630,25 @@ impl<'a> NjvmEmitter<'a> {
     }
 
     fn build_direct_placeholder(&self, f: &AotFunction) -> njvm_ir::Function {
+        if self.pure_fast_funcs.contains(&f.id) {
+            let mut params = Vec::new();
+            for &p in &f.params {
+                let decl = &f.locals[p.0 as usize];
+                if let Some(t) = val_type_to_njvm(decl.ty) {
+                    params.push(t);
+                }
+            }
+            let (results, vals) = match val_type_to_njvm(f.return_type) {
+                Some(rt) => (vec![rt], vec![default_zero_expr(f.return_type)]),
+                None => (Vec::new(), Vec::new()),
+            };
+            return njvm_ir::Function {
+                params,
+                results,
+                locals: Vec::new(),
+                body: vec![Op::Return { vals }],
+            };
+        }
         let mut params = vec![Type::Ptr, Type::U64];
         for &p in &f.params {
             let decl = &f.locals[p.0 as usize];
@@ -657,6 +684,10 @@ impl<'a> NjvmEmitter<'a> {
         let FunctionLowering::Compiled { body, safepoints } = &func.lowering else {
             return Ok(self.build_direct_placeholder(func));
         };
+
+        if self.pure_fast_funcs.contains(&func.id) {
+            return self.emit_pure_fast_function(func, body);
+        }
 
         let mut params = vec![Type::Ptr, Type::U64]; // param 0: cx, param 1: _this
         let mut param_local_map: HashMap<LocalId, u32> = HashMap::new();
@@ -948,6 +979,92 @@ impl<'a> NjvmEmitter<'a> {
         Ok(fb.finish(&mut self.mb))
     }
 
+    /// Emits a pure, infallible direct function with zero GC/status/out-ptr overhead:
+    /// `(...typed_params) -> ret_val` (or void).
+    fn emit_pure_fast_function(
+        &mut self,
+        func: &'a AotFunction,
+        body: &'a [crate::ir::Stmt],
+    ) -> Result<njvm_ir::Function, NjvmBackendError> {
+        let mut params = Vec::new();
+        let mut param_local_map: HashMap<LocalId, u32> = HashMap::new();
+        for &p in &func.params {
+            let decl = &func.locals[p.0 as usize];
+            if let Some(t) = val_type_to_njvm(decl.ty) {
+                let p_idx = params.len() as u32;
+                params.push(t);
+                param_local_map.insert(decl.id, p_idx);
+            }
+        }
+        let results = val_type_to_njvm(func.return_type).into_iter().collect::<Vec<_>>();
+        let mut fb = FnBuilder::new(params, results);
+        // Dummy locals never referenced on pure-fast paths (kept only to satisfy FnCtx fields).
+        let dummy_cx = fb.add_local(Type::Ptr);
+        let dummy_this = fb.add_local(Type::U64);
+        let st_local = fb.add_local(Type::I32);
+        let ret_val_local = val_type_to_njvm(func.return_type).map(|t| fb.add_local(t));
+        let done_label = fb.fresh_label();
+        let err_label = fb.fresh_label();
+
+        let mut scalar_locals: HashMap<LocalId, u32> = HashMap::new();
+        for decl in &func.locals {
+            if decl.is_param {
+                if let Some(&p_idx) = param_local_map.get(&decl.id) {
+                    scalar_locals.insert(decl.id, p_idx);
+                }
+            } else if let Some(nt) = val_type_to_njvm(decl.ty) {
+                let l = fb.add_local(nt);
+                scalar_locals.insert(decl.id, l);
+                fb.emit(lset(l, default_zero_expr(decl.ty)));
+            }
+        }
+        if let Some(rv) = ret_val_local {
+            fb.emit(lset(rv, default_zero_expr(func.return_type)));
+        }
+
+        let mut ctx = FnCtx {
+            func,
+            cx_local: dummy_cx,
+            this_local: dummy_this,
+            out_ptr_local: None,
+            st_local,
+            ret_val_local,
+            done_label,
+            err_label,
+            scalar_locals,
+            jsval_root_slots: HashMap::new(),
+            this_root_slot: None,
+            root_frame_off: None,
+            root_slots_off: None,
+            fixed_root_slots: 0,
+            active_temp_roots: 0,
+            max_temp_roots: 0,
+            total_root_capacity: 0,
+            scratch_u64_off: 0,
+            scratch_f64_off: 0,
+            scratch_u32_off: 0,
+            scratch_ptr_off: 0,
+            scratch_u8_off: 0,
+            break_targets: Vec::new(),
+            continue_targets: Vec::new(),
+            catch_targets: Vec::new(),
+            fast_arrays: HashMap::new(),
+            fast_objects: HashMap::new(),
+            soa_bindings: HashMap::new(),
+            fast_soas: HashMap::new(),
+            root_frame_touched: false,
+            lazy_shadow_frame: false,
+            lazy_shadow_param: None,
+        };
+
+        self.emit_stmts(&mut fb, &mut ctx, body)?;
+
+        fb.emit_label(done_label);
+        let ret_vals = ret_val_local.map(|rv| vec![lget(rv)]).unwrap_or_default();
+        fb.emit(Op::Return { vals: ret_vals });
+        Ok(fb.finish(&mut self.mb))
+    }
+
     /// Emits unified `tachyon_aot_entry_fn` wrapper:
     /// `(cx: Ptr, this_val: U64, args_ptr: Ptr, argc: U64, out_val: Ptr) -> I32`
     fn emit_entry_wrapper(&mut self, func: &AotFunction, direct_idx: u32) -> njvm_ir::Function {
@@ -970,7 +1087,12 @@ impl<'a> NjvmEmitter<'a> {
         } else {
             0
         };
-        let mut call_args = vec![lget(0), lget(1)];
+        let is_pure_fast = self.pure_fast_funcs.contains(&func.id);
+        let mut call_args = if is_pure_fast {
+            Vec::new()
+        } else {
+            vec![lget(0), lget(1)]
+        };
 
         for (idx, &p) in func.params.iter().enumerate() {
             let decl = &func.locals[p.0 as usize];
@@ -1017,7 +1139,38 @@ impl<'a> NjvmEmitter<'a> {
             }
         }
 
-        if func.return_type == ValType::JsVal {
+        if is_pure_fast {
+            let ret_local = val_type_to_njvm(func.return_type).map(|t| fb.add_local(t));
+            let call_expr = NExpr::Call {
+                func_idx: direct_idx,
+                args: call_args,
+            };
+            if let Some(rl) = ret_local {
+                fb.emit(lset(rl, call_expr));
+            } else {
+                fb.emit(Op::Drop { val: call_expr });
+            }
+            let skip_out = fb.fresh_label();
+            fb.emit(Op::JmpIf {
+                cond: bin(njvm_ir::BinaryOp::Eq, lget(4), c_null(), Type::Ptr),
+                target: skip_out,
+            });
+            let boxed = match (func.return_type, ret_local) {
+                (ValType::None, _) => c_u64(VAL_UNDEFINED),
+                (ValType::I32, Some(rl)) => box_i32_expr(lget(rl)),
+                (ValType::U32, Some(rl)) => box_u32_expr(lget(rl)),
+                (ValType::F64, Some(rl)) => {
+                    let b = fb.add_local(Type::U64);
+                    fb.emit_box_f64_into(lget(rl), b);
+                    lget(b)
+                }
+                (ValType::JsVal, Some(rl)) => lget(rl),
+                (ValType::Ptr, Some(rl)) => conv(Type::Ptr, Type::U64, lget(rl)),
+                _ => c_u64(VAL_UNDEFINED),
+            };
+            fb.emit(store(MemType::I64, lget(4), boxed, 0, 8));
+            fb.emit_label(skip_out);
+        } else if func.return_type == ValType::JsVal {
             // Direct function writes directly to caller's `out_val` (handles NULL safely).
             call_args.push(lget(4));
             fb.emit(lset(
@@ -1937,6 +2090,158 @@ fn stmts_are_cold_gc_only(stmts: &[crate::ir::Stmt]) -> bool {
                 && stmts_are_cold_gc_only(then_body)
                 && else_body.as_deref().is_none_or(stmts_are_cold_gc_only)
         }
+        _ => false,
+    })
+}
+
+/// Greatest-fixpoint analysis: finds compiled functions that never touch `cx`, `_this`,
+/// upvalues, heap/GC, exceptions, or non-pure callees, so they can use a direct value-return
+/// native calling convention without `cx`/`_this`/`_out`/status/shadow-frame overhead.
+fn compute_pure_fast_funcs(module: &AotModule) -> HashSet<crate::ir::FuncId> {
+    let mut candidates: HashSet<crate::ir::FuncId> = HashSet::new();
+    for f in &module.functions {
+        if Some(f.id) == module.entry_function {
+            continue;
+        }
+        let FunctionLowering::Compiled { body, .. } = &f.lowering else {
+            continue;
+        };
+        if !f.upvalues.is_empty() || !f.soa_arrays.is_empty() {
+            continue;
+        }
+        if stmts_use_this(body) {
+            continue;
+        }
+        // Only allow primitive / non-GC-rooted params and locals (or pure bool/primitive JsVal constants)
+        let has_jsval_local = f.locals.iter().any(|l| l.ty == ValType::JsVal);
+        if has_jsval_local {
+            continue;
+        }
+        candidates.insert(f.id);
+    }
+    if candidates.is_empty() {
+        return candidates;
+    }
+
+    loop {
+        let mut removed = Vec::new();
+        for &fid in &candidates {
+            let FunctionLowering::Compiled { body, .. } = &module.functions[fid.0 as usize].lowering
+            else {
+                removed.push(fid);
+                continue;
+            };
+            if !stmts_are_pure_fast(body, &candidates) {
+                removed.push(fid);
+            }
+        }
+        if removed.is_empty() {
+            break;
+        }
+        for fid in removed {
+            candidates.remove(&fid);
+        }
+    }
+    candidates
+}
+
+fn stmts_are_pure_fast(stmts: &[crate::ir::Stmt], pure_fns: &HashSet<crate::ir::FuncId>) -> bool {
+    use crate::ir::{BinOp, ConstLit, ConvertOp, Expr, ExprKind, StmtKind, UnOp};
+    fn expr_ok(e: &Expr, pure_fns: &HashSet<crate::ir::FuncId>) -> bool {
+        match &e.kind {
+            ExprKind::Const(c) => !matches!(c, ConstLit::String(_)),
+            ExprKind::Local(_) => e.ty != ValType::JsVal,
+            ExprKind::Unary { op, arg, .. } => {
+                !op.may_call()
+                    && !matches!(op, UnOp::JsToNumber | UnOp::JsTruthy | UnOp::JsTypeof)
+                    && arg.ty != ValType::JsVal
+                    && expr_ok(arg, pure_fns)
+            }
+            ExprKind::Binary { op, lhs, rhs, .. } => {
+                !op.may_call()
+                    && !matches!(
+                        op,
+                        BinOp::JsAdd
+                            | BinOp::JsEq
+                            | BinOp::JsStrictEq
+                            | BinOp::JsLt
+                            | BinOp::JsLe
+                            | BinOp::JsGt
+                            | BinOp::JsGe
+                            | BinOp::Rem
+                    )
+                    && lhs.ty != ValType::JsVal
+                    && rhs.ty != ValType::JsVal
+                    && expr_ok(lhs, pure_fns)
+                    && expr_ok(rhs, pure_fns)
+            }
+            ExprKind::Convert { op, arg } => {
+                matches!(
+                    op,
+                    ConvertOp::I32ToF64
+                        | ConvertOp::U32ToF64
+                        | ConvertOp::F64ToI32
+                        | ConvertOp::F64ToU32
+                        | ConvertOp::I32ToU32
+                        | ConvertOp::U32ToI32
+                        | ConvertOp::BoxI32
+                        | ConvertOp::BoxU32
+                        | ConvertOp::BoxF64
+                        | ConvertOp::BoxBool
+                ) && arg.ty != ValType::JsVal
+                    && expr_ok(arg, pure_fns)
+            }
+            ExprKind::Select {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
+                cond.ty != ValType::JsVal
+                    && expr_ok(cond, pure_fns)
+                    && expr_ok(then_expr, pure_fns)
+                    && expr_ok(else_expr, pure_fns)
+            }
+            ExprKind::CallDirect { func, args, .. } => {
+                pure_fns.contains(func) && args.iter().all(|a| a.ty != ValType::JsVal && expr_ok(a, pure_fns))
+            }
+            _ => false,
+        }
+    }
+    stmts.iter().all(|s| match &s.kind {
+        StmtKind::AssignLocal { value, .. } | StmtKind::Expr(value) => expr_ok(value, pure_fns),
+        StmtKind::Return { value } => value.as_ref().is_none_or(|v| expr_ok(v, pure_fns)),
+        StmtKind::Block { body, .. } => stmts_are_pure_fast(body, pure_fns),
+        StmtKind::If {
+            cond,
+            then_body,
+            else_body,
+        } => {
+            cond.ty != ValType::JsVal
+                && expr_ok(cond, pure_fns)
+                && stmts_are_pure_fast(then_body, pure_fns)
+                && else_body
+                    .as_deref()
+                    .is_none_or(|eb| stmts_are_pure_fast(eb, pure_fns))
+        }
+        StmtKind::Loop {
+            cond,
+            update,
+            body,
+            hoisted_containers,
+            hoisted_objects,
+            dense_axpy,
+            ..
+        } => {
+            hoisted_containers.is_empty()
+                && hoisted_objects.is_empty()
+                && dense_axpy.is_none()
+                && cond.as_ref().is_none_or(|c| c.ty != ValType::JsVal && expr_ok(c, pure_fns))
+                && stmts_are_pure_fast(body, pure_fns)
+                && update
+                    .as_deref()
+                    .is_none_or(|u| stmts_are_pure_fast(u, pure_fns))
+        }
+        StmtKind::Break { .. } | StmtKind::Continue { .. } => true,
         _ => false,
     })
 }
