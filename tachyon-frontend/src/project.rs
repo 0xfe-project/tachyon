@@ -58,6 +58,8 @@ impl Project<'_> {
             span: self.translate(span),
             name: if n.text() == "l$t" && self.raw(n) == "let" {
                 "let".into()
+            } else if n.text() == "aw$it" && self.raw(n) == "await" {
+                "await".into()
             } else {
                 n.text().into()
             },

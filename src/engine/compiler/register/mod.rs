@@ -590,16 +590,6 @@ impl Layout {
 
 /// Rejects whole-function features outside the surface.
 fn check_surface(function: &UnlinkedFunction) -> Result<(), LowerError> {
-    // `with` is a dropped feature: an early `SyntaxError`, as in strict code.
-    if function
-        .local_definitions()
-        .iter()
-        .any(|local| local.kind == ClosureVariableKind::WithObject)
-    {
-        return Err(LowerError::Syntax(
-            "with statements are not supported".into(),
-        ));
-    }
     let metadata = function.metadata();
     let unsupported = if metadata.eval_kind == EvalKind::Direct {
         // Direct eval code: a direct `eval` runs as indirect eval (a dropped
@@ -860,6 +850,7 @@ struct Lowerer<'a, 'c> {
     /// Register PCs of the calls written as a direct `eval` (for the
     /// backtrace, which QuickJS gives no native frame there).
     direct_eval_sites: Vec<u32>,
+    direct_eval_lexicals: Vec<Box<[Box<str>]>>,
     /// The next of the turn-taking scratch registers (see [`SCRATCH`]).
     next_scratch: u32,
     /// The scratch register the last [`Self::result_register`] gave for a
@@ -947,6 +938,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             fixups,
             origins,
             direct_eval_sites: Vec::new(),
+            direct_eval_lexicals: Vec::new(),
             next_scratch: 0,
             result_scratch: 0,
             store_stubs: Vec::new(),
@@ -2324,12 +2316,17 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 self.call(op, 0, 3)?;
             }
             // A direct `eval` is a call of whatever `eval` resolves to, which
-            // runs as indirect eval (a dropped feature).
-            I::Eval { argument_count, .. } => {
+            // runs as indirect eval while still enforcing caller lexical conflicts.
+            I::Eval {
+                argument_count,
+                environment,
+            } => {
                 let at = self.call(Opcode::Call, argument_count, 1)?;
                 self.direct_eval_sites.push(at);
+                self.direct_eval_lexicals
+                    .push(Self::collect_direct_eval_lexicals(self.function, environment));
             }
-            I::ApplyEval { .. } => {
+            I::ApplyEval { environment } => {
                 // `CallSpread` takes the callee, `this` and the argument array.
                 let base = self.stack.len() - 2;
                 for depth in base..self.stack.len() {
@@ -2338,20 +2335,78 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 self.mov(self.temp(base + 2), self.temp(base + 1))?;
                 self.stack[base + 1] = Entry::Undefined;
                 self.push_canon(1);
-                self.call(Opcode::CallSpread, 0, 3)?;
+                let at = self.call(Opcode::CallSpread, 0, 3)?;
+                self.direct_eval_sites.push(at);
+                self.direct_eval_lexicals
+                    .push(Self::collect_direct_eval_lexicals(self.function, environment));
             }
-            // A function with a direct `eval` has no dynamic binding: the
-            // eval throws before it could create one.
-            I::VariableEnvironment | I::GetDynamicBinding { .. } => {
-                self.stack.push(Entry::Undefined)
-            }
-            I::HasDynamicBinding { .. } => self.stack.push(Entry::Bool(false)),
-            // Reached only past a `HasDynamicBinding`, which is false.
-            I::PutDynamicBinding { .. } => {
-                self.pop_operands::<1>()?;
-            }
-            I::DynamicEnvironmentObject(_) => self.stack.push(Entry::Undefined),
-            I::DeleteDynamicBinding { .. } => self.stack.push(Entry::Bool(true)),
+            I::VariableEnvironment => self.stack.push(Entry::Undefined),
+            I::HasDynamicBinding { source, name } => match source {
+                crate::engine::code::bytecode::DynamicEnvironmentSource::With(with_src) => {
+                    self.load_with_object(with_src)?;
+                    let (_, [object]) = self.pop_operands::<1>()?;
+                    let key = self.name_key(name)?;
+                    let dst = self.result_register()?;
+                    let at = self.emit(|b| b.ab_key(Opcode::HasWithBinding, dst, object, key));
+                    self.push_result(at)?;
+                }
+                crate::engine::code::bytecode::DynamicEnvironmentSource::Eval(_) => {
+                    self.stack.push(Entry::Bool(false));
+                }
+            },
+            I::GetDynamicBinding { source, name } => match source {
+                crate::engine::code::bytecode::DynamicEnvironmentSource::With(with_src) => {
+                    self.load_with_object(with_src)?;
+                    let (_, [object]) = self.pop_operands::<1>()?;
+                    let key = self.name_key(name)?;
+                    let dst = self.result_register()?;
+                    let at = self.emit(|b| {
+                        b.raw(tachyon_core::Insn::new(
+                            Opcode::GetRef,
+                            dst,
+                            object,
+                            0,
+                            key.raw(),
+                        ))
+                    });
+                    self.push_result(at)?;
+                }
+                crate::engine::code::bytecode::DynamicEnvironmentSource::Eval(_) => {
+                    self.stack.push(Entry::Undefined);
+                }
+            },
+            I::PutDynamicBinding { source, name } => match source {
+                crate::engine::code::bytecode::DynamicEnvironmentSource::With(with_src) => {
+                    self.load_with_object(with_src)?;
+                    let (_, [value, object]) = self.pop_operands::<2>()?;
+                    let key = self.name_key(name)?;
+                    self.emit(|b| b.ab_key(Opcode::PutRef, object, value, key));
+                }
+                crate::engine::code::bytecode::DynamicEnvironmentSource::Eval(_) => {
+                    self.pop_operands::<1>()?;
+                }
+            },
+            I::DynamicEnvironmentObject(source) => match source {
+                crate::engine::code::bytecode::DynamicEnvironmentSource::With(with_src) => {
+                    self.load_with_object(with_src)?;
+                }
+                crate::engine::code::bytecode::DynamicEnvironmentSource::Eval(_) => {
+                    self.stack.push(Entry::Undefined);
+                }
+            },
+            I::DeleteDynamicBinding { source, name } => match source {
+                crate::engine::code::bytecode::DynamicEnvironmentSource::With(with_src) => {
+                    self.load_with_object(with_src)?;
+                    let (_, [object]) = self.pop_operands::<1>()?;
+                    let key = self.name_key(name)?;
+                    let dst = self.result_register()?;
+                    let at = self.emit(|b| b.ab_key(Opcode::DeleteField, dst, object, key));
+                    self.push_result(at)?;
+                }
+                crate::engine::code::bytecode::DynamicEnvironmentSource::Eval(_) => {
+                    self.stack.push(Entry::Bool(true));
+                }
+            },
 
             // ---- iteration ----
             I::ForOfStart | I::IteratorStart => {
@@ -3261,6 +3316,20 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         Ok(())
     }
 
+    fn load_with_object(
+        &mut self,
+        source: crate::engine::code::bytecode::WithObjectSource,
+    ) -> Result<(), LowerError> {
+        match source {
+            crate::engine::code::bytecode::WithObjectSource::Local(local) => {
+                self.get_local(local, false)
+            }
+            crate::engine::code::bytecode::WithObjectSource::Closure(closure) => {
+                self.load_captured(closure)
+            }
+        }
+    }
+
     fn load_captured(&mut self, closure: u16) -> Result<(), LowerError> {
         let dst = self.result_register()?;
         let at = self.emit(|b| b.a_capture(Opcode::LoadCaptured, dst, u32::from(closure)));
@@ -3685,6 +3754,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             .and_then(|debug| debug.pc2line.as_ref())
             .and_then(|table| table.definition.one_based());
         unit.direct_eval_sites = self.direct_eval_sites.into();
+        unit.direct_eval_lexicals = self.direct_eval_lexicals.into();
         let tree = &mut *self.tree;
         tree.analyses.push(self.analysis);
         let scratch = &mut tree.lowering;
@@ -3749,6 +3819,47 @@ impl<'a, 'c> Lowerer<'a, 'c> {
             });
         }
         positions.into()
+    }
+
+    fn collect_direct_eval_lexicals(function: &UnlinkedFunction, env_idx: u16) -> Box<[Box<str>]> {
+        use crate::engine::code::function::metadata::{
+            EvalBindingSource, EvalVariableEnvironment,
+        };
+        let Some(env) = function.eval_environments().get(env_idx as usize) else {
+            return Box::new([]);
+        };
+        if env.caller_strict {
+            return Box::new([]);
+        }
+        let stop_scope = match env.variable_environment {
+            EvalVariableEnvironment::StrictLocal(_) => return Box::new([]),
+            EvalVariableEnvironment::VariableObject { scope, .. } => scope as usize,
+            EvalVariableEnvironment::Global => env.scopes.len().saturating_sub(1),
+        };
+        let synthetic_args = function
+            .parameter_environment()
+            .and_then(|p| p.synthetic_arguments_local);
+        let mut names: Vec<Box<str>> = Vec::new();
+        for scope in env.scopes.iter().take(stop_scope + 1) {
+            for binding in &scope.bindings {
+                if !binding.is_lexical
+                    || binding.is_catch_parameter
+                    || binding.kind != ClosureVariableKind::Normal
+                {
+                    continue;
+                }
+                if let Some(syn) = synthetic_args
+                    && binding.source == EvalBindingSource::Local(syn)
+                {
+                    continue;
+                }
+                let name: Box<str> = binding.name.to_utf8_lossy().into_boxed_str();
+                if !names.iter().any(|existing| existing == &name) {
+                    names.push(name);
+                }
+            }
+        }
+        names.into_boxed_slice()
     }
 
     fn captures(&self, parent: Option<Layout>) -> Result<Vec<Capture>, LowerError> {

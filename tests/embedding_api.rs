@@ -72,9 +72,10 @@ fn errors_carry_the_thrown_value() {
         thrown(&context, result),
         "SyntaxError: unexpected token in expression: ';'\n    at f.js:1:9"
     );
-    // A dropped feature (`with`) is an early SyntaxError.
-    let result = context.eval("with ({}) {}");
-    assert!(thrown(&context, result).starts_with("SyntaxError: with statements are not supported"));
+    // `with` is supported in sloppy mode and a SyntaxError in strict mode.
+    assert_eq!(context.eval("with ({ x: 42 }) { x }"), Ok(Value::Int(42)));
+    let result = context.eval("'use strict'; with ({}) {}");
+    assert!(thrown(&context, result).starts_with("SyntaxError:"));
 }
 
 #[test]

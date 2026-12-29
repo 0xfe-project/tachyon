@@ -597,16 +597,128 @@ impl NativeCx<'_> {
         res
     }
 
+    /// Allocates an AOT coroutine closure (`kind`: 0=Generator, 1=Async, 2=AsyncGenerator)
+    /// with the spec-compliant function prototype chain and own `.prototype` object.
+    pub fn new_aot_coro_closure(
+        &mut self,
+        kind: u32,
+        entry: crate::aot::AotEntryFn,
+        env: Option<ObjectId>,
+    ) -> Result<ObjectId, HeapError> {
+        let data: [Value; 1];
+        let slots: &[Value] = if let Some(env_id) = env {
+            data = [Value::object(env_id)];
+            &data
+        } else {
+            &[]
+        };
+        let record = self.heap.alloc_internal(
+            ObjectKind::Builtin,
+            InternalTag::NativeData,
+            None,
+            0,
+            slots,
+            InternalData::AotClosure(entry),
+            0,
+        )?;
+        let mark = self.heap.roots().mark();
+        self.heap.roots().push(Value::object(record));
+        let fn_proto = self.realm.intrinsic(match kind {
+            0 => crate::Intrinsic::GeneratorFunctionPrototype,
+            1 => crate::Intrinsic::AsyncFunctionPrototype,
+            2 => crate::Intrinsic::AsyncGeneratorFunctionPrototype,
+            _ => crate::Intrinsic::FunctionPrototype,
+        });
+        let res = (|| -> Result<ObjectId, HeapError> {
+            let obj = self.heap.alloc_native_closure(
+                Some(fn_proto),
+                crate::builtins::Native::HostFunction.index(),
+                Some(record),
+            )?;
+            self.heap.roots().push(Value::object(obj));
+            if kind == 0 || kind == 2 {
+                let gen_proto = self.realm.intrinsic(if kind == 2 {
+                    crate::Intrinsic::AsyncGeneratorPrototype
+                } else {
+                    crate::Intrinsic::GeneratorPrototype
+                });
+                let inst_proto = self.heap.alloc_object(
+                    ObjectKind::Ordinary,
+                    Some(gen_proto),
+                    1,
+                )?;
+                self.heap.roots().push(Value::object(inst_proto));
+                let prop_key = crate::runtime::Names::key(self.realm.names.prototype);
+                self.heap.add_property(
+                    obj,
+                    prop_key,
+                    crate::shape::PropertyFlags::data(true, false, false),
+                    Value::object(inst_proto),
+                )?;
+            }
+            Ok(obj)
+        })();
+        self.heap.roots().truncate(mark);
+        if let Ok(obj) = res {
+            self.heap.cache_aot_closure_slot(obj, entry, env);
+        }
+        res
+    }
+
+    /// Reads a global identifier, checking `%GlobalLexical%` before the global object.
+    pub fn get_global_binding(&mut self, key: PropertyKey) -> Result<Value, Throw> {
+        let lexical = self.realm.intrinsic(crate::Intrinsic::GlobalLexical);
+        if let Some((slot, prop)) = self.heap.lookup_own(lexical, key)
+            && !prop.has(crate::shape::PropertyFlags::ACCESSOR)
+        {
+            let val = self.heap.get_slot(lexical, slot);
+            if val.is_empty() {
+                return Err(Throw(
+                    self.new_error(ErrorKind::Reference, "Cannot access uninitialized lexical binding")
+                        .unwrap_or(Value::UNDEFINED),
+                ));
+            }
+            return Ok(val);
+        }
+        let global = self.realm.global();
+        crate::vm::object::get(&mut self.cx(), global, key, Value::object(global))
+    }
+
+    /// Writes a global identifier, updating `%GlobalLexical%` if lexically declared there.
+    pub fn set_global_binding(&mut self, key: PropertyKey, value: Value) -> Result<(), Throw> {
+        let lexical = self.realm.intrinsic(crate::Intrinsic::GlobalLexical);
+        if let Some((slot, prop)) = self.heap.lookup_own(lexical, key) {
+            if self.heap.get_slot(lexical, slot).is_empty() {
+                return Err(Throw(
+                    self.new_error(ErrorKind::Reference, "Cannot access uninitialized lexical binding")
+                        .unwrap_or(Value::UNDEFINED),
+                ));
+            }
+            if !prop.has(crate::shape::PropertyFlags::WRITABLE) {
+                return Err(Throw(
+                    self.new_error(ErrorKind::Type, "Assignment to constant variable")
+                        .unwrap_or(Value::UNDEFINED),
+                ));
+            }
+            self.heap.set_slot(lexical, slot, value);
+            return Ok(());
+        }
+        let global = self.realm.global();
+        crate::vm::object::set(&mut self.cx(), global, key, value, Value::object(global))?;
+        Ok(())
+    }
+
     /// Creates an AOT coroutine activation record (`kind`: 0=Generator, 1=Async, 2=AsyncGenerator).
     pub fn create_aot_coroutine(
         &mut self,
         kind: u32,
+        callee: Option<ObjectId>,
         resume_fn: crate::aot::AotSuspendResumeFn,
         slot_count: usize,
         init_slots: &[Value],
     ) -> Result<Value, Throw> {
         let mut cx = self.cx();
-        crate::vm::suspend::create_aot_activation(&mut cx, kind, resume_fn, slot_count, init_slots)
+        crate::vm::suspend::create_aot_activation(&mut cx, kind, callee, resume_fn, slot_count, init_slots)
     }
 
     /// Reads the state-machine state (`sm_state`) of an AOT coroutine frame.

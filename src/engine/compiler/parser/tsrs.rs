@@ -430,7 +430,49 @@ impl<'source> Parser<'source> {
                         self.tsrs_span(statement.span)?,
                     ));
                 }
-                self.tsrs_unsupported(statement.span(), "with statements")
+                let span = self.tsrs_span(statement.span)?;
+                self.lower_tsrs_expression(&statement.object)?;
+                self.emit_instruction_at(
+                    Instruction::ToObject,
+                    self.tsrs_offset(statement.span.start)?,
+                )?;
+                if completion == StatementCompletion::Eval
+                    && let Some(eval_ret) = self.current_ir().eval_ret_local
+                {
+                    self.emit_instruction(Instruction::Undefined)?;
+                    self.emit_instruction(Instruction::PutLocal(eval_ret))?;
+                }
+                let with_scope = self.push_scope(ScopeKind::With);
+                let with_name = self.names.intern(crate::engine::compiler::WITH_OBJECT_LOCAL_NAME);
+                let local = {
+                    let function = self.current_ir_mut();
+                    if function.locals.len() >= crate::engine::compiler::MAX_LOCAL_VARIABLES {
+                        return Err(
+                            Error::new(ErrorKind::JsInternal, "too many local variables")
+                                .with_span(span),
+                        );
+                    }
+                    let index = u16::try_from(function.locals.len()).map_err(|_| {
+                        Error::new(ErrorKind::JsInternal, "too many local variables")
+                    })?;
+                    function.locals.push(with_name);
+                    function.ir.add_binding(
+                        with_scope,
+                        with_scope,
+                        with_name,
+                        BindingStorage::Local(index),
+                        BindingKind::WithObject,
+                        None,
+                    );
+                    index
+                };
+                self.emit_instruction(Instruction::PutLocal(local))?;
+                let result = self.lower_tsrs_statement(&statement.body, completion);
+                if result.is_err() {
+                    return result;
+                }
+                self.pop_scope(with_scope)?;
+                Ok(())
             }
             Statement::ImportDeclaration(declaration) => {
                 self.lower_tsrs_import_declaration(declaration)
@@ -3330,40 +3372,8 @@ impl<'source> Parser<'source> {
                     let name = self.names.intern(identifier.name.as_str());
                     let span = self.tsrs_span(identifier.span)?;
                     let scope = self.current_ir().context.current_scope;
-                    let mut is_static_local_or_closure = false;
-                    let mut has_dynamic_env = false;
-                    let mut cur_fn = Some(self.current_function);
-                    let mut cur_scope = Some(scope);
-                    while let (Some(fn_idx), Some(sc)) = (cur_fn, cur_scope) {
-                        if self.functions[fn_idx]
-                            .ir
-                            .ops
-                            .iter()
-                            .any(|op| matches!(op.op, IrOp::EvalCall { .. }))
-                            || self.functions[fn_idx]
-                                .ir
-                                .scopes
-                                .iter()
-                                .any(|s| s.kind == ScopeKind::With)
-                        {
-                            has_dynamic_env = true;
-                        }
-                        if let Some(binding) =
-                            self.functions[fn_idx].ir.binding_from_scope(sc, name)
-                        {
-                            if !matches!(binding.storage, BindingStorage::Global) {
-                                is_static_local_or_closure = true;
-                            }
-                            break;
-                        }
-                        if let Some(parent) = self.functions[fn_idx].parent {
-                            cur_fn = Some(parent.function);
-                            cur_scope = Some(parent.definition_scope);
-                        } else {
-                            break;
-                        }
-                    }
-                    if is_static_local_or_closure || !has_dynamic_env {
+                    let needs_ref = self.tsrs_needs_with_reference(name);
+                    if !needs_ref {
                         self.lower_tsrs_expression(&expression.right)?;
                         if expression.span.start == identifier.span.start
                             && tsrs_is_anonymous_function_definition(&expression.right)
@@ -3773,12 +3783,31 @@ impl<'source> Parser<'source> {
         };
         match &expression.left {
             AssignmentTarget::AssignmentTargetIdentifier(identifier) => {
+                use crate::engine::compiler::model::ir::IdentifierReferenceAccess;
                 let name = self.names.intern(identifier.name.as_str());
                 let span = self.tsrs_span(identifier.span)?;
-                self.emit_identifier(name, span, IdentifierAccess::Get)?;
-                self.lower_tsrs_expression(&expression.right)?;
-                self.emit_instruction(instruction)?;
-                self.emit_identifier(name, span, IdentifierAccess::Set)?;
+                if self.tsrs_needs_with_reference(name) {
+                    let scope = self.current_ir().context.current_scope;
+                    self.emit_identifier_reference_inherited(
+                        name,
+                        span,
+                        scope,
+                        IdentifierReferenceAccess::Get,
+                    )?;
+                    self.lower_tsrs_expression(&expression.right)?;
+                    self.emit_instruction(instruction)?;
+                    self.emit_identifier_reference_inherited(
+                        name,
+                        span,
+                        scope,
+                        IdentifierReferenceAccess::Set,
+                    )?;
+                } else {
+                    self.emit_identifier(name, span, IdentifierAccess::Get)?;
+                    self.lower_tsrs_expression(&expression.right)?;
+                    self.emit_instruction(instruction)?;
+                    self.emit_identifier(name, span, IdentifierAccess::Set)?;
+                }
                 Ok(())
             }
             AssignmentTarget::StaticMemberExpression(member) => {
@@ -4358,12 +4387,27 @@ impl<'source> Parser<'source> {
         while let Expression::ParenthesizedExpression(paren) = unwrapped_callee {
             unwrapped_callee = &paren.expression;
         }
-        let method = matches!(
+        let member_method = matches!(
             unwrapped_callee,
             Expression::StaticMemberExpression(_)
                 | Expression::ComputedMemberExpression(_)
                 | Expression::PrivateFieldExpression(_)
         );
+        let with_ident_callee = if !member_method
+            && !expression.optional
+            && let Expression::Identifier(identifier) = unwrapped_callee
+            && identifier.name.as_str() != "eval"
+        {
+            let name = self.names.intern(identifier.name.as_str());
+            if self.tsrs_needs_with_reference(name) {
+                Some((name, identifier.span))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let method = member_method || with_ident_callee.is_some();
         use crate::engine::compiler::MAX_CALL_ARGUMENTS;
         let first_spread = expression
             .arguments
@@ -4380,7 +4424,19 @@ impl<'source> Parser<'source> {
             ));
         }
 
-        self.lower_tsrs_expression(&expression.callee)?;
+        if let Some((name, ident_span)) = with_ident_callee {
+            use crate::engine::compiler::model::ir::IdentifierReferenceAccess;
+            let span = self.tsrs_span(ident_span)?;
+            let scope = self.current_ir().context.current_scope;
+            self.emit_identifier_reference_inherited(
+                name,
+                span,
+                scope,
+                IdentifierReferenceAccess::Call,
+            )?;
+        } else {
+            self.lower_tsrs_expression(&expression.callee)?;
+        }
         // QuickJS selects OP_eval from the syntactic callee before binding
         // resolution: a bare eval identifier call (parentheses are not AST
         // nodes in tsrs) is the direct-eval form, while sequences like
@@ -4409,7 +4465,7 @@ impl<'source> Parser<'source> {
                 None
             }
         };
-        if method {
+        if member_method {
             let last = self
                 .current_ir()
                 .ops
@@ -4701,6 +4757,35 @@ impl<'source> Parser<'source> {
         Ok(())
     }
 
+    /// Returns true if resolving `name` from the current scope passes through
+    /// an enclosing `with` scope before hitting a static local/parameter binding.
+    fn tsrs_needs_with_reference(&self, name: NameId) -> bool {
+        let mut cur_fn = Some(self.current_function);
+        let mut cur_scope = Some(self.current_ir().context.current_scope);
+        while let (Some(fn_idx), Some(sc)) = (cur_fn, cur_scope) {
+            let func = &self.functions[fn_idx];
+            let mut s = Some(sc);
+            while let Some(scope_id) = s {
+                let ir_scope = &func.ir.scopes[scope_id.index()];
+                if ir_scope.binding_named(name, &func.ir.bindings).is_some() {
+                    // Found a binding in this scope before any enclosing `with`.
+                    return false;
+                }
+                if ir_scope.kind == ScopeKind::With {
+                    return true;
+                }
+                s = ir_scope.parent;
+            }
+            if let Some(parent) = func.parent {
+                cur_fn = Some(parent.function);
+                cur_scope = Some(parent.definition_scope);
+            } else {
+                break;
+            }
+        }
+        false
+    }
+
     fn lower_tsrs_update(&mut self, expression: &UpdateExpression) -> Result<(), Error> {
         let is_inc = expression.operator == UpdateOperator::Increment;
         let op = match (expression.prefix, is_inc) {
@@ -4719,14 +4804,41 @@ impl<'source> Parser<'source> {
                         self.tsrs_span(identifier.span)?,
                     ));
                 }
+                use crate::engine::compiler::model::ir::IdentifierReferenceAccess;
                 let name = self.names.intern(identifier.name.as_str());
                 let span = self.tsrs_span(identifier.span)?;
-                self.emit_identifier(name, span, IdentifierAccess::Get)?;
-                self.emit_instruction(op)?;
-                if expression.prefix {
-                    self.emit_identifier(name, span, IdentifierAccess::Set)?;
+                if self.tsrs_needs_with_reference(name) {
+                    let scope = self.current_ir().context.current_scope;
+                    self.emit_identifier_reference_inherited(
+                        name,
+                        span,
+                        scope,
+                        IdentifierReferenceAccess::Get,
+                    )?;
+                    self.emit_instruction(op)?;
+                    if expression.prefix {
+                        self.emit_identifier_reference_inherited(
+                            name,
+                            span,
+                            scope,
+                            IdentifierReferenceAccess::Set,
+                        )?;
+                    } else {
+                        self.emit_identifier_reference_inherited(
+                            name,
+                            span,
+                            scope,
+                            IdentifierReferenceAccess::PostPut,
+                        )?;
+                    }
                 } else {
-                    self.emit_identifier(name, span, IdentifierAccess::Put)?;
+                    self.emit_identifier(name, span, IdentifierAccess::Get)?;
+                    self.emit_instruction(op)?;
+                    if expression.prefix {
+                        self.emit_identifier(name, span, IdentifierAccess::Set)?;
+                    } else {
+                        self.emit_identifier(name, span, IdentifierAccess::Put)?;
+                    }
                 }
                 Ok(())
             }
@@ -7034,7 +7146,16 @@ impl<'source> Parser<'source> {
                         self.register_rest_identifier_parameter(name, self.tsrs_span(rest.span)?)?;
                     }
                     _ => {
-                        return self.tsrs_unsupported(rest.span, "destructuring rest parameters");
+                        let rest_index = u16::try_from(self.current_ir().parameters.len())
+                            .map_err(|_| Error::new(ErrorKind::JsInternal, "too many arguments"))?;
+                        self.current_ir_mut().has_simple_parameter_list = false;
+                        self.current_ir_mut().rest_pattern_start = Some(rest_index);
+                        let in_param_scope = self.current_ir().parameter_scope.is_some();
+                        if in_param_scope {
+                            self.activate_pattern_parameter_initialization()?;
+                        }
+                        self.emit_instruction(Instruction::Rest(rest_index))?;
+                        self.lower_tsrs_binding_pattern(&rest.argument, in_param_scope, false)?;
                     }
                 }
             }
@@ -7306,7 +7427,16 @@ impl<'source> Parser<'source> {
                         self.register_rest_identifier_parameter(name, self.tsrs_span(rest.span)?)?;
                     }
                     _ => {
-                        return self.tsrs_unsupported(rest.span, "destructuring rest parameters");
+                        let rest_index = u16::try_from(self.current_ir().parameters.len())
+                            .map_err(|_| Error::new(ErrorKind::JsInternal, "too many arguments"))?;
+                        self.current_ir_mut().has_simple_parameter_list = false;
+                        self.current_ir_mut().rest_pattern_start = Some(rest_index);
+                        let in_param_scope = self.current_ir().parameter_scope.is_some();
+                        if in_param_scope {
+                            self.activate_pattern_parameter_initialization()?;
+                        }
+                        self.emit_instruction(Instruction::Rest(rest_index))?;
+                        self.lower_tsrs_binding_pattern(&rest.argument, in_param_scope, false)?;
                     }
                 }
             }

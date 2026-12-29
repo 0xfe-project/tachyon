@@ -243,6 +243,7 @@ const NOT_EMITTED: &[Opcode] = &[
     // A reference read through a prepared global reference, emitted only
     // in a function that also calls `eval` directly.
     Opcode::GetRef,
+    Opcode::HasWithBinding,
     // `import()` needs the module host, which the corpus's scripts run
     // without; Test262's dynamic-import tests run it.
     Opcode::ImportCall,

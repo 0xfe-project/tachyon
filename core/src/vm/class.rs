@@ -17,7 +17,7 @@ use super::{Cx, Frame, Throw};
 use crate::bytecode::{CodeUnit, Insn, Opcode, flags};
 use crate::heap::atom::PropertyKey;
 use crate::heap::object::{NONE, ObjectKind};
-use crate::runtime::{Intrinsic, Names};
+use crate::runtime::{Intrinsic, Names, WellKnown};
 use crate::shape::PropertyFlags;
 use crate::value::{ObjectId, ScopeId, Value};
 
@@ -374,6 +374,7 @@ fn class_op_rooted(
                 Some(environment) if property::has(cx, environment, key)? => {
                     property::get(cx, Value::object(environment), key)?
                 }
+                Some(_) if insn.c != 0 || !unit.has(flags::STRICT) => Value::UNDEFINED,
                 _ if insn.c != 0 => Value::UNDEFINED,
                 _ => {
                     return Err(binding_error(
@@ -392,6 +393,17 @@ fn class_op_rooted(
             let strict = unit.has(flags::STRICT);
             match environment.as_object() {
                 Some(environment) => {
+                    if environment != cx.realm.intrinsic(Intrinsic::GlobalLexical) {
+                        let exists = property::has(cx, environment, key)?;
+                        if !exists && strict {
+                            return Err(binding_error(
+                                cx,
+                                ErrorKind::Reference,
+                                key,
+                                " is not defined",
+                            ));
+                        }
+                    }
                     property::set(cx, Value::object(environment), key, value, strict)?
                 }
                 None if strict => {
@@ -407,6 +419,28 @@ fn class_op_rooted(
                     property::set_on(cx, global, key, value, false)?;
                 }
             }
+        }
+        Opcode::HasWithBinding => {
+            let key = insn.key();
+            let object = reg(cx, frame, insn.b);
+            let mut found = false;
+            if let Some(obj_id) = object.as_object() {
+                if property::has(cx, obj_id, key)? {
+                    let unscopables_key = WellKnown::key(cx.realm.symbols.unscopables);
+                    let unscopables = property::get(cx, object, unscopables_key)?;
+                    if unscopables.as_object().is_some() {
+                        let mark = cx.heap.roots().mark();
+                        cx.heap.roots().push(unscopables);
+                        let blocked = property::get(cx, unscopables, key);
+                        cx.heap.roots().truncate(mark);
+                        let blocked = blocked?;
+                        found = !ops::to_boolean(cx.heap, blocked);
+                    } else {
+                        found = true;
+                    }
+                }
+            }
+            set_reg(cx, frame, insn.a, Value::bool(found));
         }
         _ => unreachable!("{} is not a class form", insn.op.name()),
     }

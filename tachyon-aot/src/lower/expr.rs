@@ -602,6 +602,10 @@ impl FnLowerer {
         if let Expression::Identifier(ident) = &call.callee
             && !self.local_by_name.contains_key(ident.name.as_str())
             && let Some(&(fid, ret_ty)) = m.named_funcs.get(ident.name.as_str())
+            && !matches!(
+                m.module.functions[fid.0 as usize].coroutine,
+                crate::module::CoroutineKind::Generator | crate::module::CoroutineKind::AsyncGenerator
+            )
         {
             return Ok(Expr::call_direct(fid, args, ret_ty));
         }

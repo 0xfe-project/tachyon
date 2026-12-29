@@ -270,6 +270,9 @@ pub struct CodeUnit {
     /// indirect eval: a backtrace lists no native frame for them, as QuickJS's
     /// direct eval has none.
     pub direct_eval_sites: Box<[u32]>,
+    /// Lexical binding names in scope at each direct `eval` site (parallel to
+    /// `direct_eval_sites`), used to reject conflicting sloppy `var` declarations.
+    pub direct_eval_lexicals: Box<[Box<[Box<str>]>]>,
     /// The atoms a dynamic unit keeps alive ([`CodeUnit::key_atoms`]), set
     /// when it is published; empty for a static unit, whose atoms are
     /// pinned.
@@ -515,6 +518,7 @@ impl CodeUnit {
             + self.debug.name.len()
             + self.source.as_ref().map_or(0, |source| source.len())
             + core::mem::size_of_val(&*self.direct_eval_sites)
+            + core::mem::size_of_val(&*self.direct_eval_lexicals)
             + core::mem::size_of_val(&*self.atoms)
             + self.ic_count as usize * crate::vm::ic::ENTRY_BYTES
     }

@@ -198,6 +198,17 @@ pub(super) fn recover(file: P<SourceFile>, text: &str) -> Option<String> {
             out.get_or_insert_with(|| text.to_owned())
                 .replace_range(pos..pos + 2, "< ");
         }
+        if text.get(pos..pos + 10) == Some("instanceof")
+            && let Some(prefix) = text[..pos].trim_end().strip_suffix("await")
+            && prefix
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '$')
+        {
+            let i = prefix.len();
+            out.get_or_insert_with(|| text.to_owned())
+                .replace_range(i..i + 5, "aw$it");
+        }
     }
     fn visit(n: P<tsrs_ast::Node>, text: &str, out: &mut Option<String>) {
         use tsrs_ast::Kind as K;

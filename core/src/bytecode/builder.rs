@@ -238,6 +238,7 @@ impl CodeBuilder {
             length: layout.length,
             source: layout.source,
             direct_eval_sites: Box::new([]),
+            direct_eval_lexicals: Box::new([]),
             atoms: Box::new([]),
             aot_entry: None,
         }

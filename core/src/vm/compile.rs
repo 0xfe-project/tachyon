@@ -385,6 +385,7 @@ pub struct CompileRequest<'s> {
     pub source: &'s [u16],
     pub kind: CompileKind,
     pub filename: &'s str,
+    pub direct_eval_lexicals: &'s [alloc::boxed::Box<str>],
 }
 
 /// A failed compilation: the error to throw.
@@ -460,6 +461,16 @@ pub(crate) fn compile_named(
     kind: CompileKind,
     filename: &str,
 ) -> Result<ObjectId, Throw> {
+    compile_named_with_lexicals(cx, source, kind, filename, &[])
+}
+
+fn compile_named_with_lexicals(
+    cx: &mut Cx<'_>,
+    source: &[u16],
+    kind: CompileKind,
+    filename: &str,
+    direct_eval_lexicals: &[alloc::boxed::Box<str>],
+) -> Result<ObjectId, Throw> {
     let Some(compile) = cx.host.compile else {
         return Err(super::object::unsupported(cx, "eval"));
     };
@@ -467,6 +478,7 @@ pub(crate) fn compile_named(
         source,
         kind,
         filename,
+        direct_eval_lexicals,
     };
     let result = compile(
         &mut Compiler::new(cx.heap, cx.static_code, cx.realm),
@@ -489,14 +501,46 @@ fn run(cx: &mut Cx<'_>, source: &[u16], kind: CompileKind) -> Result<Value, Thro
     result
 }
 
-/// `%eval%(x)`: a direct eval runs as an indirect one.
+/// `%eval%(x)`: a direct eval runs as an indirect one, while enforcing
+/// lexical redeclaration conflicts against the caller's visible scopes.
 pub(crate) fn eval(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let source = site.arg(cx, 0);
     let Some(string) = source.as_string() else {
         return Ok(source);
     };
     let units = ops::units(cx.heap, string);
-    run(cx, &units, CompileKind::IndirectEval)
+    let lexicals: alloc::vec::Vec<alloc::boxed::Box<str>> = cx
+        .heap
+        .vm
+        .natives
+        .last()
+        .and_then(|ns| {
+            let depth = ns.depth as usize;
+            if depth == 0 || depth > cx.heap.vm.frames.len() {
+                return None;
+            }
+            let frame = &cx.heap.vm.frames[depth - 1];
+            let unit = cx.unit(frame.unit);
+            let idx = unit.direct_eval_sites.binary_search(&ns.pc).ok()?;
+            unit.direct_eval_lexicals.get(idx).map(|b| b.to_vec())
+        })
+        .unwrap_or_default();
+    if lexicals.is_empty() {
+        return run(cx, &units, CompileKind::IndirectEval);
+    }
+    let function = compile_named_with_lexicals(
+        cx,
+        &units,
+        CompileKind::IndirectEval,
+        "<input>",
+        &lexicals,
+    )?;
+    let mark = cx.heap.roots().mark();
+    cx.heap.roots().push(Value::object(function));
+    let global = Value::object(cx.realm.global());
+    let result = super::call(cx, Value::object(function), global, &[]);
+    cx.heap.roots().truncate(mark);
+    result
 }
 
 /// Which `Function` constructor runs.

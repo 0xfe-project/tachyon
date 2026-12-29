@@ -80,6 +80,7 @@ fn resolve_extern_symbol(name: &str) -> Option<usize> {
         "tachyon_array_fast_buf" => tachyon_abi::tachyon_array_fast_buf as *const c_void as usize,
         "tachyon_ta_fast_buf" => tachyon_abi::tachyon_ta_fast_buf as *const c_void as usize,
         "tachyon_make_closure" => tachyon_abi::tachyon_make_closure as *const c_void as usize,
+        "tachyon_make_coro_closure" => tachyon_abi::tachyon_make_coro_closure as *const c_void as usize,
         "tachyon_upvalue_get" => tachyon_abi::tachyon_upvalue_get as *const c_void as usize,
         "tachyon_upvalue_set" => tachyon_abi::tachyon_upvalue_set as *const c_void as usize,
         "tachyon_coro_create" => tachyon_abi::tachyon_coro_create as *const c_void as usize,

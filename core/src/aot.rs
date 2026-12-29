@@ -363,7 +363,7 @@ pub struct AotCx<'a> {
     shadow_head: *mut *mut AotRootFrame,
     heap_view: *const AotHeapView,
     env_obj: u32,
-    _pad: u32,
+    callee_obj: u32,
     saved_shadow: *mut AotRootFrame,
     cx: NativeCx<'a>,
     exception: Option<Handle>,
@@ -380,7 +380,7 @@ impl<'a> AotCx<'a> {
             shadow_head,
             heap_view,
             env_obj: u32::MAX,
-            _pad: 0,
+            callee_obj: u32::MAX,
             saved_shadow,
             cx,
             exception: None,
@@ -397,7 +397,7 @@ impl<'a> AotCx<'a> {
             shadow_head,
             heap_view,
             env_obj: env.map_or(u32::MAX, |id| id.index()),
-            _pad: 0,
+            callee_obj: u32::MAX,
             saved_shadow,
             cx,
             exception: None,
@@ -420,6 +420,25 @@ impl<'a> AotCx<'a> {
     ) -> Option<crate::value::ObjectId> {
         let prev = self.env();
         self.env_obj = env.map_or(u32::MAX, |id| id.index());
+        prev
+    }
+
+    #[inline]
+    pub fn callee(&self) -> Option<crate::value::ObjectId> {
+        if self.callee_obj == u32::MAX {
+            None
+        } else {
+            Some(crate::value::ObjectId::from_index(self.callee_obj))
+        }
+    }
+
+    #[inline]
+    pub fn set_callee(
+        &mut self,
+        callee: Option<crate::value::ObjectId>,
+    ) -> Option<crate::value::ObjectId> {
+        let prev = self.callee();
+        self.callee_obj = callee.map_or(u32::MAX, |id| id.index());
         prev
     }
 
@@ -500,6 +519,7 @@ const _: () = {
     assert!(offset_of!(AotCx<'static>, shadow_head) == 0);
     assert!(offset_of!(AotCx<'static>, heap_view) == 8);
     assert!(offset_of!(AotCx<'static>, env_obj) == 16);
+    assert!(offset_of!(AotCx<'static>, callee_obj) == 20);
 
     assert!(size_of::<ObjectHeader>() == 20);
     assert!(offset_of!(ObjectHeader, shape) == 0);
@@ -627,6 +647,7 @@ pub(crate) enum AotOutcome {
 pub(crate) fn invoke_entry_from_registers(
     cx: &mut Cx<'_>,
     entry: AotEntry,
+    callee: Option<crate::value::ObjectId>,
     this: Value,
     args_start: usize,
     argc: usize,
@@ -658,6 +679,7 @@ pub(crate) fn invoke_entry_from_registers(
     let mut out_bits = Value::UNDEFINED.bits();
     let (status, pending_exception) = {
         let mut aot_cx = AotCx::new(NativeCx::from_cx(cx));
+        aot_cx.set_callee(callee);
         let status = unsafe {
             (entry.0)(
                 (&mut aot_cx as *mut AotCx<'_>).cast(),
@@ -707,6 +729,7 @@ pub(crate) fn call_aot_closure_from_vm(
     let mut out_bits = Value::UNDEFINED.bits();
     let (status, exc) = {
         let mut aot_cx = AotCx::with_env(NativeCx::from_cx(cx), env);
+        aot_cx.set_callee(site.function.as_object());
         let st = unsafe {
             entry_fn(
                 (&mut aot_cx as *mut AotCx<'_>).cast(),

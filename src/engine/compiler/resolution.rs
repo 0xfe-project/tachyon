@@ -2602,7 +2602,17 @@ fn find_or_create_parameter_special_binding(
         && !function.parameters.contains(&Some(name));
     let private_name = function.private_name_binding && function.function_name == Some(name);
     if arguments {
-        find_or_create_own_binding(tree, function_id, ScopeId(0), name, span)
+        let binding = find_or_create_own_binding(tree, function_id, ScopeId(0), name, span)?;
+        if let Some(resolved) = binding {
+            let function = &mut tree.functions[function_id];
+            if function.arguments_local.is_none()
+                && let BindingStorage::Local(local) = resolved.storage
+                && resolved.kind == BindingKind::Normal
+            {
+                function.arguments_local = Some(local);
+            }
+        }
+        Ok(binding)
     } else if private_name {
         find_or_create_private_function_name_binding(tree, function_id, name, span)
     } else {

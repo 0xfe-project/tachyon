@@ -258,22 +258,29 @@ fn resume_aot(
 pub(crate) fn create_aot_activation(
     cx: &mut Cx<'_>,
     kind: u32,
+    callee: Option<ObjectId>,
     resume_fn: crate::aot::AotSuspendResumeFn,
     slot_count: usize,
     init_slots: &[Value],
 ) -> Result<Value, Throw> {
     use crate::heap::object::{InternalTag, SavedAotFrame};
     let mark = cx.heap.roots().mark();
+    if let Some(fn_obj) = callee {
+        cx.heap.roots().push(Value::object(fn_obj));
+    }
     for &v in init_slots {
         cx.heap.roots().push(v);
     }
     let result = (|| -> Result<Value, Throw> {
         let (tag, prototype, aux) = match kind {
-            0 => (
-                InternalTag::Generator,
-                cx.realm.intrinsic(Intrinsic::GeneratorPrototype),
-                Value::UNDEFINED,
-            ),
+            0 => {
+                let proto = match callee {
+                    Some(fn_obj) => generator_prototype(cx, fn_obj, false)?,
+                    None => cx.realm.intrinsic(Intrinsic::GeneratorPrototype),
+                };
+                cx.heap.roots().push(Value::object(proto));
+                (InternalTag::Generator, proto, Value::UNDEFINED)
+            }
             1 => {
                 let promise_proto = cx.realm.intrinsic(Intrinsic::PromisePrototype);
                 let promise = super::jobs::new_promise(cx, promise_proto)?;
@@ -284,16 +291,19 @@ pub(crate) fn create_aot_activation(
                     Value::object(promise),
                 )
             }
-            2 => (
-                InternalTag::AsyncGenerator,
-                cx.realm.intrinsic(Intrinsic::AsyncGeneratorPrototype),
-                Value::UNDEFINED,
-            ),
+            2 => {
+                let proto = match callee {
+                    Some(fn_obj) => generator_prototype(cx, fn_obj, true)?,
+                    None => cx.realm.intrinsic(Intrinsic::AsyncGeneratorPrototype),
+                };
+                cx.heap.roots().push(Value::object(proto));
+                (InternalTag::AsyncGenerator, proto, Value::UNDEFINED)
+            }
             _ => return Err(error::type_error(cx, "invalid AOT coroutine kind")),
         };
         let total = FRAME_SLOTS + slot_count.max(init_slots.len());
         let mut slots = Vec::with_capacity(total);
-        slots.push(Value::UNDEFINED); // slot 0: function placeholder (not needed for AOT)
+        slots.push(callee.map_or(Value::UNDEFINED, Value::object)); // slot 0: callee function
         slots.push(aux);              // slot 1: promise (async) or queue (async-gen)
         slots.extend_from_slice(init_slots);
         slots.resize(total, Value::UNDEFINED);

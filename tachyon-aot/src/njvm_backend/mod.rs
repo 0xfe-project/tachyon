@@ -940,18 +940,56 @@ impl<'a> NjvmEmitter<'a> {
                 ));
             } else if let Some(&lidx) = scalar_locals.get(&decl.id) {
                 match decl.ty {
-                    ValType::I32 => {
+                    ValType::I32 | ValType::U32 => {
+                        let not_undef = fb.fresh_label();
+                        let not_smi = fb.fresh_label();
+                        let done_slot = fb.fresh_label();
+                        fb.emit(Op::JmpIf {
+                            cond: bin(njvm_ir::BinaryOp::Ne, lget(raw), c_u64(VAL_UNDEFINED), Type::U64),
+                            target: not_undef,
+                        });
+                        fb.emit(lset(lidx, default_zero_expr(decl.ty)));
+                        fb.emit(Op::Jmp { target: done_slot });
+
+                        fb.emit_label(not_undef);
+                        fb.emit(Op::JmpIf {
+                            cond: bin(
+                                njvm_ir::BinaryOp::Ne,
+                                ir_helpers::val_hi16(lget(raw)),
+                                c_u64(abi::TAG_INT32_HI),
+                                Type::U64,
+                            ),
+                            target: not_smi,
+                        });
+                        let target_ty = if decl.ty == ValType::I32 { Type::I32 } else { Type::U32 };
+                        fb.emit(lset(lidx, conv(Type::U64, target_ty, lget(raw))));
+                        fb.emit(Op::Jmp { target: done_slot });
+
+                        fb.emit_label(not_smi);
                         let ftmp = fb.add_local(Type::F64);
                         self.emit_unbox_f64_helper(&mut fb, cx_local, raw, ftmp, st_local, scratch_f64_off, err_label);
-                        fb.emit(lset(lidx, conv(Type::F64, Type::I32, lget(ftmp))));
-                    }
-                    ValType::U32 => {
-                        let ftmp = fb.add_local(Type::F64);
-                        self.emit_unbox_f64_helper(&mut fb, cx_local, raw, ftmp, st_local, scratch_f64_off, err_label);
-                        fb.emit(lset(lidx, conv(Type::F64, Type::U32, lget(ftmp))));
+                        let slow_fn = self.mb.fn_to_i32_slow();
+                        if decl.ty == ValType::I32 {
+                            fb.emit(call_c_op(slow_fn, vec![lget(ftmp)], Some(lidx)));
+                        } else {
+                            let itmp = fb.add_local(Type::I32);
+                            fb.emit(call_c_op(slow_fn, vec![lget(ftmp)], Some(itmp)));
+                            fb.emit(lset(lidx, conv(Type::I32, Type::U32, lget(itmp))));
+                        }
+                        fb.emit_label(done_slot);
                     }
                     ValType::F64 => {
+                        let not_undef = fb.fresh_label();
+                        let done_slot = fb.fresh_label();
+                        fb.emit(Op::JmpIf {
+                            cond: bin(njvm_ir::BinaryOp::Ne, lget(raw), c_u64(VAL_UNDEFINED), Type::U64),
+                            target: not_undef,
+                        });
+                        fb.emit(lset(lidx, default_zero_expr(ValType::F64)));
+                        fb.emit(Op::Jmp { target: done_slot });
+                        fb.emit_label(not_undef);
                         self.emit_unbox_f64_helper(&mut fb, cx_local, raw, lidx, st_local, scratch_f64_off, err_label);
+                        fb.emit_label(done_slot);
                     }
                     _ => {
                         fb.emit(lset(lidx, default_zero_expr(decl.ty)));

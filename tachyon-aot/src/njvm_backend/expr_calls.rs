@@ -7,7 +7,7 @@ use crate::ir::{
 };
 
 use super::abi::{
-    CLOSURE_SLOT_ENTRY, CLOSURE_SLOT_ENV, CLOSURE_SLOT_ID, CLOSURE_SLOT_SIZE, CX_ENV_OBJ,
+    CLOSURE_SLOT_ENTRY, CLOSURE_SLOT_ENV, CLOSURE_SLOT_ID, CLOSURE_SLOT_SIZE, CX_CALLEE_OBJ, CX_ENV_OBJ,
     HV_CLOSURES, TAG_OBJECT_HI, VAL_UNDEFINED, val_type_to_njvm,
 };
 use super::ir_helpers::{
@@ -41,6 +41,23 @@ impl<'a> NjvmEmitter<'a> {
             lget(cx_local),
             lget(prev_env),
             CX_ENV_OBJ,
+            4,
+        ));
+    }
+
+    fn emit_swap_callee_inline(&self, fb: &mut FnBuilder, cx_local: u32, new_callee: NExpr) -> u32 {
+        let prev = fb.add_local(Type::U32);
+        fb.emit(lset(prev, load_u32(lget(cx_local), CX_CALLEE_OBJ)));
+        fb.emit(store(MemType::I32, lget(cx_local), new_callee, CX_CALLEE_OBJ, 4));
+        prev
+    }
+
+    fn emit_restore_callee_inline(&self, fb: &mut FnBuilder, cx_local: u32, prev_callee: u32) {
+        fb.emit(store(
+            MemType::I32,
+            lget(cx_local),
+            lget(prev_callee),
+            CX_CALLEE_OBJ,
             4,
         ));
     }
@@ -133,6 +150,7 @@ impl<'a> NjvmEmitter<'a> {
         ));
         let env_id = load_u32(lget(hit), CLOSURE_SLOT_ENV);
         let prev_env = self.emit_swap_env_inline(fb, ctx.cx_local, env_id);
+        let prev_callee = self.emit_swap_callee_inline(fb, ctx.cx_local, lget(oid));
         let entry_sig = self.mb.intern_sig(
             vec![
                 AbiType::Ptr,
@@ -156,6 +174,7 @@ impl<'a> NjvmEmitter<'a> {
             sret_dst: None,
             ret_local: Some(ctx.st_local),
         });
+        self.emit_restore_callee_inline(fb, ctx.cx_local, prev_callee);
         self.emit_restore_env_inline(fb, ctx.cx_local, prev_env);
         fb.emit(Op::Jmp { target: done });
 
@@ -466,6 +485,7 @@ impl<'a> NjvmEmitter<'a> {
                 // Fast path: swap env_obj and direct-call `direct_idx` with unboxed args!
                 let env_id = load_u32(lget(hit), CLOSURE_SLOT_ENV);
                 let prev_env = self.emit_swap_env_inline(fb, ctx.cx_local, env_id);
+                let prev_callee = self.emit_swap_callee_inline(fb, ctx.cx_local, lget(oid));
                 let dummy = Expr::const_undefined();
                 let mut call_args = Vec::with_capacity(2 + target_param_tys.len() + 1);
                 call_args.push(lget(ctx.cx_local));
@@ -496,6 +516,7 @@ impl<'a> NjvmEmitter<'a> {
                         args: call_args,
                     },
                 ));
+                self.emit_restore_callee_inline(fb, ctx.cx_local, prev_callee);
                 self.emit_restore_env_inline(fb, ctx.cx_local, prev_env);
                 fb.emit_check_status(ctx.st_local, ctx.err_target());
                 if let Some(off) = out_off {
@@ -734,18 +755,35 @@ impl<'a> NjvmEmitter<'a> {
             }
             (fb.frame_ptr(off), cap_locals.len() as u64)
         };
-        let fn_mc = self.mb.fn_make_closure();
-        fb.emit(call_c_op(
-            fn_mc,
-            vec![
-                lget(ctx.cx_local),
-                NExpr::FuncAddr(entry_idx),
-                caps_ptr,
-                c_u64(cap_cnt),
-                fb.frame_ptr(ctx.scratch_u64_off),
-            ],
-            Some(ctx.st_local),
-        ));
+        let coro_kind = self.aot_module.functions[func.0 as usize].coroutine;
+        if coro_kind.is_coroutine() {
+            let fn_mc = self.mb.fn_make_coro_closure();
+            fb.emit(call_c_op(
+                fn_mc,
+                vec![
+                    lget(ctx.cx_local),
+                    NExpr::FuncAddr(entry_idx),
+                    c_u32(coro_kind.abi_tag()),
+                    caps_ptr,
+                    c_u64(cap_cnt),
+                    fb.frame_ptr(ctx.scratch_u64_off),
+                ],
+                Some(ctx.st_local),
+            ));
+        } else {
+            let fn_mc = self.mb.fn_make_closure();
+            fb.emit(call_c_op(
+                fn_mc,
+                vec![
+                    lget(ctx.cx_local),
+                    NExpr::FuncAddr(entry_idx),
+                    caps_ptr,
+                    c_u64(cap_cnt),
+                    fb.frame_ptr(ctx.scratch_u64_off),
+                ],
+                Some(ctx.st_local),
+            ));
+        }
         ctx.pop_temp_roots(fb, saved);
         fb.emit_check_status(ctx.st_local, ctx.err_target());
         let dst = fb.add_local(Type::U64);

@@ -29,7 +29,15 @@ pub fn run(module: &mut AotModule) {
     let fn_meta: Vec<(bool, ValType)> = module
         .functions
         .iter()
-        .map(|f| (f.is_compiled(), f.return_type))
+        .map(|f| {
+            let can_devirt = f.is_compiled()
+                && !matches!(
+                    f.coroutine,
+                    crate::module::CoroutineKind::Generator
+                        | crate::module::CoroutineKind::AsyncGenerator
+                );
+            (can_devirt, f.return_type)
+        })
         .collect();
 
     for func in &mut module.functions {

@@ -37,6 +37,7 @@ pub(super) const ROOT_FRAME_COUNT: u32 = 16;
 pub(super) const CX_SHADOW_HEAD: u32 = 0;
 pub(super) const CX_HEAP_VIEW: u32 = 8;
 pub(super) const CX_ENV_OBJ: u32 = 16;
+pub(super) const CX_CALLEE_OBJ: u32 = 20;
 
 pub(super) const OBJ_HDR_SIZE: u32 = 20;
 pub(super) const OBJ_HDR_SHAPE: u32 = 0;
@@ -508,6 +509,21 @@ impl ModuleBuilder {
             vec![
                 AbiType::Ptr,
                 AbiType::Ptr,
+                AbiType::Ptr,
+                AbiType::U64,
+                AbiType::Ptr,
+            ],
+            AbiType::I32,
+        )
+    }
+
+    pub(super) fn fn_make_coro_closure(&mut self) -> u32 {
+        self.intern_extern_fn(
+            "tachyon_make_coro_closure",
+            vec![
+                AbiType::Ptr,
+                AbiType::Ptr,
+                AbiType::U32,
                 AbiType::Ptr,
                 AbiType::U64,
                 AbiType::Ptr,

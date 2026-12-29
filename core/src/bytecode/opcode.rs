@@ -455,6 +455,8 @@ opcodes! {
     GetRef: ABKey,
     /// Binding `imm` of environment `a` = `b`.
     PutRef: ABKey,
+    /// `a` = whether `with` object `b` has binding `imm` (respecting `Symbol.unscopables`).
+    HasWithBinding: ABKey,
 
     // ---- allocation ----
     /// `a = {}` with room for `imm` properties.

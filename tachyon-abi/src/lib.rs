@@ -271,7 +271,6 @@ pub extern "C" fn tachyon_get_global(
 ) -> TachyonAbiStatus {
     let cx = unsafe { cx_mut(cx) };
     let key_str = unsafe { name.as_str() };
-    let global = cx.native().global_object();
     let key = match key_from_str(cx, key_str) {
         Ok(k) => k,
         Err(_) => {
@@ -279,7 +278,7 @@ pub extern "C" fn tachyon_get_global(
             return TachyonAbiStatus::Threw;
         }
     };
-    match cx.native_mut().get(global, key, Value::object(global)) {
+    match cx.native_mut().get_global_binding(key) {
         Ok(val) => {
             if !out_val.is_null() {
                 unsafe { *out_val = val.bits() };
@@ -302,7 +301,6 @@ pub extern "C" fn tachyon_set_global(
 ) -> TachyonAbiStatus {
     let cx = unsafe { cx_mut(cx) };
     let key_str = unsafe { name.as_str() };
-    let global = cx.native().global_object();
     let key = match key_from_str(cx, key_str) {
         Ok(k) => k,
         Err(_) => {
@@ -312,7 +310,7 @@ pub extern "C" fn tachyon_set_global(
     };
     match cx
         .native_mut()
-        .set(global, key, Value::from_bits(value), Value::object(global))
+        .set_global_binding(key, Value::from_bits(value))
     {
         Ok(_) => TachyonAbiStatus::Ok,
         Err(throw) => {
@@ -1184,6 +1182,66 @@ pub extern "C" fn tachyon_upvalue_set(cx: *mut c_void, slot: u32, value: u64) {
 
 // ---- AOT Coroutines (Generator / Async / AsyncGenerator) ----
 
+/// Creates a callable JS coroutine function (`kind`: 0=Generator, 1=Async, 2=AsyncGenerator)
+/// with proper prototype chain and own `.prototype` object.
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_make_coro_closure(
+    cx: *mut c_void,
+    entry: *const c_void,
+    kind: u32,
+    captures: *const u64,
+    capture_count: usize,
+    out_val: *mut u64,
+) -> TachyonAbiStatus {
+    let cx = unsafe { cx_mut(cx) };
+    let entry_fn: tachyon_core::AotEntryFn = unsafe { core::mem::transmute(entry) };
+    let cap_slice: &[Value] = if capture_count > 0 && !captures.is_null() {
+        unsafe { slice::from_raw_parts(captures.cast::<Value>(), capture_count) }
+    } else {
+        &[]
+    };
+    let mark = cx.root_mark();
+    for &v in cap_slice {
+        cx.root_push(v);
+    }
+    let env_obj = if capture_count > 0 {
+        match cx.native_mut().heap_mut().alloc_object(
+            tachyon_core::ObjectKind::Ordinary,
+            None,
+            capture_count as u32,
+        ) {
+            Ok(obj) => {
+                cx.root_push(Value::object(obj));
+                for (i, &v) in cap_slice.iter().enumerate() {
+                    let _ = cx.native_mut().heap_mut().set_object_slot(obj, i as u32, v);
+                }
+                Some(obj)
+            }
+            Err(_) => {
+                cx.root_truncate(mark);
+                cx.set_exception(Value::UNDEFINED);
+                return TachyonAbiStatus::Threw;
+            }
+        }
+    } else {
+        None
+    };
+    let res = cx.native_mut().new_aot_coro_closure(kind, entry_fn, env_obj);
+    cx.root_truncate(mark);
+    match res {
+        Ok(obj) => {
+            if !out_val.is_null() {
+                unsafe { *out_val = Value::object(obj).bits() };
+            }
+            TachyonAbiStatus::Ok
+        }
+        Err(_) => {
+            cx.set_exception(Value::UNDEFINED);
+            TachyonAbiStatus::Threw
+        }
+    }
+}
+
 /// Creates an AOT coroutine activation record (`kind`: 0=Generator, 1=Async, 2=AsyncGenerator).
 #[unsafe(no_mangle)]
 pub extern "C" fn tachyon_coro_create(
@@ -1202,9 +1260,10 @@ pub extern "C" fn tachyon_coro_create(
     } else {
         &[]
     };
+    let callee = cx.callee();
     match cx
         .native_mut()
-        .create_aot_coroutine(kind, resume, slot_count as usize, init_slice)
+        .create_aot_coroutine(kind, callee, resume, slot_count as usize, init_slice)
     {
         Ok(val) => {
             if !out_val.is_null() {
