@@ -236,10 +236,33 @@ pub(in crate::njvm_backend) struct HoistedSoaLocals {
     pub(in crate::njvm_backend) cap_u64_local: u32,
 }
 
+/// Scalar-replaced non-escaping iterator result `{ value, done }` for `r = g.next([arg])`.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::njvm_backend) struct ScalarIterResult {
+    /// Shadow root slot holding `r.value` (JsVal, GC-rooted).
+    pub(in crate::njvm_backend) val_root_slot: u32,
+    /// NJVM I32 local holding `r.done` (0 = false, 1 = true).
+    pub(in crate::njvm_backend) done_local: u32,
+    /// Generator local `g` this result comes from.
+    pub(in crate::njvm_backend) gen_local: LocalId,
+}
+
+/// Inline cache locals for a devirtualized AOT generator local `g`.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::njvm_backend) struct FastGenCache {
+    pub(in crate::njvm_backend) resume_idx: u32,
+    /// Cached direct pointer to `slots[FRAME_SLOTS..]` (null when unprimed/invalid).
+    pub(in crate::njvm_backend) slots_ptr_local: u32,
+    /// Cached generator object `ShapeId`.
+    pub(in crate::njvm_backend) shape_local: u32,
+    /// Cached `AotHeapView::proto_epoch`.
+    pub(in crate::njvm_backend) epoch_local: u32,
+}
+
 /// Coroutine resume-function emission context (present only inside a coroutine's resume function).
 pub(in crate::njvm_backend) struct CoroResumeCtx {
-    /// Param 1: `frame_val: U64` (the GC-managed AotSuspendFrame object).
-    pub(in crate::njvm_backend) frame_val_local: u32,
+    /// Param 1: `slots_ptr: Ptr` (direct pointer to slots[FRAME_SLOTS..]; slot 0 = sm_state SMI, slot 1 = _this, slots 2.. = locals).
+    pub(in crate::njvm_backend) slots_ptr_local: u32,
     /// Param 2: `input_val: U64` (resumption value: next/fulfilled/return/throw arg).
     pub(in crate::njvm_backend) input_val_local: u32,
     /// Param 3: `resume_mode: U32` (0=Start, 1=Next, 2=Return, 3=Throw).
@@ -251,6 +274,8 @@ pub(in crate::njvm_backend) struct CoroResumeCtx {
     pub(in crate::njvm_backend) resume_labels: HashMap<u32, njvm_ir::LabelId>,
     /// Slot index in AotSuspendFrame for each IR local (0-indexed after `_this` at slot 0).
     pub(in crate::njvm_backend) local_frame_slots: HashMap<LocalId, u32>,
+    /// Locals live across each suspend point (state_id -> sorted live LocalIds).
+    pub(in crate::njvm_backend) live_at_state: HashMap<u32, Vec<LocalId>>,
 }
 
 /// Per-function emission state.
@@ -313,6 +338,10 @@ pub(in crate::njvm_backend) struct FnCtx<'a> {
     pub(in crate::njvm_backend) lazy_shadow_param: Option<u32>,
     /// Present when emitting the state-machine `resume` function of a coroutine.
     pub(in crate::njvm_backend) coro: Option<CoroResumeCtx>,
+    /// Scalar-replaced non-escaping `{ value, done }` locals from `g.next([arg])`.
+    pub(in crate::njvm_backend) scalar_iter_results: HashMap<LocalId, ScalarIterResult>,
+    /// Devirtualized AOT generator caches keyed by generator local `g`.
+    pub(in crate::njvm_backend) fast_gens: HashMap<LocalId, FastGenCache>,
 }
 
 impl<'a> FnCtx<'a> {
@@ -744,7 +773,7 @@ impl<'a> NjvmEmitter<'a> {
 
     fn build_coro_resume_placeholder(&self) -> njvm_ir::Function {
         njvm_ir::Function {
-            params: vec![Type::Ptr, Type::U64, Type::U64, Type::U32, Type::Ptr, Type::Ptr],
+            params: vec![Type::Ptr, Type::Ptr, Type::U64, Type::U32, Type::Ptr, Type::Ptr],
             results: vec![Type::I32],
             locals: Vec::new(),
             body: vec![Op::Return {
@@ -839,10 +868,10 @@ impl<'a> NjvmEmitter<'a> {
             return Ok(self.build_coro_resume_placeholder());
         };
 
-        let params = vec![Type::Ptr, Type::U64, Type::U64, Type::U32, Type::Ptr, Type::Ptr];
+        let params = vec![Type::Ptr, Type::Ptr, Type::U64, Type::U32, Type::Ptr, Type::Ptr];
         let mut fb = FnBuilder::new(params, vec![Type::I32]);
         let cx_local = 0u32;
-        let frame_val_local = 1u32;
+        let slots_ptr_local = 1u32;
         let input_val_local = 2u32;
         let resume_mode_local = 3u32;
         let out_kind_ptr_local = 4u32;
@@ -858,8 +887,6 @@ impl<'a> NjvmEmitter<'a> {
         let mut scalar_locals = HashMap::new();
         let mut local_frame_slots = HashMap::new();
         let mut next_root_slot = 0u32;
-        let frame_root_slot = next_root_slot;
-        next_root_slot += 1;
         let input_root_slot = next_root_slot;
         next_root_slot += 1;
         let this_root_slot = Some(next_root_slot);
@@ -888,6 +915,7 @@ impl<'a> NjvmEmitter<'a> {
 
         let mut state_ids = Vec::new();
         collect_suspend_states(body, &mut state_ids);
+        let live_at_state = compute_coro_suspend_liveness(func, body);
         let mut resume_labels = HashMap::new();
         for &sid in &state_ids {
             resume_labels.insert(sid, fb.fresh_label());
@@ -899,19 +927,16 @@ impl<'a> NjvmEmitter<'a> {
 
         let s_off = root_slots_off.unwrap();
         let f_off = root_frame_off.unwrap();
-        fb.emit(store(MemType::I64, fb.frame_ptr(s_off + frame_root_slot * 8), lget(frame_val_local), 0, 8));
         fb.emit(store(MemType::I64, fb.frame_ptr(s_off + input_root_slot * 8), lget(input_val_local), 0, 8));
-        for slot in 2..fixed_root_slots {
+        for slot in 1..fixed_root_slots {
             fb.emit(store(MemType::I64, fb.frame_ptr(s_off + slot * 8), c_u64(VAL_UNDEFINED), 0, 8));
         }
         fb.emit_shadow_push(cx_local, f_off, s_off, fixed_root_slots);
 
-        let fn_get_slot = self.mb.fn_coro_get_slot();
         let this_tmp = fb.add_local(Type::U64);
-        fb.emit(call_c_op(
-            fn_get_slot,
-            vec![lget(cx_local), lget(frame_val_local), c_u32(0)],
-            Some(this_tmp),
+        fb.emit(lset(
+            this_tmp,
+            ir_helpers::load_u64(lget(slots_ptr_local), 16),
         ));
         fb.emit(store(
             MemType::I64,
@@ -921,13 +946,14 @@ impl<'a> NjvmEmitter<'a> {
             8,
         ));
 
-        for decl in &func.locals {
+        // Helper closure to reload one local from slots_ptr[1 + fslot]
+        let reload_one_local = |this: &mut Self, fb: &mut FnBuilder, lid: LocalId| {
+            let decl = &func.locals[lid.0 as usize];
             let fslot = local_frame_slots[&decl.id];
             let raw = fb.add_local(Type::U64);
-            fb.emit(call_c_op(
-                fn_get_slot,
-                vec![lget(cx_local), lget(frame_val_local), c_u32(fslot)],
-                Some(raw),
+            fb.emit(lset(
+                raw,
+                ir_helpers::load_u64(lget(slots_ptr_local), (2 + fslot) * 8),
             ));
             if decl.ty == ValType::JsVal {
                 let rslot = jsval_root_slots[&decl.id];
@@ -967,8 +993,8 @@ impl<'a> NjvmEmitter<'a> {
 
                         fb.emit_label(not_smi);
                         let ftmp = fb.add_local(Type::F64);
-                        self.emit_unbox_f64_helper(&mut fb, cx_local, raw, ftmp, st_local, scratch_f64_off, err_label);
-                        let slow_fn = self.mb.fn_to_i32_slow();
+                        this.emit_unbox_f64_helper(fb, cx_local, raw, ftmp, st_local, scratch_f64_off, err_label);
+                        let slow_fn = this.mb.fn_to_i32_slow();
                         if decl.ty == ValType::I32 {
                             fb.emit(call_c_op(slow_fn, vec![lget(ftmp)], Some(lidx)));
                         } else {
@@ -988,7 +1014,7 @@ impl<'a> NjvmEmitter<'a> {
                         fb.emit(lset(lidx, default_zero_expr(ValType::F64)));
                         fb.emit(Op::Jmp { target: done_slot });
                         fb.emit_label(not_undef);
-                        self.emit_unbox_f64_helper(&mut fb, cx_local, raw, lidx, st_local, scratch_f64_off, err_label);
+                        this.emit_unbox_f64_helper(fb, cx_local, raw, lidx, st_local, scratch_f64_off, err_label);
                         fb.emit_label(done_slot);
                     }
                     _ => {
@@ -996,21 +1022,43 @@ impl<'a> NjvmEmitter<'a> {
                     }
                 }
             }
-        }
+        };
 
-        let fn_get_state = self.mb.fn_coro_get_state();
+        // Dispatch on sm_state BEFORE reloading locals so each path only loads live locals.
         let sm_state_local = fb.add_local(Type::U32);
-        fb.emit(call_c_op(
-            fn_get_state,
-            vec![lget(cx_local), lget(frame_val_local)],
-            Some(sm_state_local),
+        fb.emit(lset(
+            sm_state_local,
+            ir_helpers::load_u32(lget(slots_ptr_local), 0),
         ));
+        let start_lbl = fb.fresh_label();
+        let mut state_reload_lbls = Vec::with_capacity(state_ids.len());
         for &sid in &state_ids {
-            let lbl = resume_labels[&sid];
+            let reload_lbl = fb.fresh_label();
+            state_reload_lbls.push((sid, reload_lbl));
             fb.emit(Op::JmpIf {
                 cond: bin(njvm_ir::BinaryOp::Eq, lget(sm_state_local), c_u32(sid), Type::U32),
-                target: lbl,
+                target: reload_lbl,
             });
+        }
+        fb.emit(Op::Jmp { target: start_lbl });
+
+        for (sid, reload_lbl) in state_reload_lbls {
+            fb.emit_label(reload_lbl);
+            if let Some(live_list) = live_at_state.get(&sid) {
+                for &lid in live_list {
+                    reload_one_local(self, &mut fb, lid);
+                }
+            }
+            fb.emit(Op::Jmp { target: resume_labels[&sid] });
+        }
+
+        fb.emit_label(start_lbl);
+        for decl in &func.locals {
+            if decl.is_param {
+                reload_one_local(self, &mut fb, decl.id);
+            } else if let Some(&lidx) = scalar_locals.get(&decl.id) {
+                fb.emit(lset(lidx, default_zero_expr(decl.ty)));
+            }
         }
 
         let mut ctx = FnCtx {
@@ -1048,13 +1096,16 @@ impl<'a> NjvmEmitter<'a> {
             lazy_shadow_frame: false,
             lazy_shadow_param: None,
             coro: Some(CoroResumeCtx {
-                frame_val_local,
+                slots_ptr_local,
                 input_val_local,
                 resume_mode_local,
                 out_kind_local,
                 resume_labels,
                 local_frame_slots,
+                live_at_state,
             }),
+            scalar_iter_results: HashMap::new(),
+            fast_gens: HashMap::new(),
         };
 
         self.emit_stmts(&mut fb, &mut ctx, body)?;
@@ -1263,6 +1314,51 @@ impl<'a> NjvmEmitter<'a> {
         }
         let shadow_push_end = fb.body.len();
 
+        // Analyze non-escaping `r = g.next([arg])` iterator result locals for scalar replacement.
+        let (scalar_iter_results, fast_gens) = if !lazy_shadow_frame {
+            let plan = analyze_scalar_iter_results(self.aot_module, func, body);
+            let mut sir = HashMap::new();
+            let mut fg = HashMap::new();
+            for (gen_lid, target_fid) in plan.gen_targets {
+                if let Some(&resume_idx) = self.coro_resume_indices.get(&target_fid) {
+                    let slots_ptr_local = fb.add_local(Type::Ptr);
+                    let shape_local = fb.add_local(Type::U32);
+                    let epoch_local = fb.add_local(Type::U32);
+                    fb.emit(lset(slots_ptr_local, c_null()));
+                    fb.emit(lset(shape_local, c_u32(0)));
+                    fb.emit(lset(epoch_local, c_u32(0)));
+                    fg.insert(
+                        gen_lid,
+                        FastGenCache {
+                            resume_idx,
+                            slots_ptr_local,
+                            shape_local,
+                            epoch_local,
+                        },
+                    );
+                }
+            }
+            for (res_lid, gen_lid) in plan.result_locals {
+                if fg.contains_key(&gen_lid)
+                    && let Some(&val_root_slot) = jsval_root_slots.get(&res_lid)
+                {
+                    let done_local = fb.add_local(Type::I32);
+                    fb.emit(lset(done_local, c_i32(0)));
+                    sir.insert(
+                        res_lid,
+                        ScalarIterResult {
+                            val_root_slot,
+                            done_local,
+                            gen_local: gen_lid,
+                        },
+                    );
+                }
+            }
+            (sir, fg)
+        } else {
+            (HashMap::new(), HashMap::new())
+        };
+
         // Initialize SoA buffer structs on the stack frame
         for soa in &func.soa_arrays {
             let b = soa_bindings[&soa.id];
@@ -1310,6 +1406,8 @@ impl<'a> NjvmEmitter<'a> {
             lazy_shadow_frame,
             lazy_shadow_param,
             coro: None,
+            scalar_iter_results,
+            fast_gens,
         };
 
         // Emit body statements
@@ -1456,6 +1554,8 @@ impl<'a> NjvmEmitter<'a> {
             lazy_shadow_frame: false,
             lazy_shadow_param: None,
             coro: None,
+            scalar_iter_results: HashMap::new(),
+            fast_gens: HashMap::new(),
         };
 
         self.emit_stmts(&mut fb, &mut ctx, body)?;
@@ -2535,6 +2635,547 @@ fn collect_suspend_states(stmts: &[crate::ir::Stmt], out: &mut Vec<u32>) {
             }
             _ => {}
         }
+    }
+}
+
+/// Computes the set of locals live after each `StmtKind::Suspend` (conservatively
+/// covering loops, switch fallthrough, break/continue, and try/catch/finally).
+fn compute_coro_suspend_liveness(
+    func: &AotFunction,
+    body: &[crate::ir::Stmt],
+) -> HashMap<u32, Vec<LocalId>> {
+    use std::collections::BTreeSet;
+    use crate::ir::{Expr, ExprKind, PropKey, Stmt, StmtKind};
+
+    fn expr_uses(expr: &Expr, live: &mut BTreeSet<LocalId>) {
+        match &expr.kind {
+            ExprKind::Local(id) => {
+                live.insert(*id);
+            }
+            ExprKind::Const(_) | ExprKind::GlobalGet { .. } | ExprKind::UpvalueGet { .. } | ExprKind::This => {}
+            ExprKind::Binary { lhs, rhs, .. } => {
+                expr_uses(rhs, live);
+                expr_uses(lhs, live);
+            }
+            ExprKind::Unary { arg, .. } | ExprKind::Convert { arg, .. } | ExprKind::LenGet { container: arg } | ExprKind::NewTypedArray { arg, .. } => {
+                expr_uses(arg, live);
+            }
+            ExprKind::Select { cond, then_expr, else_expr } => {
+                expr_uses(then_expr, live);
+                expr_uses(else_expr, live);
+                expr_uses(cond, live);
+            }
+            ExprKind::NewObj { values, .. } => {
+                for v in values.iter().rev() { expr_uses(v, live); }
+            }
+            ExprKind::NewArray { elements, .. } => {
+                for e in elements.iter().rev() { expr_uses(e, live); }
+            }
+            ExprKind::PropGet { object, key, .. } => {
+                if let PropKey::Computed(k) = key { expr_uses(k, live); }
+                expr_uses(object, live);
+            }
+            ExprKind::ElemGet { container, index, .. } => {
+                expr_uses(index, live);
+                expr_uses(container, live);
+            }
+            ExprKind::CallDirect { args, .. } | ExprKind::CallAbi { args, .. } => {
+                for a in args.iter().rev() { expr_uses(a, live); }
+            }
+            ExprKind::CallDynamic { callee, this_arg, args, .. } => {
+                for a in args.iter().rev() { expr_uses(a, live); }
+                if let Some(t) = this_arg { expr_uses(t, live); }
+                expr_uses(callee, live);
+            }
+            ExprKind::MakeClosure { captures, .. } => {
+                for c in captures.iter().rev() { expr_uses(c, live); }
+            }
+            ExprKind::ArrayHoCall { array, captures, init, .. } => {
+                if let Some(i) = init { expr_uses(i, live); }
+                for c in captures.iter().rev() { expr_uses(c, live); }
+                expr_uses(array, live);
+            }
+            ExprKind::ArrayPush1 { array, value, .. } => {
+                expr_uses(value, live);
+                expr_uses(array, live);
+            }
+            _ => {}
+        }
+    }
+
+    fn stmts_back(
+        stmts: &[Stmt],
+        live: &mut BTreeSet<LocalId>,
+        out: &mut HashMap<u32, BTreeSet<LocalId>>,
+        all_locals: &BTreeSet<LocalId>,
+        has_unhandled_expr: &mut bool,
+    ) {
+        for stmt in stmts.iter().rev() {
+            stmt_back(stmt, live, out, all_locals, has_unhandled_expr);
+        }
+    }
+
+    fn check_expr(expr: &Expr, live: &mut BTreeSet<LocalId>, all_locals: &BTreeSet<LocalId>, has_unhandled: &mut bool) {
+        match &expr.kind {
+            ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::GlobalGet { .. } | ExprKind::UpvalueGet { .. } | ExprKind::This
+            | ExprKind::Binary { .. } | ExprKind::Unary { .. } | ExprKind::Convert { .. } | ExprKind::LenGet { .. }
+            | ExprKind::NewTypedArray { .. } | ExprKind::Select { .. } | ExprKind::NewObj { .. } | ExprKind::NewArray { .. }
+            | ExprKind::PropGet { .. } | ExprKind::ElemGet { .. } | ExprKind::CallDirect { .. } | ExprKind::CallAbi { .. }
+            | ExprKind::CallDynamic { .. } | ExprKind::MakeClosure { .. } | ExprKind::ArrayHoCall { .. } | ExprKind::ArrayPush1 { .. } => {
+                expr_uses(expr, live);
+            }
+            _ => {
+                *has_unhandled = true;
+                live.extend(all_locals.iter().copied());
+            }
+        }
+    }
+
+    fn stmt_back(
+        stmt: &Stmt,
+        live: &mut BTreeSet<LocalId>,
+        out: &mut HashMap<u32, BTreeSet<LocalId>>,
+        all_locals: &BTreeSet<LocalId>,
+        has_unhandled: &mut bool,
+    ) {
+        match &stmt.kind {
+            StmtKind::Expr(e) => check_expr(e, live, all_locals, has_unhandled),
+            StmtKind::AssignLocal { local, value } => {
+                live.remove(local);
+                check_expr(value, live, all_locals, has_unhandled);
+            }
+            StmtKind::AssignGlobal { value, .. } | StmtKind::AssignUpvalue { value, .. } | StmtKind::Throw { value, .. } => {
+                check_expr(value, live, all_locals, has_unhandled);
+            }
+            StmtKind::PropSet { object, key, value, .. } => {
+                check_expr(value, live, all_locals, has_unhandled);
+                if let PropKey::Computed(k) = key { check_expr(k, live, all_locals, has_unhandled); }
+                check_expr(object, live, all_locals, has_unhandled);
+            }
+            StmtKind::ElemSet { container, index, value, .. } => {
+                check_expr(value, live, all_locals, has_unhandled);
+                check_expr(index, live, all_locals, has_unhandled);
+                check_expr(container, live, all_locals, has_unhandled);
+            }
+            StmtKind::SoaSet { index, value, .. } => {
+                check_expr(value, live, all_locals, has_unhandled);
+                check_expr(index, live, all_locals, has_unhandled);
+            }
+            StmtKind::Block { body, .. } => stmts_back(body, live, out, all_locals, has_unhandled),
+            StmtKind::If { cond, then_body, else_body } => {
+                let mut tl = live.clone();
+                stmts_back(then_body, &mut tl, out, all_locals, has_unhandled);
+                let mut el = live.clone();
+                if let Some(eb) = else_body {
+                    stmts_back(eb, &mut el, out, all_locals, has_unhandled);
+                }
+                live.clear();
+                live.extend(tl);
+                live.extend(el);
+                check_expr(cond, live, all_locals, has_unhandled);
+            }
+            StmtKind::Loop { cond, update, body, .. } => {
+                let after_loop = live.clone();
+                let mut header_live = after_loop.clone();
+                loop {
+                    let prev = header_live.clone();
+                    let mut iter_live = header_live.clone();
+                    iter_live.extend(after_loop.iter().copied());
+                    if let Some(u) = update {
+                        stmts_back(u, &mut iter_live, out, all_locals, has_unhandled);
+                    }
+                    stmts_back(body, &mut iter_live, out, all_locals, has_unhandled);
+                    if let Some(c) = cond {
+                        check_expr(c, &mut iter_live, all_locals, has_unhandled);
+                    }
+                    header_live.extend(iter_live);
+                    if header_live == prev { break; }
+                }
+                *live = header_live;
+            }
+            StmtKind::Switch { subject, cases, default_body, .. } => {
+                let after = live.clone();
+                let mut merged = after.clone();
+                if let Some(db) = default_body {
+                    let mut dl = after.clone();
+                    stmts_back(db, &mut dl, out, all_locals, has_unhandled);
+                    merged.extend(dl);
+                }
+                let mut ft = after;
+                for c in cases.iter().rev() {
+                    let mut cl = ft.clone();
+                    stmts_back(&c.body, &mut cl, out, all_locals, has_unhandled);
+                    check_expr(&c.test, &mut cl, all_locals, has_unhandled);
+                    merged.extend(cl.iter().copied());
+                    ft = cl;
+                }
+                *live = merged;
+                check_expr(subject, live, all_locals, has_unhandled);
+            }
+            StmtKind::Break { .. } | StmtKind::Continue { .. } => {
+                // Conservatively keep all locals live across arbitrary break/continue
+                live.extend(all_locals.iter().copied());
+            }
+            StmtKind::Return { value } => {
+                live.clear();
+                if let Some(v) = value { check_expr(v, live, all_locals, has_unhandled); }
+            }
+            StmtKind::Try { try_body, catch_local, catch_body, finally_body } => {
+                if let Some(fb) = finally_body {
+                    stmts_back(fb, live, out, all_locals, has_unhandled);
+                }
+                let mut catch_live = live.clone();
+                if let Some(cb) = catch_body {
+                    stmts_back(cb, &mut catch_live, out, all_locals, has_unhandled);
+                }
+                if let Some(cl) = catch_local { catch_live.remove(cl); }
+                let mut try_live = live.clone();
+                try_live.extend(catch_live.iter().copied());
+                stmts_back(try_body, &mut try_live, out, all_locals, has_unhandled);
+                *live = try_live;
+            }
+            StmtKind::Suspend { value, result_local, state_id, .. } => {
+                live.remove(result_local);
+                out.entry(*state_id).or_default().extend(live.iter().copied());
+                check_expr(value, live, all_locals, has_unhandled);
+            }
+        }
+    }
+
+    let all_locals: BTreeSet<LocalId> = func.locals.iter().map(|d| d.id).collect();
+    let mut out: HashMap<u32, BTreeSet<LocalId>> = HashMap::new();
+    let mut live: BTreeSet<LocalId> = BTreeSet::new();
+    let mut has_unhandled = false;
+    stmts_back(body, &mut live, &mut out, &all_locals, &mut has_unhandled);
+
+    if has_unhandled {
+        let all_vec: Vec<LocalId> = all_locals.into_iter().collect();
+        let mut state_ids = Vec::new();
+        collect_suspend_states(body, &mut state_ids);
+        return state_ids.into_iter().map(|sid| (sid, all_vec.clone())).collect();
+    }
+    out.into_iter().map(|(k, v)| (k, v.into_iter().collect())).collect()
+}
+
+struct ScalarIterPlan {
+    gen_targets: HashMap<LocalId, crate::ir::FuncId>,
+    result_locals: HashMap<LocalId, LocalId>,
+}
+
+/// Finds non-escaping iterator result locals `r` that are only assigned `g.next([arg])`
+/// (where `g` is created from a known compiled AOT generator function) and only read
+/// via `r.value` and `r.done`.
+fn analyze_scalar_iter_results(
+    module: &AotModule,
+    func: &AotFunction,
+    body: &[crate::ir::Stmt],
+) -> ScalarIterPlan {
+    use crate::ir::{Expr, ExprKind, PropKey, Stmt, StmtKind, StringId};
+    use crate::module::CoroutineKind;
+
+    // 1. Collect top-level global names bound to compiled Generator functions.
+    let mut global_gens: HashMap<StringId, crate::ir::FuncId> = HashMap::new();
+    if let Some(entry_id) = module.entry_function
+        && let Some(entry_fn) = module.functions.get(entry_id.0 as usize)
+        && let FunctionLowering::Compiled { body: entry_body, .. } = &entry_fn.lowering
+    {
+        for s in entry_body {
+            if let StmtKind::AssignGlobal { name, value, .. } = &s.kind
+                && let ExprKind::MakeClosure { func: target_fid, captures, .. } = &value.kind
+                && captures.is_empty()
+                && let Some(tf) = module.functions.get(target_fid.0 as usize)
+                && tf.is_compiled()
+                && tf.coroutine == CoroutineKind::Generator
+            {
+                global_gens.insert(*name, *target_fid);
+            }
+        }
+    }
+    if global_gens.is_empty() {
+        return ScalarIterPlan {
+            gen_targets: HashMap::new(),
+            result_locals: HashMap::new(),
+        };
+    }
+
+    let next_sid = module.strings.iter().position(|s| s == "next").map(|i| StringId(i as u32));
+    let val_sid = module.strings.iter().position(|s| s == "value").map(|i| StringId(i as u32));
+    let done_sid = module.strings.iter().position(|s| s == "done").map(|i| StringId(i as u32));
+    let Some(next_sid) = next_sid else {
+        return ScalarIterPlan {
+            gen_targets: HashMap::new(),
+            result_locals: HashMap::new(),
+        };
+    };
+
+    // 2. Find local variables assigned a call to a known generator function.
+    let mut gen_targets: HashMap<LocalId, crate::ir::FuncId> = HashMap::new();
+    fn collect_gen_locals(
+        stmts: &[Stmt],
+        global_gens: &HashMap<StringId, crate::ir::FuncId>,
+        out: &mut HashMap<LocalId, crate::ir::FuncId>,
+    ) {
+        for s in stmts {
+            match &s.kind {
+                StmtKind::AssignLocal { local, value } => {
+                    if let ExprKind::CallDynamic { callee, is_new: false, .. } = &value.kind
+                        && let ExprKind::GlobalGet { name } = callee.kind
+                        && let Some(&fid) = global_gens.get(&name)
+                    {
+                        out.insert(*local, fid);
+                    }
+                }
+                StmtKind::Block { body, .. } => collect_gen_locals(body, global_gens, out),
+                StmtKind::If { then_body, else_body, .. } => {
+                    collect_gen_locals(then_body, global_gens, out);
+                    if let Some(eb) = else_body { collect_gen_locals(eb, global_gens, out); }
+                }
+                StmtKind::Loop { body, update, .. } => {
+                    collect_gen_locals(body, global_gens, out);
+                    if let Some(u) = update { collect_gen_locals(u, global_gens, out); }
+                }
+                StmtKind::Switch { cases, default_body, .. } => {
+                    for c in cases { collect_gen_locals(&c.body, global_gens, out); }
+                    if let Some(d) = default_body { collect_gen_locals(d, global_gens, out); }
+                }
+                StmtKind::Try { try_body, catch_body, finally_body, .. } => {
+                    collect_gen_locals(try_body, global_gens, out);
+                    if let Some(cb) = catch_body { collect_gen_locals(cb, global_gens, out); }
+                    if let Some(fb) = finally_body { collect_gen_locals(fb, global_gens, out); }
+                }
+                _ => {}
+            }
+        }
+    }
+    collect_gen_locals(body, &global_gens, &mut gen_targets);
+    if gen_targets.is_empty() {
+        return ScalarIterPlan {
+            gen_targets,
+            result_locals: HashMap::new(),
+        };
+    }
+
+    // 3. Check every local's defs and uses to find non-escaping iterator results.
+    #[derive(Default)]
+    struct ResUsage {
+        gen_local: Option<LocalId>,
+        valid_defs: usize,
+        invalid_defs: usize,
+        valid_uses: usize,
+        invalid_uses: usize,
+    }
+
+    fn match_gen_next(e: &Expr, next_sid: StringId, gen_targets: &HashMap<LocalId, crate::ir::FuncId>) -> Option<LocalId> {
+        let ExprKind::CallDynamic {
+            callee,
+            this_arg: Some(this_e),
+            args,
+            is_new: false,
+            ..
+        } = &e.kind
+        else {
+            return None;
+        };
+        if args.len() > 1 {
+            return None;
+        }
+        let ExprKind::Local(this_lid) = this_e.kind else {
+            return None;
+        };
+        if !gen_targets.contains_key(&this_lid) {
+            return None;
+        }
+        if let ExprKind::PropGet {
+            object,
+            key: PropKey::Named(sid),
+            ..
+        } = &callee.kind
+            && *sid == next_sid
+            && matches!(object.kind, ExprKind::Local(obj_lid) if obj_lid == this_lid)
+        {
+            return Some(this_lid);
+        }
+        None
+    }
+
+    fn scan_expr(
+        e: &Expr,
+        val_sid: Option<StringId>,
+        done_sid: Option<StringId>,
+        usage: &mut HashMap<LocalId, ResUsage>,
+    ) {
+        match &e.kind {
+            ExprKind::PropGet {
+                object,
+                key: PropKey::Named(sid),
+                ..
+            } if (Some(*sid) == val_sid || Some(*sid) == done_sid) => {
+                if let ExprKind::Local(lid) = object.kind {
+                    usage.entry(lid).or_default().valid_uses += 1;
+                    return;
+                }
+                scan_expr(object, val_sid, done_sid, usage);
+            }
+            ExprKind::Local(lid) => {
+                usage.entry(*lid).or_default().invalid_uses += 1;
+            }
+            ExprKind::Const(_) | ExprKind::This | ExprKind::GlobalGet { .. } | ExprKind::UpvalueGet { .. }
+            | ExprKind::SoaReset { .. } | ExprKind::SoaLen { .. } => {}
+            ExprKind::Unary { arg, .. } | ExprKind::Convert { arg, .. } | ExprKind::LenGet { container: arg }
+            | ExprKind::NewTypedArray { arg, .. } | ExprKind::NumStrLen { value: arg, .. }
+            | ExprKind::SoaGet { index: arg, .. } => scan_expr(arg, val_sid, done_sid, usage),
+            ExprKind::Binary { lhs, rhs, .. } | ExprKind::ElemGet { container: lhs, index: rhs, .. }
+            | ExprKind::ArrayPush1 { array: lhs, value: rhs, .. } | ExprKind::StrCharCodeAt { string: lhs, index: rhs, .. }
+            | ExprKind::RawMemLoad { ptr: lhs, offset: rhs, .. } | ExprKind::NumStrCharCodeAt { value: lhs, index: rhs, .. } => {
+                scan_expr(lhs, val_sid, done_sid, usage);
+                scan_expr(rhs, val_sid, done_sid, usage);
+            }
+            ExprKind::Select { cond, then_expr, else_expr }
+            | ExprKind::RawMemStore { ptr: cond, offset: then_expr, value: else_expr, .. } => {
+                scan_expr(cond, val_sid, done_sid, usage);
+                scan_expr(then_expr, val_sid, done_sid, usage);
+                scan_expr(else_expr, val_sid, done_sid, usage);
+            }
+            ExprKind::PropGet { object, key, .. } => {
+                scan_expr(object, val_sid, done_sid, usage);
+                if let PropKey::Computed(k) = key { scan_expr(k, val_sid, done_sid, usage); }
+            }
+            ExprKind::CallDirect { args, .. } | ExprKind::CallAbi { args, .. }
+            | ExprKind::NewObj { values: args, .. } | ExprKind::NewArray { elements: args, .. }
+            | ExprKind::MakeClosure { captures: args, .. } | ExprKind::SoaPush { fields: args, .. } => {
+                for a in args { scan_expr(a, val_sid, done_sid, usage); }
+            }
+            ExprKind::CallDynamic { callee, this_arg, args, .. } => {
+                scan_expr(callee, val_sid, done_sid, usage);
+                if let Some(t) = this_arg { scan_expr(t, val_sid, done_sid, usage); }
+                for a in args { scan_expr(a, val_sid, done_sid, usage); }
+            }
+            ExprKind::ArrayHoCall { array, captures, init, .. } => {
+                scan_expr(array, val_sid, done_sid, usage);
+                for c in captures { scan_expr(c, val_sid, done_sid, usage); }
+                if let Some(i) = init { scan_expr(i, val_sid, done_sid, usage); }
+            }
+            ExprKind::ArrayFilterMapReduce { array, filter_caps, map_caps, reduce_caps, init, .. } => {
+                scan_expr(array, val_sid, done_sid, usage);
+                for c in filter_caps.iter().chain(map_caps.iter()).chain(reduce_caps.iter()) {
+                    scan_expr(c, val_sid, done_sid, usage);
+                }
+                scan_expr(init, val_sid, done_sid, usage);
+            }
+            ExprKind::ArrayFilterLen { array, filter_caps, .. } => {
+                scan_expr(array, val_sid, done_sid, usage);
+                for c in filter_caps { scan_expr(c, val_sid, done_sid, usage); }
+            }
+        }
+    }
+
+    fn scan_stmts(
+        stmts: &[Stmt],
+        next_sid: StringId,
+        val_sid: Option<StringId>,
+        done_sid: Option<StringId>,
+        gen_targets: &HashMap<LocalId, crate::ir::FuncId>,
+        usage: &mut HashMap<LocalId, ResUsage>,
+    ) {
+        for s in stmts {
+            match &s.kind {
+                StmtKind::AssignLocal { local, value } => {
+                    if let Some(glid) = match_gen_next(value, next_sid, gen_targets) {
+                        let u = usage.entry(*local).or_default();
+                        match u.gen_local {
+                            None => { u.gen_local = Some(glid); u.valid_defs += 1; }
+                            Some(prev) if prev == glid => { u.valid_defs += 1; }
+                            Some(_) => { u.invalid_defs += 1; }
+                        }
+                        // Still scan args of g.next(arg) for uses of other locals
+                        if let ExprKind::CallDynamic { args, .. } = &value.kind {
+                            for a in args { scan_expr(a, val_sid, done_sid, usage); }
+                        }
+                    } else {
+                        usage.entry(*local).or_default().invalid_defs += 1;
+                        scan_expr(value, val_sid, done_sid, usage);
+                    }
+                }
+                StmtKind::Expr(e) | StmtKind::Throw { value: e, .. }
+                | StmtKind::AssignUpvalue { value: e, .. } | StmtKind::AssignGlobal { value: e, .. } => {
+                    scan_expr(e, val_sid, done_sid, usage);
+                }
+                StmtKind::Return { value } => {
+                    if let Some(e) = value { scan_expr(e, val_sid, done_sid, usage); }
+                }
+                StmtKind::Break { .. } | StmtKind::Continue { .. } => {}
+                StmtKind::Block { body, .. } => scan_stmts(body, next_sid, val_sid, done_sid, gen_targets, usage),
+                StmtKind::If { cond, then_body, else_body } => {
+                    scan_expr(cond, val_sid, done_sid, usage);
+                    scan_stmts(then_body, next_sid, val_sid, done_sid, gen_targets, usage);
+                    if let Some(eb) = else_body {
+                        scan_stmts(eb, next_sid, val_sid, done_sid, gen_targets, usage);
+                    }
+                }
+                StmtKind::Loop { cond, body, update, .. } => {
+                    if let Some(c) = cond { scan_expr(c, val_sid, done_sid, usage); }
+                    scan_stmts(body, next_sid, val_sid, done_sid, gen_targets, usage);
+                    if let Some(u) = update { scan_stmts(u, next_sid, val_sid, done_sid, gen_targets, usage); }
+                }
+                StmtKind::Switch { subject, cases, default_body, .. } => {
+                    scan_expr(subject, val_sid, done_sid, usage);
+                    for c in cases {
+                        scan_expr(&c.test, val_sid, done_sid, usage);
+                        scan_stmts(&c.body, next_sid, val_sid, done_sid, gen_targets, usage);
+                    }
+                    if let Some(d) = default_body {
+                        scan_stmts(d, next_sid, val_sid, done_sid, gen_targets, usage);
+                    }
+                }
+                StmtKind::Try { try_body, catch_local, catch_body, finally_body } => {
+                    if let Some(cl) = catch_local { usage.entry(*cl).or_default().invalid_defs += 1; }
+                    scan_stmts(try_body, next_sid, val_sid, done_sid, gen_targets, usage);
+                    if let Some(cb) = catch_body { scan_stmts(cb, next_sid, val_sid, done_sid, gen_targets, usage); }
+                    if let Some(fb) = finally_body { scan_stmts(fb, next_sid, val_sid, done_sid, gen_targets, usage); }
+                }
+                StmtKind::PropSet { object, key, value, .. } => {
+                    scan_expr(object, val_sid, done_sid, usage);
+                    if let PropKey::Computed(k) = key { scan_expr(k, val_sid, done_sid, usage); }
+                    scan_expr(value, val_sid, done_sid, usage);
+                }
+                StmtKind::ElemSet { container, index, value, .. } => {
+                    scan_expr(container, val_sid, done_sid, usage);
+                    scan_expr(index, val_sid, done_sid, usage);
+                    scan_expr(value, val_sid, done_sid, usage);
+                }
+                StmtKind::SoaSet { index, value, .. } => {
+                    scan_expr(index, val_sid, done_sid, usage);
+                    scan_expr(value, val_sid, done_sid, usage);
+                }
+                StmtKind::Suspend { value, result_local, .. } => {
+                    usage.entry(*result_local).or_default().invalid_defs += 1;
+                    scan_expr(value, val_sid, done_sid, usage);
+                }
+            }
+        }
+    }
+
+    let mut usage: HashMap<LocalId, ResUsage> = HashMap::new();
+    scan_stmts(body, next_sid, val_sid, done_sid, &gen_targets, &mut usage);
+
+    let mut result_locals = HashMap::new();
+    for decl in &func.locals {
+        if decl.is_param || decl.ty != ValType::JsVal {
+            continue;
+        }
+        if let Some(u) = usage.get(&decl.id)
+            && u.valid_defs > 0
+            && u.invalid_defs == 0
+            && u.valid_uses > 0
+            && u.invalid_uses == 0
+            && let Some(glid) = u.gen_local
+        {
+            result_locals.insert(decl.id, glid);
+        }
+    }
+    ScalarIterPlan {
+        gen_targets,
+        result_locals,
     }
 }
 

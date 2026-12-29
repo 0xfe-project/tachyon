@@ -150,6 +150,8 @@ pub struct AotHeapView {
     pub str_char_code_at_slot: u32,
     pub _str_pad: u32,
     pub str_char_code_at_fn: u64,
+    pub proto_epoch: u32,
+    pub _proto_pad: u32,
 }
 
 // Weak, direct-mapped cache. A sweep clears it before any object ID can be reused.
@@ -202,6 +204,8 @@ impl Default for AotHeapViewCell {
                 str_char_code_at_slot: 0,
                 _str_pad: 0,
                 str_char_code_at_fn: 0,
+                proto_epoch: 1,
+                _proto_pad: 0,
             })),
         }
     }
@@ -339,12 +343,32 @@ impl AotHeapViewCell {
     }
 
     #[inline]
+    pub(crate) fn bump_proto_epoch(&self) {
+        unsafe {
+            let v = &mut *self.view.get();
+            v.proto_epoch = v.proto_epoch.wrapping_add(1);
+            if v.proto_epoch == 0 {
+                v.proto_epoch = 1;
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) fn proto_epoch(&self) -> u32 {
+        unsafe { (*self.view.get()).proto_epoch }
+    }
+
+    #[inline]
     pub(crate) fn bump_shape_epoch(&self) {
         unsafe {
             let v = &mut *self.view.get();
             v.shape_epoch = v.shape_epoch.wrapping_add(1);
             if v.shape_epoch == 0 {
                 v.shape_epoch = 1;
+            }
+            v.proto_epoch = v.proto_epoch.wrapping_add(1);
+            if v.proto_epoch == 0 {
+                v.proto_epoch = 1;
             }
             v.default_array_shape = u32::MAX;
             v.str_proto_id = u32::MAX;
@@ -559,6 +583,7 @@ const _: () = {
     assert!(offset_of!(AotHeapView, str_proto_id) == 68);
     assert!(offset_of!(AotHeapView, str_char_code_at_slot) == 72);
     assert!(offset_of!(AotHeapView, str_char_code_at_fn) == 80);
+    assert!(offset_of!(AotHeapView, proto_epoch) == 88);
 };
 
 impl Drop for AotCx<'_> {
@@ -590,7 +615,7 @@ pub const AOT_RESUME_THROW: u32 = 3;
 /// state machine resume function.
 pub type AotSuspendResumeFn = unsafe extern "C" fn(
     cx: *mut core::ffi::c_void,
-    frame_val: u64,
+    slots_ptr: *mut u64,
     input_val: u64,
     resume_mode: u32,
     out_kind: *mut u32,
@@ -759,12 +784,23 @@ pub(crate) fn call_aot_suspend_resume(
 ) -> (u32, Result<Value, Throw>) {
     let mut out_kind: u32 = AOT_SUSPEND_COMPLETED;
     let mut out_bits: u64 = Value::UNDEFINED.bits();
+    // Root the coroutine activation record for the duration of the native resume call
+    // so its internal slots buffer stays live and unmoved across any GC.
+    let root_mark = cx.heap.roots().mark();
+    cx.heap.roots().push(Value::object(record));
+    let slots_ptr = unsafe {
+        cx.heap
+            .internal_mut(record)
+            .slots
+            .as_mut_ptr()
+            .add(crate::heap::object::FRAME_SLOTS) as *mut u64
+    };
     let (status, exc) = {
         let mut aot_cx = AotCx::new(NativeCx::from_cx(cx));
         let st = unsafe {
             resume_fn(
                 (&mut aot_cx as *mut AotCx<'_>).cast(),
-                Value::object(record).bits(),
+                slots_ptr,
                 input.bits(),
                 resume_mode,
                 &mut out_kind,
@@ -773,6 +809,7 @@ pub(crate) fn call_aot_suspend_resume(
         };
         (st, aot_cx.take_exception())
     };
+    cx.heap.roots().truncate(root_mark);
     if status == AotStatus::Threw as i32 || out_kind == AOT_SUSPEND_THREW {
         let err = exc.unwrap_or_else(|| Value::from_bits(out_bits));
         (AOT_SUSPEND_THREW, Err(Throw(err)))

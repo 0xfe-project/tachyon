@@ -901,7 +901,12 @@ impl Heap {
         });
         values.finish_sweep();
         freed += self.payloads.functions.sweep(|_, _| {});
-        freed += self.payloads.internals.sweep(|_, _| {});
+        let free_slot_vecs = &mut self.free_slot_vecs;
+        freed += self.payloads.internals.sweep(|_, internal| {
+            if free_slot_vecs.len() < 64 && internal.slots.capacity() > 0 && internal.slots.capacity() <= 32 {
+                free_slot_vecs.push(internal.slots);
+            }
+        });
         let freed_shapes = self.shapes.sweep(|_, _| {});
         if freed_shapes > 0 {
             self.aot_view.bump_shape_epoch();

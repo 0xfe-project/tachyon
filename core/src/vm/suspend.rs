@@ -46,17 +46,27 @@ pub(crate) enum Resumption {
 }
 
 pub(crate) fn state(cx: &Cx<'_>, object: ObjectId) -> u8 {
-    match &cx.heap.internal(object).data {
+    let internal = cx.heap.internal(object);
+    match &internal.data {
         InternalData::Frame(saved) => saved.state,
-        InternalData::AotFrame(saved) => saved.state,
+        InternalData::AotFrame(_) => internal
+            .slots
+            .get(FRAME_SLOTS + 1)
+            .map_or(COMPLETED, |v| (v.bits() as u32) as u8),
         _ => COMPLETED,
     }
 }
 
 pub(crate) fn set_state(cx: &mut Cx<'_>, object: ObjectId, state: u8) {
-    match &mut cx.heap.internal_mut(object).data {
+    let internal = cx.heap.internal_mut(object);
+    match &mut internal.data {
         InternalData::Frame(saved) => saved.state = state,
-        InternalData::AotFrame(saved) => saved.state = state,
+        InternalData::AotFrame(saved) => {
+            saved.state = state;
+            if FRAME_SLOTS + 1 < internal.slots.len() {
+                internal.slots[FRAME_SLOTS + 1] = Value::int32(state as i32);
+            }
+        }
         _ => {}
     }
 }
@@ -301,20 +311,22 @@ pub(crate) fn create_aot_activation(
             }
             _ => return Err(error::type_error(cx, "invalid AOT coroutine kind")),
         };
-        let total = FRAME_SLOTS + slot_count.max(init_slots.len());
-        let mut slots = Vec::with_capacity(total);
+        let total = FRAME_SLOTS + 2 + slot_count.max(init_slots.len());
+        let mut slots = cx.heap.take_slot_vec(total);
         slots.push(callee.map_or(Value::UNDEFINED, Value::object)); // slot 0: callee function
-        slots.push(aux);              // slot 1: promise (async) or queue (async-gen)
+        slots.push(aux);                      // slot 1: promise (async) or queue (async-gen)
+        slots.push(Value::int32(0));          // slot 2 (slots_ptr[0]): sm_state as GC-safe SMI
+        slots.push(Value::int32(START as i32)); // slot 3 (slots_ptr[1]): lifecycle state as GC-safe SMI
         slots.extend_from_slice(init_slots);
         slots.resize(total, Value::UNDEFINED);
         let record = cx
             .heap
-            .alloc_internal(
+            .alloc_internal_vec(
                 ObjectKind::Builtin,
                 tag,
                 Some(prototype),
                 0,
-                &slots,
+                slots,
                 InternalData::AotFrame(SavedAotFrame {
                     resume_fn,
                     sm_state: 0,
@@ -336,11 +348,21 @@ pub(crate) fn create_aot_activation(
 
 pub(crate) fn complete(cx: &mut Cx<'_>, record: ObjectId) {
     let internal = cx.heap.internal_mut(record);
-    internal.slots.truncate(FRAME_SLOTS);
     match &mut internal.data {
-        InternalData::Frame(saved) => saved.state = COMPLETED,
-        InternalData::AotFrame(saved) => saved.state = COMPLETED,
-        _ => {}
+        InternalData::Frame(saved) => {
+            internal.slots.truncate(FRAME_SLOTS);
+            saved.state = COMPLETED;
+        }
+        InternalData::AotFrame(saved) => {
+            internal.slots.truncate(FRAME_SLOTS + 2);
+            if FRAME_SLOTS + 1 < internal.slots.len() {
+                internal.slots[FRAME_SLOTS + 1] = Value::int32(COMPLETED as i32);
+            }
+            saved.state = COMPLETED;
+        }
+        _ => {
+            internal.slots.truncate(FRAME_SLOTS);
+        }
     }
 }
 
@@ -415,20 +437,32 @@ pub(super) fn await_value(cx: &mut Cx<'_>, value: Value) -> Result<(), Throw> {
         .active
         .last()
         .expect("an active async activation");
-    let constructor = Value::object(cx.realm.intrinsic(Intrinsic::Promise));
+    // Fast path 1: non-object primitives cannot be promises or thenables;
+    // PromiseResolve(%Promise%, value) + PerformPromiseThen is observationally
+    // identical to directly enqueuing the fulfilled AwaitResume microtask.
+    if value.as_object().is_none() {
+        cx.heap.jobs.push_back(jobs::Job::AwaitResume {
+            record,
+            argument: value,
+            rejected: false,
+        });
+        return Ok(());
+    }
+    let intrinsic_promise = cx.realm.intrinsic(Intrinsic::Promise);
+    // Fast path 2: genuine intrinsic Promise -> attach AwaitResume directly without PromiseReaction.
+    if jobs::is_promise(cx, value) {
+        let promise = value.as_object().unwrap();
+        if jobs::is_intrinsic_promise_constructor(cx, promise, intrinsic_promise)? {
+            return jobs::await_promise(cx, promise, record);
+        }
+    }
+    let constructor = Value::object(intrinsic_promise);
     let mark = cx.heap.roots().mark();
     let result = (|| {
         let promise = jobs::promise_resolve(cx, constructor, value)?;
         cx.heap.roots().push(promise);
         let promise = promise.as_object().expect("a promise");
-        jobs::perform_then(
-            cx,
-            promise,
-            Value::UNDEFINED,
-            Value::UNDEFINED,
-            None,
-            Value::object(record),
-        )
+        jobs::await_promise(cx, promise, record)
     })();
     cx.heap.roots().truncate(mark);
     result

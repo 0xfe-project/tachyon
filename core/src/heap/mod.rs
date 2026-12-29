@@ -189,6 +189,8 @@ pub struct Heap {
     pub(crate) arguments_shapes: [Option<ShapeId>; 2],
     /// The job queue: roots until each runs.
     pub(crate) jobs: alloc::collections::VecDeque<crate::vm::jobs::Job>,
+    /// Small recycled slot buffers from swept Internal records (capped to avoid unbounded retention).
+    pub(crate) free_slot_vecs: Vec<Vec<Value>>,
 }
 
 /// How long an atom [`Heap::intern`] returns is kept. Atoms are otherwise
@@ -256,6 +258,7 @@ impl Heap {
             pending_closure_shapes: [None; CLOSURE_SHAPES],
             arguments_shapes: [None; 2],
             jobs: alloc::collections::VecDeque::new(),
+            free_slot_vecs: Vec::new(),
         };
         let cell = heap
             .cells
@@ -288,6 +291,11 @@ impl Heap {
     #[inline]
     pub fn shape_epoch(&self) -> u32 {
         self.aot_view.shape_epoch()
+    }
+
+    #[inline]
+    pub fn proto_epoch(&self) -> u32 {
+        self.aot_view.proto_epoch()
     }
 
     #[inline]
@@ -563,9 +571,6 @@ impl Heap {
         extra_flags: u8,
     ) -> Result<ObjectId, HeapError> {
         debug_assert!(kind.has_internal());
-        let mut keep = Vec::with_capacity(slots.len() + 1);
-        keep.push(prototype.map_or(Value::UNDEFINED, Value::object));
-        keep.extend_from_slice(slots);
         let need = Need {
             objects: 1,
             shapes: 1,
@@ -574,13 +579,25 @@ impl Heap {
             extra: slots.len() * 8,
             ..Need::default()
         };
-        self.safepoint(&need, &keep)?;
+        if slots.len() < 16 {
+            let mut keep_buf = [Value::UNDEFINED; 16];
+            keep_buf[0] = prototype.map_or(Value::UNDEFINED, Value::object);
+            keep_buf[1..1 + slots.len()].copy_from_slice(slots);
+            self.safepoint(&need, &keep_buf[..1 + slots.len()])?;
+        } else {
+            let mut keep = Vec::with_capacity(slots.len() + 1);
+            keep.push(prototype.map_or(Value::UNDEFINED, Value::object));
+            keep.extend_from_slice(slots);
+            self.safepoint(&need, &keep)?;
+        }
         let shape = self.root_shape(prototype, kind);
         let range = self.values.alloc_slots(slot_capacity, &mut self.gc.room);
+        let mut owned_slots = self.take_slot_vec(slots.len());
+        owned_slots.extend_from_slice(slots);
         let payload = self.payloads.internals.alloc(
             Internal {
                 tag,
-                slots: slots.to_vec(),
+                slots: owned_slots,
                 data,
             },
             &mut self.gc.room,
@@ -596,6 +613,75 @@ impl Heap {
         let id = ObjectId(self.objects.alloc(header, &mut self.gc.room));
         self.sync_aot_view();
         Ok(id)
+    }
+
+    /// Same as `alloc_internal` but takes ownership of `slots` to avoid cloning it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn alloc_internal_vec(
+        &mut self,
+        kind: ObjectKind,
+        tag: InternalTag,
+        prototype: Option<ObjectId>,
+        slot_capacity: u32,
+        slots: Vec<Value>,
+        data: InternalData,
+        extra_flags: u8,
+    ) -> Result<ObjectId, HeapError> {
+        debug_assert!(kind.has_internal());
+        let need = Need {
+            objects: 1,
+            shapes: 1,
+            internals: 1,
+            values: [slot_capacity, 0],
+            extra: slots.len() * 8,
+            ..Need::default()
+        };
+        if slots.len() < 16 {
+            let mut keep_buf = [Value::UNDEFINED; 16];
+            keep_buf[0] = prototype.map_or(Value::UNDEFINED, Value::object);
+            keep_buf[1..1 + slots.len()].copy_from_slice(&slots);
+            self.safepoint(&need, &keep_buf[..1 + slots.len()])?;
+        } else {
+            let mut keep = Vec::with_capacity(slots.len() + 1);
+            keep.push(prototype.map_or(Value::UNDEFINED, Value::object));
+            keep.extend_from_slice(&slots);
+            self.safepoint(&need, &keep)?;
+        }
+        let shape = self.root_shape(prototype, kind);
+        let range = self.values.alloc_slots(slot_capacity, &mut self.gc.room);
+        let payload = self.payloads.internals.alloc(
+            Internal {
+                tag,
+                slots,
+                data,
+            },
+            &mut self.gc.room,
+        );
+        let header = ObjectHeader::new(
+            kind,
+            shape,
+            range,
+            Range::EMPTY,
+            payload,
+            flags::EXTENSIBLE | extra_flags,
+        );
+        let id = ObjectId(self.objects.alloc(header, &mut self.gc.room));
+        self.sync_aot_view();
+        Ok(id)
+    }
+
+    /// Takes a recycled slot vector (cleared) if available, else allocates one with `cap`.
+    #[inline]
+    pub(crate) fn take_slot_vec(&mut self, cap: usize) -> Vec<Value> {
+        if let Some(mut v) = self.free_slot_vecs.pop() {
+            v.clear();
+            if v.capacity() < cap {
+                v.reserve(cap - v.capacity());
+            }
+            v
+        } else {
+            Vec::with_capacity(cap)
+        }
     }
 
     /// The internal record of an object of a kind with internal slots.

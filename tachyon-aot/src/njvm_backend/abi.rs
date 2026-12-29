@@ -77,6 +77,7 @@ pub(super) const HV_STRINGS_LEN: u32 = 64;
 pub(super) const HV_STR_PROTO_ID: u32 = 68;
 pub(super) const HV_STR_CHAR_CODE_AT_SLOT: u32 = 72;
 pub(super) const HV_STR_CHAR_CODE_AT_FN: u32 = 80;
+pub(super) const HV_PROTO_EPOCH: u32 = 88;
 
 pub(super) const PROP_IC_SIZE: u32 = 40;
 pub(super) const PROP_IC_EPOCH: u32 = 0;
@@ -447,6 +448,52 @@ impl ModuleBuilder {
             "tachyon_coro_set_slot",
             vec![AbiType::Ptr, AbiType::U64, AbiType::U32, AbiType::U64],
             AbiType::Void,
+        )
+    }
+
+    pub(super) fn fn_gen_next_prepare(&mut self) -> u32 {
+        self.intern_extern_fn(
+            "tachyon_gen_next_prepare",
+            vec![
+                AbiType::Ptr,
+                AbiType::U64,
+                AbiType::Ptr,
+                AbiType::Ptr,
+                AbiType::Ptr,
+                AbiType::Ptr,
+            ],
+            AbiType::I32,
+        )
+    }
+
+    pub(super) fn fn_is_pristine_promise_resolve(&mut self) -> u32 {
+        self.intern_extern_fn(
+            "tachyon_is_pristine_promise_resolve",
+            vec![AbiType::Ptr],
+            AbiType::I32,
+        )
+    }
+
+    pub(super) fn fn_coro_complete(&mut self) -> u32 {
+        self.intern_extern_fn(
+            "tachyon_coro_complete",
+            vec![AbiType::Ptr, AbiType::U64],
+            AbiType::Void,
+        )
+    }
+
+    pub(super) fn fn_gen_next_unboxed_slow(&mut self) -> u32 {
+        self.intern_extern_fn(
+            "tachyon_gen_next_unboxed_slow",
+            vec![
+                AbiType::Ptr,
+                AbiType::U64,
+                AbiType::U64,
+                AbiType::U32,
+                AbiType::Ptr,
+                AbiType::Ptr,
+            ],
+            AbiType::I32,
         )
     }
 

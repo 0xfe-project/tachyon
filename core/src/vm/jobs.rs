@@ -28,6 +28,13 @@ pub(crate) enum Job {
         argument: Value,
         rejected: bool,
     },
+    /// Fast `await` resumption job: resumes an `AsyncFunction` or `AsyncGenerator`
+    /// directly without allocating an intermediate `PromiseReaction` object.
+    AwaitResume {
+        record: ObjectId,
+        argument: Value,
+        rejected: bool,
+    },
     /// `PromiseResolveThenableJob`.
     Thenable {
         promise: ObjectId,
@@ -46,6 +53,9 @@ impl Job {
     pub(crate) fn trace(&self, stack: &mut Vec<Value>) {
         match self {
             Job::Reaction {
+                record, argument, ..
+            }
+            | Job::AwaitResume {
                 record, argument, ..
             } => {
                 stack.push(Value::object(*record));
@@ -115,13 +125,36 @@ pub(crate) fn result(cx: &Cx<'_>, promise: ObjectId) -> Value {
 
 /// A pending promise with `prototype`.
 pub(crate) fn new_promise(cx: &mut Cx<'_>, prototype: ObjectId) -> Result<ObjectId, Throw> {
+    let mut slots = cx.heap.take_slot_vec(4);
+    slots.push(Value::int32(PENDING));
+    slots.push(Value::UNDEFINED);
+    slots.push(Value::FALSE);
+    cx.heap
+        .alloc_internal_vec(
+            ObjectKind::Builtin,
+            InternalTag::Promise,
+            Some(prototype),
+            0,
+            slots,
+            Default::default(),
+            0,
+        )
+        .map_err(|error| error::heap_error(cx, error))
+}
+
+/// A pre-fulfilled promise with `prototype` and `value`.
+pub(crate) fn new_fulfilled_promise(
+    cx: &mut Cx<'_>,
+    prototype: ObjectId,
+    value: Value,
+) -> Result<ObjectId, Throw> {
     cx.heap
         .alloc_internal(
             ObjectKind::Builtin,
             InternalTag::Promise,
             Some(prototype),
             0,
-            &[Value::int32(PENDING), Value::UNDEFINED, Value::FALSE],
+            &[Value::int32(FULFILLED), value, Value::FALSE],
             Default::default(),
             0,
         )
@@ -231,19 +264,58 @@ fn settle(cx: &mut Cx<'_>, promise: ObjectId, state: i32, value: Value) {
     if internal.slots[STATE].as_int32() != Some(PENDING) {
         return;
     }
-    let reactions: Vec<Value> = internal.slots.drain(REACTIONS..).collect();
     internal.slots[STATE] = Value::int32(state);
     internal.slots[RESULT] = value;
     let rejected = state == REJECTED;
-    if rejected && internal.slots[HANDLED] != Value::TRUE {
+    let unhandled = rejected && internal.slots[HANDLED] != Value::TRUE;
+    let reaction_count = internal.slots.len() - REACTIONS;
+    if reaction_count == 0 {
+        if unhandled {
+            track_rejection(cx, promise, crate::host::RejectionEvent::Rejected);
+        }
+        return;
+    }
+    if reaction_count == 1 {
+        let single = internal.slots.pop().unwrap().as_object().expect("a then record");
+        if unhandled {
+            track_rejection(cx, promise, crate::host::RejectionEvent::Rejected);
+        }
+        let job = if cx.heap.internal_tag(single) == InternalTag::PromiseReaction {
+            Job::Reaction {
+                record: single,
+                argument: value,
+                rejected,
+            }
+        } else {
+            Job::AwaitResume {
+                record: single,
+                argument: value,
+                rejected,
+            }
+        };
+        cx.heap.jobs.push_back(job);
+        return;
+    }
+    let reactions: Vec<Value> = internal.slots.drain(REACTIONS..).collect();
+    if unhandled {
         track_rejection(cx, promise, crate::host::RejectionEvent::Rejected);
     }
-    for record in reactions {
-        cx.heap.jobs.push_back(Job::Reaction {
-            record: record.as_object().expect("a then record"),
-            argument: value,
-            rejected,
-        });
+    for record_val in reactions {
+        let obj = record_val.as_object().expect("a then record");
+        let job = if cx.heap.internal_tag(obj) == InternalTag::PromiseReaction {
+            Job::Reaction {
+                record: obj,
+                argument: value,
+                rejected,
+            }
+        } else {
+            Job::AwaitResume {
+                record: obj,
+                argument: value,
+                rejected,
+            }
+        };
+        cx.heap.jobs.push_back(job);
     }
 }
 
@@ -374,19 +446,96 @@ pub(crate) fn capability_executor(
     Ok(Value::UNDEFINED)
 }
 
+/// Fast check for whether `promise` has `promise.constructor === %Promise%`.
+#[inline]
+pub(crate) fn is_intrinsic_promise_constructor(
+    cx: &mut Cx<'_>,
+    promise: ObjectId,
+    intrinsic_promise: ObjectId,
+) -> Result<bool, Throw> {
+    let promise_proto = cx.realm.intrinsic(Intrinsic::PromisePrototype);
+    let header = cx.heap.header(promise);
+    if !cx.heap.is_dictionary(promise)
+        && cx.heap.shape(header.shape).width == 0
+        && cx.heap.prototype_of(promise) == Some(promise_proto)
+        && let Some((slot, pflags)) =
+            cx.heap.lookup_own(promise_proto, Names::key(cx.realm.names.constructor))
+        && !pflags.has(crate::shape::PropertyFlags::ACCESSOR)
+    {
+        return Ok(cx.heap.get_slot(promise_proto, slot) == Value::object(intrinsic_promise));
+    }
+    let value_constructor =
+        object::get_property(cx, promise, Names::key(cx.realm.names.constructor))?;
+    Ok(value_constructor == Value::object(intrinsic_promise))
+}
+
+/// Attaches an `await` resumption directly to `promise` without allocating a
+/// `PromiseReaction` object.
+pub(crate) fn await_promise(
+    cx: &mut Cx<'_>,
+    promise: ObjectId,
+    awaiting: ObjectId,
+) -> Result<(), Throw> {
+    match state(cx, promise) {
+        PENDING => {
+            cx.heap
+                .push_internal_slot(promise, Value::object(awaiting))
+                .map_err(|error| error::heap_error(cx, error))?;
+        }
+        st => {
+            if st == REJECTED && cx.heap.internal_slot(promise, HANDLED) != Value::TRUE {
+                track_rejection(cx, promise, crate::host::RejectionEvent::Handled);
+            }
+            let argument = result(cx, promise);
+            cx.heap.jobs.push_back(Job::AwaitResume {
+                record: awaiting,
+                argument,
+                rejected: st == REJECTED,
+            });
+        }
+    }
+    cx.heap.set_internal_slot(promise, HANDLED, Value::TRUE);
+    Ok(())
+}
+
 /// `PromiseResolve(C, x)`.
 pub(crate) fn promise_resolve(
     cx: &mut Cx<'_>,
     constructor: Value,
     value: Value,
 ) -> Result<Value, Throw> {
+    let intrinsic = cx.realm.intrinsic(Intrinsic::Promise);
+    let is_intrinsic = constructor == Value::object(intrinsic);
     if is_promise(cx, value) {
         let value_object = value.as_object().unwrap();
-        let value_constructor =
-            object::get_property(cx, value_object, Names::key(cx.realm.names.constructor))?;
-        if value_constructor == constructor {
-            return Ok(value);
+        if is_intrinsic {
+            if is_intrinsic_promise_constructor(cx, value_object, intrinsic)? {
+                return Ok(value);
+            }
+        } else {
+            let value_constructor =
+                object::get_property(cx, value_object, Names::key(cx.realm.names.constructor))?;
+            if value_constructor == constructor {
+                return Ok(value);
+            }
         }
+    }
+    if is_intrinsic {
+        let prototype = cx.realm.intrinsic(Intrinsic::PromisePrototype);
+        if value.as_object().is_none() {
+            let promise = new_fulfilled_promise(cx, prototype, value)?;
+            return Ok(Value::object(promise));
+        }
+        let mark = cx.heap.roots().mark();
+        root(cx, value);
+        let res = (|| -> Result<Value, Throw> {
+            let promise = new_promise(cx, prototype)?;
+            root(cx, Value::object(promise));
+            resolve_promise(cx, promise, value)?;
+            Ok(Value::object(promise))
+        })();
+        cx.heap.roots().truncate(mark);
+        return res;
     }
     let [promise, resolve, _] = new_capability(cx, constructor)?;
     super::call(cx, resolve, Value::UNDEFINED, &[value])?;
@@ -396,22 +545,38 @@ pub(crate) fn promise_resolve(
 /// Runs one job.
 fn run_job(cx: &mut Cx<'_>, job: Job) -> Result<(), Throw> {
     let mark = cx.heap.roots().mark();
-    let mut values = Vec::new();
-    job.trace(&mut values);
-    for value in values {
-        root(cx, value);
-    }
     let result = match job {
+        Job::AwaitResume {
+            record,
+            argument,
+            rejected,
+        } => {
+            root(cx, Value::object(record));
+            if argument.is_heap() {
+                root(cx, argument);
+            }
+            super::suspend::resume_await(cx, record, argument, rejected)
+        }
         Job::Reaction {
             record,
             argument,
             rejected,
-        } => reaction_job(cx, record, argument, rejected),
+        } => {
+            root(cx, Value::object(record));
+            if argument.is_heap() {
+                root(cx, argument);
+            }
+            reaction_job(cx, record, argument, rejected)
+        }
         Job::Thenable {
             promise,
             thenable,
             then,
-        } => (|| {
+        } => {
+            root(cx, Value::object(promise));
+            root(cx, thenable);
+            root(cx, then);
+            (|| {
             let (resolve, reject) = resolving_functions(cx, promise)?;
             if let Err(Throw(thrown)) = super::call(
                 cx,
@@ -425,12 +590,20 @@ fn run_job(cx: &mut Cx<'_>, job: Job) -> Result<(), Throw> {
                 super::call(cx, Value::object(reject), Value::UNDEFINED, &[thrown])?;
             }
             Ok(())
-        })(),
+        })()
+        }
         Job::Call {
             function,
             this,
             args,
-        } => super::call(cx, function, this, &args).map(|_| ()),
+        } => {
+            root(cx, function);
+            root(cx, this);
+            for &a in &args {
+                root(cx, a);
+            }
+            super::call(cx, function, this, &args).map(|_| ())
+        }
     };
     cx.heap.roots().truncate(mark);
     result
@@ -443,7 +616,8 @@ fn reaction_job(
     argument: Value,
     rejected: bool,
 ) -> Result<(), Throw> {
-    let slots = cx.heap.internal(record).slots.clone();
+    let s = &cx.heap.internal(record).slots;
+    let slots = [s[0], s[1], s[2], s[3], s[4], s[5]];
     if let Some(awaiting) = slots[ASYNC].as_object() {
         return super::suspend::resume_await(cx, awaiting, argument, rejected);
     }

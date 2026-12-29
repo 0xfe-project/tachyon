@@ -28,6 +28,249 @@ use super::{
 };
 
 impl<'a> NjvmEmitter<'a> {
+    /// Emits a devirtualized, zero-allocation `r = g.next([arg])` into scalar-replaced
+    /// `(sir.val_root_slot, sir.done_local)` with shape + proto_epoch guards and full
+    /// spec-compliant slow fallback.
+    fn emit_fast_gen_next_unboxed(
+        &mut self,
+        fb: &mut FnBuilder,
+        ctx: &mut FnCtx<'a>,
+        sir: super::ScalarIterResult,
+        arg_expr: Option<&Expr>,
+    ) -> Result<(), NjvmBackendError> {
+        let fg = ctx.fast_gens[&sir.gen_local];
+        let s_off = ctx.root_slots_off.expect("scalar iter result requires root frame");
+        let val_slot_off = s_off + sir.val_root_slot * 8;
+
+        // Evaluate optional argument first (and box to JsVal)
+        let (arg_u64, has_arg) = if let Some(ae) = arg_expr {
+            let av = self.emit_expr(fb, ctx, ae)?;
+            let ab = self.emit_box_jsval(fb, ctx, av, ae)?;
+            (ab, 1u32)
+        } else {
+            let u = fb.add_local(Type::U64);
+            fb.emit(lset(u, c_u64(super::abi::VAL_UNDEFINED)));
+            (u, 0u32)
+        };
+
+        let g_val = fb.add_local(Type::U64);
+        fb.emit(lset(g_val, ctx.read_local(fb, sir.gen_local)));
+
+        let need_prepare = fb.fresh_label();
+        let slow_path = fb.fresh_label();
+        let fast_ready = fb.fresh_label();
+        let is_completed = fb.fresh_label();
+        let is_yield = fb.fresh_label();
+        let done_lbl = fb.fresh_label();
+
+        // Fast guard: slots_ptr != null && hv.proto_epoch == fg.epoch_local && hdr(g).shape == fg.shape_local
+        fb.emit(Op::JmpIf {
+            cond: bin(
+                BinaryOp::Eq,
+                conv(Type::Ptr, Type::U64, lget(fg.slots_ptr_local)),
+                c_u64(0),
+                Type::U64,
+            ),
+            target: need_prepare,
+        });
+        let hv = fb.add_local(Type::Ptr);
+        fb.emit(lset(hv, load_heap_view(lget(ctx.cx_local))));
+        fb.emit(Op::JmpIf {
+            cond: bin(
+                BinaryOp::Ne,
+                load_u32(lget(hv), super::abi::HV_PROTO_EPOCH),
+                lget(fg.epoch_local),
+                Type::U32,
+            ),
+            target: need_prepare,
+        });
+        let oid = fb.add_local(Type::U32);
+        fb.emit(lset(oid, conv(Type::U64, Type::U32, lget(g_val))));
+        let objs_ptr = load(MemType::Ptr, lget(hv), HV_OBJECTS_PTR, 8);
+        let hdr = ptr_elem_u32(objs_ptr, lget(oid), u64::from(OBJ_HDR_SIZE));
+        fb.emit(Op::JmpIf {
+            cond: bin(
+                BinaryOp::Ne,
+                load_u32(hdr, OBJ_HDR_SHAPE),
+                lget(fg.shape_local),
+                Type::U32,
+            ),
+            target: need_prepare,
+        });
+        fb.emit(Op::Jmp { target: fast_ready });
+
+        // Prepare cache once per generator lifetime (or after prototype mutation)
+        fb.emit_label(need_prepare);
+        let saved_prep = ctx.push_temp_roots(fb, &[lget(arg_u64)]);
+        let ok_prep = fb.add_local(Type::I32);
+        let fn_prep = self.mb.fn_gen_next_prepare();
+        fb.emit(call_c_op(
+            fn_prep,
+            vec![
+                lget(ctx.cx_local),
+                lget(g_val),
+                NExpr::FuncAddr(fg.resume_idx),
+                fb.frame_ptr(ctx.scratch_ptr_off),
+                fb.frame_ptr(ctx.scratch_u32_off),
+                fb.frame_ptr(ctx.scratch_u8_off),
+            ],
+            Some(ok_prep),
+        ));
+        ctx.pop_temp_roots(fb, saved_prep);
+        fb.emit(Op::JmpIf {
+            cond: bin(BinaryOp::Eq, lget(ok_prep), c_i32(0), Type::I32),
+            target: slow_path,
+        });
+        fb.emit(lset(
+            fg.slots_ptr_local,
+            load(MemType::Ptr, fb.frame_ptr(ctx.scratch_ptr_off), 0, 8),
+        ));
+        fb.emit(lset(
+            fg.shape_local,
+            load_u32(fb.frame_ptr(ctx.scratch_u32_off), 0),
+        ));
+        fb.emit(lset(
+            fg.epoch_local,
+            load_u32(fb.frame_ptr(ctx.scratch_u8_off), 0),
+        ));
+
+        // Fast resume: check lifecycle state in slots_ptr[1] (offset 8)
+        fb.emit_label(fast_ready);
+        let life_state = fb.add_local(Type::U32);
+        fb.emit(lset(life_state, load_u32(lget(fg.slots_ptr_local), 8)));
+        // COMPLETED (3) -> { value: undefined, done: true }
+        fb.emit(Op::JmpIf {
+            cond: bin(BinaryOp::Eq, lget(life_state), c_u32(3), Type::U32),
+            target: is_completed,
+        });
+        // EXECUTING (2) or unexpected (> 1) -> slow path (throws TypeError)
+        fb.emit(Op::JmpIf {
+            cond: bin(BinaryOp::Gt, lget(life_state), c_u32(1), Type::U32),
+            target: slow_path,
+        });
+
+        // mode = (life_state == 0) ? 0 (START) : 1 (NEXT)
+        let mode = fb.add_local(Type::U32);
+        let input = fb.add_local(Type::U64);
+        let is_start = bin(BinaryOp::Eq, lget(life_state), c_u32(0), Type::U32);
+        fb.emit(lset(mode, super::ir_helpers::sel(is_start.clone(), c_u32(0), c_u32(1))));
+        fb.emit(lset(
+            input,
+            super::ir_helpers::sel(is_start, c_u64(super::abi::VAL_UNDEFINED), lget(arg_u64)),
+        ));
+
+        // Mark lifecycle state = EXECUTING (2) in slots_ptr[1]
+        fb.emit(store(
+            MemType::I64,
+            lget(fg.slots_ptr_local),
+            c_u64(super::abi::TAG_INT32 | 2u64),
+            8,
+            8,
+        ));
+
+        // Direct native call to resume_idx(cx, slots_ptr, input, mode, &out_kind, &out_val)
+        let out_kind_off = fb.alloc_frame_slot(4, 4);
+        let out_val_off = fb.alloc_frame_slot(8, 8);
+        fb.emit(lset(
+            ctx.st_local,
+            NExpr::Call {
+                func_idx: fg.resume_idx,
+                args: vec![
+                    lget(ctx.cx_local),
+                    lget(fg.slots_ptr_local),
+                    lget(input),
+                    lget(mode),
+                    fb.frame_ptr(out_kind_off),
+                    fb.frame_ptr(out_val_off),
+                ],
+            },
+        ));
+
+        let resume_ok = fb.fresh_label();
+        fb.emit(Op::JmpIf {
+            cond: bin(BinaryOp::Eq, lget(ctx.st_local), c_i32(STATUS_OK), Type::I32),
+            target: resume_ok,
+        });
+        // Exception thrown inside generator: complete it and propagate error
+        let fn_comp_err = self.mb.fn_coro_complete();
+        fb.emit(call_c_op(fn_comp_err, vec![lget(ctx.cx_local), lget(g_val)], None));
+        fb.emit(Op::Jmp { target: ctx.err_target() });
+
+        fb.emit_label(resume_ok);
+        let out_kind = load_u32(fb.frame_ptr(out_kind_off), 0);
+        fb.emit(Op::JmpIf {
+            cond: bin(BinaryOp::Eq, out_kind, c_u32(1), Type::U32),
+            target: is_yield,
+        });
+
+        // Completed (out_kind == 0): complete generator, set val = out_val, done = 1
+        let final_val = load_u64(fb.frame_ptr(out_val_off), 0);
+        fb.emit(store(MemType::I64, fb.frame_ptr(val_slot_off), final_val, 0, 8));
+        fb.emit(lset(sir.done_local, c_i32(1)));
+        let fn_comp = self.mb.fn_coro_complete();
+        fb.emit(call_c_op(fn_comp, vec![lget(ctx.cx_local), lget(g_val)], None));
+        fb.emit(Op::Jmp { target: done_lbl });
+
+        // Yielded (out_kind == 1): set lifecycle state = YIELD (1), val = out_val, done = 0
+        fb.emit_label(is_yield);
+        fb.emit(store(
+            MemType::I64,
+            lget(fg.slots_ptr_local),
+            c_u64(super::abi::TAG_INT32 | 1u64),
+            8,
+            8,
+        ));
+        let yield_val = load_u64(fb.frame_ptr(out_val_off), 0);
+        fb.emit(store(MemType::I64, fb.frame_ptr(val_slot_off), yield_val, 0, 8));
+        fb.emit(lset(sir.done_local, c_i32(0)));
+        fb.emit(Op::Jmp { target: done_lbl });
+
+        // Already completed
+        fb.emit_label(is_completed);
+        fb.emit(store(
+            MemType::I64,
+            fb.frame_ptr(val_slot_off),
+            c_u64(super::abi::VAL_UNDEFINED),
+            0,
+            8,
+        ));
+        fb.emit(lset(sir.done_local, c_i32(1)));
+        fb.emit(Op::Jmp { target: done_lbl });
+
+        // Slow spec-compliant fallback
+        fb.emit_label(slow_path);
+        let saved_slow = ctx.push_temp_roots(fb, &[lget(arg_u64)]);
+        let fn_slow = self.mb.fn_gen_next_unboxed_slow();
+        fb.emit(call_c_op(
+            fn_slow,
+            vec![
+                lget(ctx.cx_local),
+                lget(g_val),
+                lget(arg_u64),
+                c_u32(has_arg),
+                fb.frame_ptr(ctx.scratch_u64_off),
+                fb.frame_ptr(ctx.scratch_u32_off),
+            ],
+            Some(ctx.st_local),
+        ));
+        ctx.pop_temp_roots(fb, saved_slow);
+        fb.emit_check_status(ctx.st_local, ctx.err_target());
+        fb.emit(store(
+            MemType::I64,
+            fb.frame_ptr(val_slot_off),
+            load_u64(fb.frame_ptr(ctx.scratch_u64_off), 0),
+            0,
+            8,
+        ));
+        fb.emit(lset(
+            sir.done_local,
+            load(MemType::I32, fb.frame_ptr(ctx.scratch_u32_off), 0, 4),
+        ));
+
+        fb.emit_label(done_lbl);
+        Ok(())
+    }
+
     pub(super) fn emit_stmts(
         &mut self,
         fb: &mut FnBuilder,
@@ -75,10 +318,19 @@ impl<'a> NjvmEmitter<'a> {
                 Ok(())
             }
             StmtKind::AssignLocal { local, value } => {
+                if let Some(sir) = ctx.scalar_iter_results.get(local).copied()
+                    && let ExprKind::CallDynamic { args, .. } = &value.kind
+                {
+                    self.emit_fast_gen_next_unboxed(fb, ctx, sir, args.first())?;
+                    return Ok(());
+                }
                 let decl = &ctx.func.locals[local.0 as usize];
                 let val_l = self.emit_expr(fb, ctx, value)?;
                 let coerced = self.emit_coerce_local(fb, ctx, val_l, value.ty, decl.ty, value)?;
                 ctx.write_local(fb, *local, lget(coerced));
+                if let Some(fg) = ctx.fast_gens.get(local).copied() {
+                    fb.emit(lset(fg.slots_ptr_local, c_null()));
+                }
                 if ctx.fast_arrays.contains_key(local) || ctx.fast_objects.contains_key(local) {
                     if let Some(fa) = ctx.fast_arrays.get(local).cloned() {
                         let v = ctx.read_local(fb, *local);
@@ -475,27 +727,79 @@ impl<'a> NjvmEmitter<'a> {
                 result_local,
                 state_id,
             } => {
-                // 1. Evaluate suspend expression and box to JsVal
-                let v = self.emit_expr(fb, ctx, value)?;
-                let vbox = self.emit_box_jsval(fb, ctx, v, value)?;
+                // 1. Evaluate suspend expression and box to JsVal.
+                // Fast path: when suspending at `await Promise.resolve(arg)` and global
+                // Promise/Promise.resolve are pristine, evaluate `arg` directly (zero wrapper Promise).
+                let promise_resolve_arg = if *kind == crate::ir::SuspendKind::Await
+                    && let ExprKind::CallDynamic {
+                        callee,
+                        this_arg: Some(this_e),
+                        args,
+                        is_new: false,
+                        ..
+                    } = &value.kind
+                    && args.len() == 1
+                    && let ExprKind::GlobalGet { name: p_name } = this_e.kind
+                    && self.aot_module.strings.get(p_name.0 as usize).map(String::as_str) == Some("Promise")
+                    && let ExprKind::PropGet {
+                        object,
+                        key: PropKey::Named(r_name),
+                        ..
+                    } = &callee.kind
+                    && let ExprKind::GlobalGet { name: op_name } = object.kind
+                    && op_name == p_name
+                    && self.aot_module.strings.get(r_name.0 as usize).map(String::as_str) == Some("resolve")
+                {
+                    Some(&args[0])
+                } else {
+                    None
+                };
+                let vbox = if let Some(arg_expr) = promise_resolve_arg {
+                    let res_box = fb.add_local(Type::U64);
+                    let slow_lbl = fb.fresh_label();
+                    let got_lbl = fb.fresh_label();
+                    let is_pristine = fb.add_local(Type::I32);
+                    let fn_pr = self.mb.fn_is_pristine_promise_resolve();
+                    fb.emit(call_c_op(fn_pr, vec![lget(ctx.cx_local)], Some(is_pristine)));
+                    fb.emit(Op::JmpIf {
+                        cond: bin(BinaryOp::Eq, lget(is_pristine), c_i32(0), Type::I32),
+                        target: slow_lbl,
+                    });
+                    let av = self.emit_expr(fb, ctx, arg_expr)?;
+                    let ab = self.emit_box_jsval(fb, ctx, av, arg_expr)?;
+                    fb.emit(lset(res_box, lget(ab)));
+                    fb.emit(Op::Jmp { target: got_lbl });
+                    fb.emit_label(slow_lbl);
+                    let v = self.emit_expr(fb, ctx, value)?;
+                    let vb = self.emit_box_jsval(fb, ctx, v, value)?;
+                    fb.emit(lset(res_box, lget(vb)));
+                    fb.emit_label(got_lbl);
+                    res_box
+                } else {
+                    let v = self.emit_expr(fb, ctx, value)?;
+                    self.emit_box_jsval(fb, ctx, v, value)?
+                };
                 let coro = ctx
                     .coro
                     .as_ref()
                     .expect("StmtKind::Suspend outside coroutine resume function");
-                let frame_val_local = coro.frame_val_local;
+                let slots_ptr_local = coro.slots_ptr_local;
                 let input_val_local = coro.input_val_local;
                 let resume_mode_local = coro.resume_mode_local;
                 let out_kind_local = coro.out_kind_local;
                 let resume_lbl = coro.resume_labels[state_id];
-                let local_frame_slots: Vec<(LocalId, u32)> = coro
-                    .local_frame_slots
-                    .iter()
-                    .map(|(&lid, &slot)| (lid, slot))
-                    .collect();
+                let live_frame_slots: Vec<(LocalId, u32)> = coro
+                    .live_at_state
+                    .get(state_id)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|lid| coro.local_frame_slots.get(lid).map(|&s| (*lid, s)))
+                            .collect()
+                    })
+                    .unwrap_or_default();
 
-                // 2. Spill all IR locals into AotSuspendFrame slots
-                let fn_set_slot = self.mb.fn_coro_set_slot();
-                for (lid, fslot) in local_frame_slots {
+                // 2. Spill only locals live across this suspend point directly into slots_ptr[1 + fslot]
+                for (lid, fslot) in live_frame_slots {
                     let decl = &ctx.func.locals[lid.0 as usize];
                     let raw_expr = match decl.ty {
                         ValType::JsVal => ctx.read_local(fb, lid),
@@ -508,24 +812,22 @@ impl<'a> NjvmEmitter<'a> {
                         }
                         ValType::Ptr | ValType::None => c_u64(super::abi::VAL_UNDEFINED),
                     };
-                    fb.emit(call_c_op(
-                        fn_set_slot,
-                        vec![
-                            lget(ctx.cx_local),
-                            lget(frame_val_local),
-                            c_u32(fslot),
-                            raw_expr,
-                        ],
-                        None,
+                    fb.emit(store(
+                        MemType::I64,
+                        lget(slots_ptr_local),
+                        raw_expr,
+                        (2 + fslot) * 8,
+                        8,
                     ));
                 }
 
-                // 3. Save sm_state = *state_id
-                let fn_set_state = self.mb.fn_coro_set_state();
-                fb.emit(call_c_op(
-                    fn_set_state,
-                    vec![lget(ctx.cx_local), lget(frame_val_local), c_u32(*state_id)],
-                    None,
+                // 3. Save sm_state = *state_id directly as GC-safe SMI at slots_ptr[0]
+                fb.emit(store(
+                    MemType::I64,
+                    lget(slots_ptr_local),
+                    c_u64(super::abi::TAG_INT32 | (*state_id as u64)),
+                    0,
+                    8,
                 ));
 
                 // 4. Write out_kind (1 = YIELD, 2 = AWAIT) and ret_val = vbox, then jump to done_label

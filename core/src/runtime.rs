@@ -218,6 +218,7 @@ names! {
     resolve: "resolve",
     reject: "reject",
     promise: "promise",
+    promise_ctor: "Promise",
     status: "status",
     reason: "reason",
     fulfilled: "fulfilled",

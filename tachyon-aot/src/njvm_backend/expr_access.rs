@@ -233,6 +233,30 @@ impl<'a> NjvmEmitter<'a> {
         shape_hint: Option<ShapeSlotHint>,
         res_ty: ValType,
     ) -> Result<u32, NjvmBackendError> {
+        // Scalar-replaced non-escaping `{ value, done }` iterator result fast path
+        if let PropKey::Named(sid) = key
+            && let ExprKind::Local(lid) = object.kind
+            && let Some(sir) = ctx.scalar_iter_results.get(&lid).copied()
+        {
+            let key_name = self.aot_module.strings.get(sid.0 as usize).map(String::as_str);
+            if key_name == Some("value") {
+                let s_off = ctx.root_slots_off.expect("scalar iter result requires root frame");
+                let raw = fb.add_local(Type::U64);
+                fb.emit(lset(raw, load_u64(fb.frame_ptr(s_off + sir.val_root_slot * 8), 0)));
+                let dummy = Expr::const_undefined();
+                return self.emit_coerce_local(fb, ctx, raw, ValType::JsVal, res_ty, &dummy);
+            } else if key_name == Some("done") {
+                if res_ty == ValType::I32 {
+                    let d = fb.add_local(Type::I32);
+                    fb.emit(lset(d, lget(sir.done_local)));
+                    return Ok(d);
+                }
+                let boxed = fb.add_local(Type::U64);
+                fb.emit(lset(boxed, super::ir_helpers::box_bool_expr(lget(sir.done_local))));
+                let dummy = Expr::const_undefined();
+                return self.emit_coerce_local(fb, ctx, boxed, ValType::JsVal, res_ty, &dummy);
+            }
+        }
         let obj = self.emit_expr(fb, ctx, object)?;
         let obj_box = self.emit_box_jsval(fb, ctx, obj, object)?;
         let dst = fb.add_local(Type::U64);

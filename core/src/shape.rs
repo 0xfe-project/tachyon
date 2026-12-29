@@ -631,7 +631,11 @@ impl Heap {
             slot < header.slots().len,
             "slot {slot} outside the object's range"
         );
+        let is_proto = header.has(flags::USED_AS_PROTOTYPE);
         self.values.set_at(header.slots_start + slot, value);
+        if is_proto {
+            self.aot_view.bump_proto_epoch();
+        }
     }
 
     /// The value of a named property, following the prototype chain.
@@ -1186,6 +1190,7 @@ impl Heap {
     /// Clears the validity cell of `object` and of every prototype object that
     /// inherits from it.
     pub(crate) fn invalidate(&mut self, object: ObjectId) {
+        self.aot_view.bump_proto_epoch();
         let mut work = vec![object];
         while let Some(current) = work.pop() {
             if let Some(info) = self.prototypes.get_mut(&current) {

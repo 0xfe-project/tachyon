@@ -723,22 +723,25 @@ impl NativeCx<'_> {
 
     /// Reads the state-machine state (`sm_state`) of an AOT coroutine frame.
     pub fn aot_coro_get_state(&self, frame: ObjectId) -> u32 {
-        match &self.heap.internal(frame).data {
-            InternalData::AotFrame(saved) => saved.sm_state,
-            _ => u32::MAX,
-        }
+        self.heap
+            .internal(frame)
+            .slots
+            .get(crate::heap::object::FRAME_SLOTS)
+            .map_or(u32::MAX, |v| v.bits() as u32)
     }
 
     /// Writes the state-machine state (`sm_state`) of an AOT coroutine frame.
     pub fn aot_coro_set_state(&mut self, frame: ObjectId, sm_state: u32) {
-        if let InternalData::AotFrame(saved) = &mut self.heap.internal_mut(frame).data {
-            saved.sm_state = sm_state;
+        let idx = crate::heap::object::FRAME_SLOTS;
+        let internal = self.heap.internal_mut(frame);
+        if idx < internal.slots.len() {
+            internal.slots[idx] = Value::int32(sm_state as i32);
         }
     }
 
-    /// Reads spilled slot `slot` (0-indexed after `FRAME_SLOTS`) from an AOT coroutine frame.
+    /// Reads spilled slot `slot` (0-indexed after `FRAME_SLOTS + 2`) from an AOT coroutine frame.
     pub fn aot_coro_get_slot(&self, frame: ObjectId, slot: u32) -> Value {
-        let idx = crate::heap::object::FRAME_SLOTS + slot as usize;
+        let idx = crate::heap::object::FRAME_SLOTS + 2 + slot as usize;
         self.heap
             .internal(frame)
             .slots
@@ -747,14 +750,169 @@ impl NativeCx<'_> {
             .unwrap_or(Value::UNDEFINED)
     }
 
-    /// Writes `val` to spilled slot `slot` (0-indexed after `FRAME_SLOTS`) of an AOT coroutine frame.
+    /// Writes `val` to spilled slot `slot` (0-indexed after `FRAME_SLOTS + 2`) of an AOT coroutine frame.
     pub fn aot_coro_set_slot(&mut self, frame: ObjectId, slot: u32, val: Value) {
-        let idx = crate::heap::object::FRAME_SLOTS + slot as usize;
+        let idx = crate::heap::object::FRAME_SLOTS + 2 + slot as usize;
         let internal = self.heap.internal_mut(frame);
         if idx >= internal.slots.len() {
             internal.slots.resize(idx + 1, Value::UNDEFINED);
         }
         internal.slots[idx] = val;
+    }
+
+    /// Validates that `gen_val` is an AOT generator with `expected_resume_fn` and pristine
+    /// `%GeneratorPrototype%.next` (no own `next`, no shadowed prototype `next`).
+    /// Returns `(slots_ptr, shape_id, proto_epoch)` on success.
+    pub fn aot_gen_next_prepare(
+        &mut self,
+        gen_val: Value,
+        expected_resume_fn: usize,
+    ) -> Option<(*mut u64, u32, u32)> {
+        let obj = gen_val.as_object()?;
+        let header = *self.heap.header(obj);
+        if header.kind != ObjectKind::Builtin || self.heap.is_dictionary(obj) {
+            return None;
+        }
+        if self.heap.shape(header.shape).width != 0 {
+            return None;
+        }
+        let internal = self.heap.internal(obj);
+        if internal.tag != crate::heap::object::InternalTag::Generator {
+            return None;
+        }
+        let InternalData::AotFrame(saved) = internal.data else {
+            return None;
+        };
+        if saved.resume_fn as usize != expected_resume_fn {
+            return None;
+        }
+        if internal.slots.len() < crate::heap::object::FRAME_SLOTS + 2 {
+            return None;
+        }
+        // Verify prototype chain resolves `next` to intrinsic Native::GeneratorNext.
+        let next_key = crate::runtime::Names::key(self.realm.names.next);
+        let mut cur = self.heap.prototype_of(obj);
+        let mut found_intrinsic = false;
+        while let Some(proto) = cur {
+            if self.heap.object_kind(proto).is_exotic() {
+                return None;
+            }
+            if let Some((slot, pflags)) = self.heap.lookup_own(proto, next_key) {
+                if pflags.has(crate::shape::PropertyFlags::ACCESSOR) {
+                    return None;
+                }
+                let fobj = self.heap.get_slot(proto, slot).as_object()?;
+                if self.heap.object_kind(fobj) != ObjectKind::Function {
+                    return None;
+                }
+                if self.heap.function_record(fobj).native
+                    != crate::builtins::Native::GeneratorNext.index()
+                {
+                    return None;
+                }
+                found_intrinsic = true;
+                break;
+            }
+            cur = self.heap.prototype_of(proto);
+        }
+        if !found_intrinsic {
+            return None;
+        }
+        let proto_epoch = self.heap.proto_epoch();
+        let slots_ptr = self
+            .heap
+            .internal_mut(obj)
+            .slots[crate::heap::object::FRAME_SLOTS..]
+            .as_mut_ptr()
+            .cast::<u64>();
+        Some((slots_ptr, header.shape.index(), proto_epoch))
+    }
+
+    /// Returns true when global `Promise` is the intrinsic constructor and
+    /// `Promise.resolve` is the intrinsic `Native::PromiseResolveStatic`.
+    pub fn is_pristine_promise_resolve(&self) -> bool {
+        let promise_ctor = self.realm.intrinsic(crate::Intrinsic::Promise);
+        let p_key = crate::runtime::Names::key(self.realm.names.promise_ctor);
+        let lexical = self.realm.intrinsic(crate::Intrinsic::GlobalLexical);
+        if self.heap.lookup_own(lexical, p_key).is_some() {
+            return false;
+        }
+        let global = self.realm.global();
+        // Verify global.Promise === %Promise%
+        let Some((p_slot, p_flags)) = self.heap.lookup_own(global, p_key) else {
+            return false;
+        };
+        if p_flags.has(crate::shape::PropertyFlags::ACCESSOR)
+            || self.heap.get_slot(global, p_slot) != Value::object(promise_ctor)
+        {
+            return false;
+        }
+        // Verify %Promise%.resolve === Native::PromiseResolveStatic
+        let r_key = crate::runtime::Names::key(self.realm.names.resolve);
+        let Some((r_slot, r_flags)) = self.heap.lookup_own(promise_ctor, r_key) else {
+            return false;
+        };
+        if r_flags.has(crate::shape::PropertyFlags::ACCESSOR) {
+            return false;
+        }
+        let Some(r_fn) = self.heap.get_slot(promise_ctor, r_slot).as_object() else {
+            return false;
+        };
+        if self.heap.object_kind(r_fn) != ObjectKind::Function {
+            return false;
+        }
+        self.heap.function_record(r_fn).native
+            == crate::builtins::Native::PromiseResolveStatic.index()
+    }
+
+    /// Marks an AOT coroutine activation record as completed and releases its local slots.
+    pub fn aot_coro_complete(&mut self, frame: ObjectId) {
+        let mut cx = self.cx();
+        crate::vm::suspend::complete(&mut cx, frame);
+    }
+
+    /// Generic spec-compliant `gen.next([arg])` returning unboxed `(value, done)`.
+    pub fn aot_gen_next_unboxed_slow(
+        &mut self,
+        gen_val: Value,
+        arg: Option<Value>,
+    ) -> Result<(Value, bool), Throw> {
+        let next_key = crate::runtime::Names::key(self.realm.names.next);
+        let mark = self.heap.roots().mark();
+        self.heap.roots().push(gen_val);
+        if let Some(a) = arg {
+            self.heap.roots().push(a);
+        }
+        let res = (|| -> Result<(Value, bool), Throw> {
+            let callee = if let Some(obj) = gen_val.as_object() {
+                self.get(obj, next_key, gen_val)?
+            } else {
+                let key_val = Value::string(self.realm.names.next);
+                self.get_computed(gen_val, key_val)?
+            };
+            self.heap.roots().push(callee);
+            let iter_res = match arg {
+                Some(a) => self.call(callee, gen_val, &[a])?,
+                None => self.call(callee, gen_val, &[])?,
+            };
+            let Some(res_obj) = iter_res.as_object() else {
+                let mut cx = self.cx();
+                return Err(crate::vm::error::type_error(
+                    &mut cx,
+                    "iterator result is not an object",
+                ));
+            };
+            self.heap.roots().push(iter_res);
+            let val_key = crate::runtime::Names::key(self.realm.names.value);
+            let done_key = crate::runtime::Names::key(self.realm.names.done);
+            let val = self.get(res_obj, val_key, iter_res)?;
+            self.heap.roots().push(val);
+            let done_v = self.get(res_obj, done_key, iter_res)?;
+            let done = self.to_boolean(done_v);
+            Ok((val, done))
+        })();
+        self.heap.roots().truncate(mark);
+        res
     }
 
     /// Fast path for `receiver.charCodeAt(index)` on primitive strings with pristine `String.prototype.charCodeAt`.

@@ -1317,6 +1317,88 @@ pub extern "C" fn tachyon_coro_set_slot(cx: *mut c_void, frame_val: u64, slot: u
     }
 }
 
+/// Prepares a fast unboxed `g.next()` inline cache for an AOT generator.
+/// Returns 1 on success (writing `out_slots_ptr`, `out_shape`, `out_epoch`), 0 otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_gen_next_prepare(
+    cx: *mut c_void,
+    gen_val: u64,
+    expected_resume_fn: *const c_void,
+    out_slots_ptr: *mut *mut u64,
+    out_shape: *mut u32,
+    out_epoch: *mut u32,
+) -> i32 {
+    let cx = unsafe { cx_mut(cx) };
+    match cx
+        .native_mut()
+        .aot_gen_next_prepare(Value::from_bits(gen_val), expected_resume_fn as usize)
+    {
+        Some((slots_ptr, shape, epoch)) => {
+            unsafe {
+                *out_slots_ptr = slots_ptr;
+                *out_shape = shape;
+                *out_epoch = epoch;
+            }
+            1
+        }
+        None => 0,
+    }
+}
+
+/// Returns 1 if global `Promise` and `Promise.resolve` are pristine intrinsics, 0 otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_is_pristine_promise_resolve(cx: *const c_void) -> i32 {
+    let cx = unsafe { cx_ref(cx) };
+    i32::from(cx.native().is_pristine_promise_resolve())
+}
+
+/// Marks an AOT coroutine activation record as completed and releases its local slots.
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_coro_complete(cx: *mut c_void, frame_val: u64) {
+    let cx = unsafe { cx_mut(cx) };
+    if let Some(obj) = Value::from_bits(frame_val).as_object() {
+        cx.native_mut().aot_coro_complete(obj);
+    }
+}
+
+/// Generic spec-compliant `g.next([arg])` returning unboxed `(out_val, out_done)`.
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_gen_next_unboxed_slow(
+    cx: *mut c_void,
+    gen_val: u64,
+    arg_val: u64,
+    has_arg: u32,
+    out_val: *mut u64,
+    out_done: *mut i32,
+) -> TachyonAbiStatus {
+    let cx = unsafe { cx_mut(cx) };
+    let arg = if has_arg != 0 {
+        Some(Value::from_bits(arg_val))
+    } else {
+        None
+    };
+    match cx
+        .native_mut()
+        .aot_gen_next_unboxed_slow(Value::from_bits(gen_val), arg)
+    {
+        Ok((val, done)) => {
+            unsafe {
+                if !out_val.is_null() {
+                    *out_val = val.bits();
+                }
+                if !out_done.is_null() {
+                    *out_done = i32::from(done);
+                }
+            }
+            TachyonAbiStatus::Ok
+        }
+        Err(throw) => {
+            cx.set_exception(throw.0);
+            TachyonAbiStatus::Threw
+        }
+    }
+}
+
 // ---- Calls & Constructors ----
 
 /// Calls `callee` with `this_val` and `args[0..argc]`.
