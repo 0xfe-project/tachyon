@@ -25,6 +25,8 @@ const benches = [
   { name: 'strconcat' },
   { name: 'alloc' },
   { name: 'mapfilter' },
+  { name: 'generators' },
+  { name: 'async_await' },
 ];
 
 const tmpDir = '/tmp/tachyon_bench_run';
