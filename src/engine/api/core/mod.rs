@@ -37,7 +37,7 @@ pub use property::{
 pub use runtime::{
     GcPolicy, GcStats, InterruptHandle, PendingJobOutcome, PromiseSnapshot, PromiseState, Runtime,
 };
-pub use value::{CallableRef, ObjectRef, SymbolRef, Value};
+pub use value::{CallableRef, ObjectRef, PersistentHandle, SymbolRef, Value};
 
 pub use crate::engine::api::error::{Error, ErrorKind, NativeErrorKind};
 pub use crate::engine::api::{

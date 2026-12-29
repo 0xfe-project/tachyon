@@ -401,6 +401,26 @@ impl Runtime {
         Ok(self.shared.debug_info.get())
     }
 
+    /// Registers a synthetic built-in ES module (e.g. `xmas:*`, `node:*`) on
+    /// this runtime's realm so static `import`, dynamic `import()`, and AOT
+    /// module bindings all resolve to the same exports.
+    pub fn register_builtin_module(
+        &self,
+        name: &str,
+        exports: Vec<(String, Value)>,
+    ) -> Result<(), RuntimeError> {
+        self.context().define_module(name, exports)
+    }
+
+    /// Creates a `!Send` RAII `PersistentHandle` external GC root for `value`,
+    /// verifying that any heap object/symbol belongs to this runtime.
+    pub fn persistent(&self, value: Value) -> Result<super::value::PersistentHandle, RuntimeError> {
+        let handle = super::value::PersistentHandle::new(value);
+        if !handle.belongs_to(self) {
+            return Err(RuntimeError::Invariant("value belongs to a different runtime"));
+        }
+        Ok(handle)
+    }
     /// Installs the module loader; `import` and `import()` go through it.
     pub fn set_module_loader(
         &self,

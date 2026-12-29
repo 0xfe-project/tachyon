@@ -1203,6 +1203,16 @@ pub(crate) fn import(
     specifier: Value,
     options: Value,
 ) -> Result<Value, Throw> {
+    let referrer = referrer(cx, function);
+    import_with_referrer(cx, &referrer, specifier, options)
+}
+
+pub(crate) fn import_with_referrer(
+    cx: &mut Cx<'_>,
+    referrer: &str,
+    specifier: Value,
+    options: Value,
+) -> Result<Value, Throw> {
     let prototype = cx.realm.intrinsic(Intrinsic::PromisePrototype);
     let promise = super::jobs::new_promise(cx, prototype)?;
     let mark = cx.heap.roots().mark();
@@ -1216,8 +1226,7 @@ pub(crate) fn import(
             None => Value::UNDEFINED,
         };
         cx.heap.roots().push(kind);
-        let referrer = referrer(cx, function);
-        let referrer = crate::builtins::string_text(cx, &referrer)?;
+        let referrer = crate::builtins::string_text(cx, referrer)?;
         cx.heap.roots().push(referrer);
         let data_object = native_data(cx, &[Value::object(promise), specifier, referrer, kind])?;
         cx.heap.roots().push(Value::object(data_object));
@@ -1392,6 +1401,45 @@ impl crate::NativeCx<'_> {
     /// [`Runtime::run_module`](crate::Runtime::run_module).
     pub fn run_module(&mut self, name: &str) -> Result<Value, Throw> {
         run(&mut self.cx(), name).map(Value::object)
+    }
+
+    /// Normalizes (via the module host when installed), loads, links, and
+    /// evaluates `specifier`, returning its module namespace object.
+    pub fn import_module_namespace(&mut self, specifier: &str, referrer: &str) -> Result<Value, Throw> {
+        let mut cx = self.cx();
+        let name = if specifier == "tachyon:unsafe" {
+            specifier.to_owned()
+        } else if let Some(host) = cx.host.module_host {
+            let normalized = (host.normalize)(
+                &mut Compiler::new(cx.heap, cx.static_code, cx.realm),
+                referrer,
+                specifier,
+                &[],
+            );
+            normalized.map_err(|failure| compile_error(&mut cx, failure))?
+        } else {
+            specifier.to_owned()
+        };
+        let module = load(&mut cx, &name, &[])?;
+        link(&mut cx, module)?;
+        let eval_promise = evaluate(&mut cx, module)?;
+        if super::jobs::state(&cx, eval_promise) == 2 {
+            let reason = super::jobs::result(&cx, eval_promise);
+            return Err(Throw(reason));
+        }
+        let ns = namespace(&mut cx, module)?;
+        Ok(Value::object(ns))
+    }
+
+    /// Starts a dynamic `import(specifier, options)` from an explicit `referrer`
+    /// string (e.g. AOT-compiled native code) and returns the pending Promise.
+    pub fn dynamic_import(
+        &mut self,
+        specifier: Value,
+        options: Value,
+        referrer: &str,
+    ) -> Result<Value, Throw> {
+        import_with_referrer(&mut self.cx(), referrer, specifier, options)
     }
 
     /// [`Runtime::promise_state`](crate::Runtime::promise_state).

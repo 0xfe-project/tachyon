@@ -25,6 +25,13 @@ fn key_from_str(cx: &mut AotCx<'_>, s: &str) -> Result<PropertyKey, tachyon_core
 use safer_ffi::prelude::*;
 use tachyon::engine::api::core::{CliHelpers, EvalOptions, Runtime};
 
+pub mod image_loader;
+pub use image_loader::{
+    IMAGE_MAGIC, MappedImage, TRAILER_MAGIC, load_and_run_image_with_runtime,
+    load_embedded_image, load_embedded_image_from_path, resolve_extern_symbol, run_image,
+    run_image_with_runtime,
+};
+
 /// Status returned by `tachyon_abi_v1` runtime helpers and AOT entry points.
 #[derive_ReprC]
 #[repr(i32)]
@@ -1713,13 +1720,52 @@ fn api_value_to_bits(rt: &Runtime, val: &tachyon::engine::api::core::Value) -> u
     }
 }
 
+std::thread_local! {
+    static INJECTED_HOST_RUNTIME: std::cell::RefCell<Option<Runtime>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with `runtime` installed as the thread-local host runtime for
+/// `tachyon_rt_new` and `tachyon_rt_new_aot`, so linkerless AOT images share
+/// the host's initialized `Runtime` (built-in modules, `ModuleLoader`, globals).
+pub(crate) fn with_injected_host_runtime<R>(runtime: &Runtime, f: impl FnOnce() -> R) -> R {
+    struct ResetGuard(Option<Runtime>);
+    impl Drop for ResetGuard {
+        fn drop(&mut self) {
+            INJECTED_HOST_RUNTIME.with(|slot| {
+                *slot.borrow_mut() = self.0.take();
+            });
+        }
+    }
+    let prev = INJECTED_HOST_RUNTIME.with(|slot| {
+        slot.borrow_mut().replace(runtime.clone())
+    });
+    let _guard = ResetGuard(prev);
+    f()
+}
+
+fn take_injected_host_runtime() -> Option<Runtime> {
+    INJECTED_HOST_RUNTIME.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .cloned()
+    })
+}
+
 struct StandaloneRuntime {
     rt: Runtime,
 }
 
 /// Creates a standalone runtime for a compiled AOT native executable.
+/// When running inside `run_image_with_runtime`, reuses the host-initialized `Runtime`.
 #[ffi_export]
 pub extern "C" fn tachyon_rt_new(gc_stress_interval: u32) -> *mut c_void {
+    if let Some(rt) = take_injected_host_runtime() {
+        if gc_stress_interval > 0 {
+            let _ = rt.set_gc_stress(Some(gc_stress_interval));
+        }
+        return Box::into_raw(Box::new(StandaloneRuntime { rt })).cast();
+    }
     let rt = Runtime::new();
     if gc_stress_interval > 0 {
         let _ = rt.set_gc_stress(Some(gc_stress_interval));
@@ -1774,14 +1820,19 @@ impl tachyon_core::host::Host for StdHost {
 /// The AOT-only runtime: `tachyon_core` with no compiler attached. A program
 /// with no fallback functions links only this runtime, so the linker drops
 /// the front end, the compiler and the interpreter support modules.
-struct SlimRuntime {
-    core: tachyon_core::Runtime,
+enum SlimRuntime {
+    Slim(tachyon_core::Runtime),
+    Host(Runtime),
 }
 
 /// Creates an AOT-only runtime for a compiled native executable.
+/// When running inside `run_image_with_runtime`, reuses the host-initialized `Runtime`.
 #[ffi_export]
 pub extern "C" fn tachyon_rt_new_aot(host_ptr: *mut c_void) -> *mut c_void {
     let _ = host_ptr;
+    if let Some(rt) = take_injected_host_runtime() {
+        return Box::into_raw(Box::new(SlimRuntime::Host(rt))).cast();
+    }
     let Ok(mut core) = tachyon_core::Runtime::with_host(
         tachyon_core::RuntimeOptions::default(),
         Box::new(StdHost),
@@ -1789,7 +1840,7 @@ pub extern "C" fn tachyon_rt_new_aot(host_ptr: *mut c_void) -> *mut c_void {
         return core::ptr::null_mut();
     };
     let _ = core.install_tachyon_helpers(None);
-    Box::into_raw(Box::new(SlimRuntime { core })).cast()
+    Box::into_raw(Box::new(SlimRuntime::Slim(core))).cast()
 }
 
 /// Destroys a runtime created by `tachyon_rt_new_aot`.
@@ -1800,7 +1851,7 @@ pub extern "C" fn tachyon_rt_free_aot(rt_ptr: *mut c_void) {
     }
 }
 
-/// Runs a compiled AOT entry point inside an AOT-only runtime.
+/// Runs a compiled AOT entry point inside an AOT-only (or injected host) runtime.
 #[ffi_export]
 pub extern "C" fn tachyon_rt_run_aot_entry(
     rt_ptr: *mut c_void,
@@ -1812,22 +1863,56 @@ pub extern "C" fn tachyon_rt_run_aot_entry(
     }
     let holder = unsafe { &mut *rt_ptr.cast::<SlimRuntime>() };
     let entry_fn: tachyon_core::AotEntryFn = unsafe { core::mem::transmute(entry) };
-    let global = Value::object(holder.core.global_object());
-    let mut out_bits = Value::UNDEFINED.bits();
-    let (status, exc) = {
-        let mut aot_cx = AotCx::new(holder.core.native_cx());
-        let st = unsafe {
-            entry_fn(
-                (&mut aot_cx as *mut AotCx<'_>).cast(),
-                global.bits(),
-                core::ptr::null(),
-                0,
-                &mut out_bits,
-            )
+    let run_on_core = |core: &mut tachyon_core::Runtime| -> (AotStatus, u64, Option<Value>) {
+        let global = Value::object(core.global_object());
+        let mut out_bits = Value::UNDEFINED.bits();
+        let (status, exc) = {
+            let mut aot_cx = AotCx::new(core.native_cx());
+            let st = unsafe {
+                entry_fn(
+                    (&mut aot_cx as *mut AotCx<'_>).cast(),
+                    global.bits(),
+                    core::ptr::null(),
+                    0,
+                    &mut out_bits,
+                )
+            };
+            (st, aot_cx.take_exception())
         };
-        (st, aot_cx.take_exception())
+        let _ = core.run_jobs();
+        (status, out_bits, exc)
     };
-    let _ = holder.core.run_jobs();
+    let (status, out_bits, err_msg) = match holder {
+        SlimRuntime::Slim(core) => {
+            let (st, bits, exc) = run_on_core(core);
+            let msg = if matches!(st, AotStatus::Threw) {
+                Some(
+                    exc.and_then(|v| core.display(v).ok())
+                        .unwrap_or_else(|| "<exception>".into()),
+                )
+            } else {
+                None
+            };
+            (st, bits, msg)
+        }
+        SlimRuntime::Host(rt) => {
+            let Ok((st, bits, msg)) = rt.with_core_mut(|core| {
+                let (st, bits, exc) = run_on_core(core);
+                let msg = if matches!(st, AotStatus::Threw) {
+                    Some(
+                        exc.and_then(|v| core.display(v).ok())
+                            .unwrap_or_else(|| "<exception>".into()),
+                    )
+                } else {
+                    None
+                };
+                (st, bits, msg)
+            }) else {
+                return 1;
+            };
+            (st, bits, msg)
+        }
+    };
     match status {
         AotStatus::Ok => {
             if !out_val.is_null() {
@@ -1836,10 +1921,7 @@ pub extern "C" fn tachyon_rt_run_aot_entry(
             0
         }
         AotStatus::Threw => {
-            let msg = exc
-                .and_then(|v| holder.core.display(v).ok())
-                .unwrap_or_else(|| "<exception>".into());
-            eprintln!("Uncaught {msg}");
+            eprintln!("Uncaught {}", err_msg.as_deref().unwrap_or("<exception>"));
             1
         }
         AotStatus::Fallback => 1,
@@ -1906,53 +1988,93 @@ pub extern "C" fn tachyon_rt_run_main(
 
     let src = unsafe { fallback_src.as_str() };
     let ctx = holder.rt.context();
-    let compiled = match ctx.compile(src) {
-        Ok(c) => c,
-        Err(err) => {
-            eprintln!("Compile error: {err}");
-            return 1;
+    let is_module = tachyon::engine::api::core::reference_detect_module_bytes(src.as_bytes());
+
+    let bind_aot_entries = |rt: &Runtime| {
+        if binding_count > 0 && !bindings.is_null() {
+            let slice = unsafe { slice::from_raw_parts(bindings, binding_count) };
+            let pairs: Vec<(&str, AotEntry)> = slice
+                .iter()
+                .filter(|b| !b.entry.is_null())
+                .map(|b| {
+                    let name = unsafe { b.name.as_str() };
+                    let f: tachyon_core::AotEntryFn = unsafe { core::mem::transmute(b.entry) };
+                    (name, AotEntry::new(f))
+                })
+                .collect();
+            let _ = rt.with_core_mut(|core| {
+                let mut matched: Vec<(tachyon_core::CodeUnitId, AotEntry)> = Vec::new();
+                for (unit_id, unit) in core.units().all() {
+                    if let Some(atom) = unit.name_atom {
+                        let units: Vec<u16> = core.heap().string(atom).repr().units().collect();
+                        let unit_name = alloc::string::String::from_utf16_lossy(&units);
+                        if let Some((_, aot_entry)) = pairs.iter().find(|(n, _)| *n == unit_name) {
+                            matched.push((unit_id, *aot_entry));
+                        }
+                    }
+                }
+                for (unit_id, aot_entry) in matched {
+                    core.set_aot_entry(unit_id, Some(aot_entry));
+                }
+            });
         }
     };
 
-    if binding_count > 0 && !bindings.is_null() {
-        let slice = unsafe { slice::from_raw_parts(bindings, binding_count) };
-        let pairs: Vec<(&str, AotEntry)> = slice
-            .iter()
-            .filter(|b| !b.entry.is_null())
-            .map(|b| {
-                let name = unsafe { b.name.as_str() };
-                let f: tachyon_core::AotEntryFn = unsafe { core::mem::transmute(b.entry) };
-                (name, AotEntry::new(f))
-            })
-            .collect();
-        let _ = holder.rt.with_core_mut(|core| {
-            let mut matched: Vec<(tachyon_core::CodeUnitId, AotEntry)> = Vec::new();
-            for (unit_id, unit) in core.units().all() {
-                if let Some(atom) = unit.name_atom {
-                    let units: Vec<u16> = core.heap().string(atom).repr().units().collect();
-                    let unit_name = alloc::string::String::from_utf16_lossy(&units);
-                    if let Some((_, aot_entry)) = pairs.iter().find(|(n, _)| *n == unit_name) {
-                        matched.push((unit_id, *aot_entry));
+    if is_module {
+        let compiled = match ctx.compile_module_with_filename(src, "<aot-entry>") {
+            Ok(c) => c,
+            Err(err) => {
+                eprintln!("Compile error: {err}");
+                return 1;
+            }
+        };
+        bind_aot_entries(&holder.rt);
+        match ctx.execute_module(&compiled) {
+            Ok(val) => {
+                let _ = holder.rt.run_jobs();
+                if let Some(obj) = val.as_object() {
+                    if let Ok(Some(snap)) = holder.rt.promise_snapshot(obj) {
+                        if snap.state() == tachyon::engine::api::core::PromiseState::Rejected {
+                            let msg = holder
+                                .rt
+                                .print_value(snap.result())
+                                .unwrap_or_else(|_| "<rejected>".into());
+                            eprintln!("Uncaught {msg}");
+                            return 1;
+                        }
                     }
                 }
+                if !out_val.is_null() {
+                    unsafe { *out_val = api_value_to_bits(&holder.rt, &val) };
+                }
+                0
             }
-            for (unit_id, aot_entry) in matched {
-                core.set_aot_entry(unit_id, Some(aot_entry));
+            Err(err) => {
+                eprintln!("Uncaught {err}");
+                1
             }
-        });
-    }
-
-    match ctx.execute(&compiled) {
-        Ok(val) => {
-            let _ = holder.rt.run_jobs();
-            if !out_val.is_null() {
-                unsafe { *out_val = api_value_to_bits(&holder.rt, &val) };
-            }
-            0
         }
-        Err(err) => {
-            eprintln!("Uncaught {err}");
-            1
+    } else {
+        let compiled = match ctx.compile(src) {
+            Ok(c) => c,
+            Err(err) => {
+                eprintln!("Compile error: {err}");
+                return 1;
+            }
+        };
+        bind_aot_entries(&holder.rt);
+        match ctx.execute(&compiled) {
+            Ok(val) => {
+                let _ = holder.rt.run_jobs();
+                if !out_val.is_null() {
+                    unsafe { *out_val = api_value_to_bits(&holder.rt, &val) };
+                }
+                0
+            }
+            Err(err) => {
+                eprintln!("Uncaught {err}");
+                1
+            }
         }
     }
 }
@@ -2149,6 +2271,75 @@ pub extern "C" fn tachyon_rt_run_main_raw(
         use_hybrid,
         out_val,
     )
+}
+
+/// Synchronously loads, links, and evaluates a module by specifier (e.g. `xmas:*`,
+/// `node:*`, `tachyon:unsafe`) via the runtime's built-in module registry and
+/// `ModuleLoader`, writing its namespace object to `out_val`.
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_import_module_raw(
+    cx: *mut c_void,
+    spec_ptr: *const u8,
+    spec_len: usize,
+    out_val: *mut u64,
+) -> TachyonAbiStatus {
+    let cx = unsafe { cx_mut(cx) };
+    let spec = if spec_ptr.is_null() || spec_len == 0 {
+        ""
+    } else {
+        let bytes = unsafe { slice::from_raw_parts(spec_ptr, spec_len) };
+        match core::str::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(_) => {
+                let err = cx
+                    .native_mut()
+                    .new_error(tachyon_core::ErrorKind::Type, "invalid UTF-8 module specifier")
+                    .unwrap_or(Value::UNDEFINED);
+                cx.set_exception(err);
+                return TachyonAbiStatus::Threw;
+            }
+        }
+    };
+    match cx.native_mut().import_module_namespace(spec, "<aot-entry>") {
+        Ok(ns) => {
+            if !out_val.is_null() {
+                unsafe { *out_val = ns.bits() };
+            }
+            TachyonAbiStatus::Ok
+        }
+        Err(thrown) => {
+            cx.set_exception(thrown.0);
+            TachyonAbiStatus::Threw
+        }
+    }
+}
+
+/// Executes dynamic `import(specifier, options)` through the runtime's unified
+/// `ModuleLoader` and built-in module registry, returning the resulting Promise.
+#[unsafe(no_mangle)]
+pub extern "C" fn tachyon_dynamic_import_raw(
+    cx: *mut c_void,
+    spec_val: u64,
+    opts_val: u64,
+    out_val: *mut u64,
+) -> TachyonAbiStatus {
+    let cx = unsafe { cx_mut(cx) };
+    match cx.native_mut().dynamic_import(
+        Value::from_bits(spec_val),
+        Value::from_bits(opts_val),
+        "<aot-entry>",
+    ) {
+        Ok(promise) => {
+            if !out_val.is_null() {
+                unsafe { *out_val = promise.bits() };
+            }
+            TachyonAbiStatus::Ok
+        }
+        Err(thrown) => {
+            cx.set_exception(thrown.0);
+            TachyonAbiStatus::Threw
+        }
+    }
 }
 
 /// Escape-analyzed SoA buffer descriptor used by `NjvmBackend`.

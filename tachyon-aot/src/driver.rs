@@ -99,6 +99,41 @@ impl fmt::Display for NativeBuildError {
 impl std::error::Error for NativeBuildError {}
 
 /// Compiles JS/TS source through tsrs + Tachyon AOT IR + `NjvmBackend` into a native executable.
+/// Compiles JS/TS source directly into a linkerless `Tachyon Image v1` byte buffer
+/// suitable for appending to `tachyon-stub` or a custom host stub such as `xmas-stub`.
+pub fn compile_source_to_image(
+    filename: &str,
+    source: &str,
+    source_kind: SourceKind,
+    goal: ParseGoal,
+    opt_level: OptimizationLevel,
+    gc_stress_interval: u32,
+) -> Result<(Vec<u8>, NjvmBackendOutput), NativeBuildError> {
+    let (fallback_js, module) =
+        lower_with_source(filename, source, source_kind, goal).map_err(|e| NativeBuildError {
+            message: format!("AOT IR lowering failed: {e}"),
+        })?;
+
+    let njvm_cfg = NjvmBackendConfig {
+        emit_main: true,
+        fallback_js_source: Some(fallback_js.into_owned()),
+        gc_stress_interval,
+        target: host_target_spec(),
+        opt_level,
+    };
+    let njvm_output =
+        compile_with_backend(&module, &NjvmBackend::new(njvm_cfg)).map_err(|e| NativeBuildError {
+            message: format!("NjvmBackend emission failed: {e}"),
+        })?;
+    let image_bytes = njvm_output
+        .image_bytes
+        .clone()
+        .ok_or_else(|| NativeBuildError {
+            message: "NjvmBackend did not produce a Tachyon Image v1".to_owned(),
+        })?;
+    Ok((image_bytes, njvm_output))
+}
+
 pub fn compile_source_to_native(
     filename: &str,
     source: &str,

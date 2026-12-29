@@ -315,6 +315,22 @@ impl FnLowerer {
                 ));
                 Ok(Expr::local(res_local, ValType::JsVal))
             }
+            Expression::ImportExpression(imp) => {
+                let spec = coerce_expr(self.lower_expr(m, &imp.source)?, ValType::JsVal);
+                let opts = match &imp.options {
+                    Some(o) => coerce_expr(self.lower_expr(m, o)?, ValType::JsVal),
+                    None => Expr::const_undefined(),
+                };
+                let fx = crate::ir::Effects::CALL | crate::ir::Effects::WRITE_MEM;
+                let sym = m.module.intern_abi_symbol(
+                    "tachyon_dynamic_import_raw",
+                    vec![ValType::JsVal, ValType::JsVal],
+                    ValType::JsVal,
+                    fx,
+                    true,
+                );
+                Ok(Expr::call_abi(sym, vec![spec, opts], ValType::JsVal, fx))
+            }
             other => Err(FallbackReason::UnsupportedExpression(format!(
                 "{:?}",
                 std::mem::discriminant(other)

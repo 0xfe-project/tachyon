@@ -1,9 +1,10 @@
 //! Statement lowering for `FnLowerer`.
 
 use tachyon_frontend::syntax::{
-    AssignmentOperator, AssignmentTarget, BindingPatternKind, Expression, ForStatementInit,
-    SimpleAssignmentTarget, Statement, UpdateOperator, VariableDeclaration,
-    VariableDeclarationKind,
+    AssignmentOperator, AssignmentTarget, BindingPatternKind, Declaration,
+    ExportDefaultDeclarationKind, Expression, ForStatementInit, ImportDeclarationSpecifier,
+    ImportOrExportKind, ModuleExportName, SimpleAssignmentTarget, Statement, UpdateOperator,
+    VariableDeclaration, VariableDeclarationKind,
 };
 
 use tachyon_frontend::{TsTypeHint, TypedArrayKind};
@@ -327,6 +328,142 @@ impl FnLowerer {
             Statement::ForOfStatement(_) => {
                 Err(FallbackReason::UnsupportedSyntax("for..of loop".to_owned()))
             }
+            Statement::ImportDeclaration(imp) => {
+                if imp.import_kind == ImportOrExportKind::Type {
+                    return Ok(Vec::new());
+                }
+                let spec_sid = m.module.intern_string(imp.source.value.as_str());
+                let fx = crate::ir::Effects::CALL | crate::ir::Effects::WRITE_MEM;
+                let sym = m.module.intern_abi_symbol(
+                    "tachyon_import_module_raw",
+                    vec![ValType::JsVal],
+                    ValType::JsVal,
+                    fx,
+                    true,
+                );
+                let ns_expr = Expr::call_abi(sym, vec![Expr::const_string(spec_sid)], ValType::JsVal, fx);
+                let Some(specifiers) = &imp.specifiers else {
+                    return Ok(vec![Stmt::expr(ns_expr)]);
+                };
+                if specifiers.is_empty() {
+                    return Ok(vec![Stmt::expr(ns_expr)]);
+                }
+                let mut out = Vec::new();
+                let ns_local = self.alloc_temp("import_ns", ValType::JsVal);
+                out.push(Stmt::assign_local(ns_local, ns_expr));
+                for sp in specifiers {
+                    let (local_name, sym_id, val_expr) = match sp {
+                        ImportDeclarationSpecifier::ImportNamespaceSpecifier(ns) => (
+                            ns.local.name.to_string(),
+                            ns.local.symbol_id.get().map(|s| s.index() as u32),
+                            Expr::local(ns_local, ValType::JsVal),
+                        ),
+                        ImportDeclarationSpecifier::ImportDefaultSpecifier(def) => {
+                            let prop_sid = m.module.intern_string("default");
+                            (
+                                def.local.name.to_string(),
+                                def.local.symbol_id.get().map(|s| s.index() as u32),
+                                Expr::prop_get(
+                                    Expr::local(ns_local, ValType::JsVal),
+                                    PropKey::Named(prop_sid),
+                                ),
+                            )
+                        }
+                        ImportDeclarationSpecifier::ImportSpecifier(spec) => {
+                            let imported_name = match &spec.imported {
+                                ModuleExportName::IdentifierName(n) => n.name.as_str(),
+                                ModuleExportName::IdentifierReference(n) => n.name.as_str(),
+                                ModuleExportName::StringLiteral(s) => s.value.as_str(),
+                            };
+                            let prop_sid = m.module.intern_string(imported_name);
+                            (
+                                spec.local.name.to_string(),
+                                spec.local.symbol_id.get().map(|s| s.index() as u32),
+                                Expr::prop_get(
+                                    Expr::local(ns_local, ValType::JsVal),
+                                    PropKey::Named(prop_sid),
+                                ),
+                            )
+                        }
+                    };
+                    if self.shared_globals.contains(&local_name) {
+                        let sid = m.module.intern_string(&local_name);
+                        out.push(Stmt::assign_global(sid, val_expr));
+                    } else {
+                        let lid = self.alloc_local(local_name, ValType::JsVal, false, sym_id);
+                        out.push(Stmt::assign_local(lid, val_expr));
+                    }
+                }
+                Ok(out)
+            }
+            Statement::ExportNamedDeclaration(exp) => {
+                if exp.export_kind == ImportOrExportKind::Type {
+                    return Ok(Vec::new());
+                }
+                if exp.source.is_some() {
+                    return Err(FallbackReason::UnsupportedSyntax(
+                        "re-export declaration".to_owned(),
+                    ));
+                }
+                match &exp.declaration {
+                    Some(Declaration::VariableDeclaration(vd)) => self.lower_var_decl(m, vd),
+                    Some(Declaration::FunctionDeclaration(func)) => {
+                        let name = func.id.as_ref().map(|i| i.name.to_string());
+                        let ret_ty = m.infer_func_return_type(func.span);
+                        let fid = m.alloc_func_slot(name.clone(), ret_ty);
+                        let outer = self.child_outer_scopes();
+                        let captures = m.lower_function_into(fid, func, &outer);
+                        if let Some(n) = name {
+                            let cap_exprs: Vec<Expr> = self.capture_exprs(m, captures);
+                            let closure = Expr::make_closure(fid, cap_exprs);
+                            if self.shared_globals.contains(&n) {
+                                let sid = m.module.intern_string(&n);
+                                Ok(vec![Stmt::assign_global(sid, closure)])
+                            } else {
+                                let local = self.alloc_local(n, ValType::JsVal, false, None);
+                                Ok(vec![Stmt::assign_local(local, closure)])
+                            }
+                        } else {
+                            Ok(Vec::new())
+                        }
+                    }
+                    Some(Declaration::ClassDeclaration(_)) => Err(FallbackReason::UnsupportedSyntax(
+                        "exported class declaration".to_owned(),
+                    )),
+                    None => Ok(Vec::new()),
+                }
+            }
+            Statement::ExportDefaultDeclaration(exp) => match &exp.declaration {
+                ExportDefaultDeclarationKind::Expression(e) => {
+                    let mut out = Vec::new();
+                    let v = self.lower_expr(m, e)?;
+                    self.drain_pending(&mut out);
+                    out.push(Stmt::expr(v));
+                    Ok(out)
+                }
+                ExportDefaultDeclarationKind::FunctionDeclaration(func) => {
+                    let name = func.id.as_ref().map(|i| i.name.to_string());
+                    let ret_ty = m.infer_func_return_type(func.span);
+                    let fid = m.alloc_func_slot(name.clone(), ret_ty);
+                    let outer = self.child_outer_scopes();
+                    let captures = m.lower_function_into(fid, func, &outer);
+                    if let Some(n) = name {
+                        let cap_exprs: Vec<Expr> = self.capture_exprs(m, captures);
+                        let local = self.alloc_local(n, ValType::JsVal, false, None);
+                        Ok(vec![Stmt::assign_local(
+                            local,
+                            Expr::make_closure(fid, cap_exprs),
+                        )])
+                    } else {
+                        Ok(Vec::new())
+                    }
+                }
+                ExportDefaultDeclarationKind::ClassDeclaration(_) => {
+                    Err(FallbackReason::UnsupportedSyntax(
+                        "exported default class".to_owned(),
+                    ))
+                }
+            },
             Statement::ClassDeclaration(_) => Err(FallbackReason::UnsupportedSyntax(
                 "class declaration".to_owned(),
             )),

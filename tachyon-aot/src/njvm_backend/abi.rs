@@ -791,4 +791,20 @@ impl ModuleBuilder {
             AbiType::I32,
         )
     }
+
+    pub(super) fn fn_import_module_raw(&mut self) -> u32 {
+        self.intern_extern_fn(
+            "tachyon_import_module_raw",
+            vec![AbiType::Ptr, AbiType::Ptr, AbiType::U64, AbiType::Ptr],
+            AbiType::I32,
+        )
+    }
+
+    pub(super) fn fn_dynamic_import_raw(&mut self) -> u32 {
+        self.intern_extern_fn(
+            "tachyon_dynamic_import_raw",
+            vec![AbiType::Ptr, AbiType::U64, AbiType::U64, AbiType::Ptr],
+            AbiType::I32,
+        )
+    }
 }

@@ -708,6 +708,52 @@ impl<'a> NjvmEmitter<'a> {
         let sym = &self.aot_module.abi_symbols[symbol.0 as usize];
         let sym_name = sym.name.clone();
         let sym_ret = sym.return_type;
+        if sym_name == "tachyon_import_module_raw"
+            && args.len() == 1
+            && let ExprKind::Const(crate::ir::ConstLit::String(sid)) = args[0].kind
+        {
+            let sg = self.strings[sid.0 as usize];
+            let dst = fb.add_local(Type::U64);
+            fb.emit(lset(dst, c_u64(VAL_UNDEFINED)));
+            let fn_imp = self.mb.fn_import_module_raw();
+            fb.emit(call_c_op(
+                fn_imp,
+                vec![
+                    lget(ctx.cx_local),
+                    NExpr::ExternGlobalAddr(sg.bytes_gid),
+                    c_u64(sg.len),
+                    fb.frame_ptr(ctx.scratch_u64_off),
+                ],
+                Some(ctx.st_local),
+            ));
+            fb.emit_check_status(ctx.st_local, ctx.err_target());
+            fb.emit(lset(dst, load_u64(fb.frame_ptr(ctx.scratch_u64_off), 0)));
+            return Ok(dst);
+        }
+        if sym_name == "tachyon_dynamic_import_raw" && args.len() == 2 {
+            let saved = ctx.active_temp_roots;
+            let spec_v = self.emit_expr(fb, ctx, &args[0])?;
+            ctx.push_temp_roots(fb, &[lget(spec_v)]);
+            let opts_v = self.emit_expr(fb, ctx, &args[1])?;
+            ctx.push_temp_roots(fb, &[lget(opts_v)]);
+            let dst = fb.add_local(Type::U64);
+            fb.emit(lset(dst, c_u64(VAL_UNDEFINED)));
+            let fn_dyn = self.mb.fn_dynamic_import_raw();
+            fb.emit(call_c_op(
+                fn_dyn,
+                vec![
+                    lget(ctx.cx_local),
+                    lget(spec_v),
+                    lget(opts_v),
+                    fb.frame_ptr(ctx.scratch_u64_off),
+                ],
+                Some(ctx.st_local),
+            ));
+            ctx.pop_temp_roots(fb, saved);
+            fb.emit_check_status(ctx.st_local, ctx.err_target());
+            fb.emit(lset(dst, load_u64(fb.frame_ptr(ctx.scratch_u64_off), 0)));
+            return Ok(dst);
+        }
         let sym_params: Vec<AbiType> = args.iter().map(|a| val_type_to_abi(a.ty)).collect();
         let saved = ctx.active_temp_roots;
         let mut eval_args = Vec::with_capacity(args.len());

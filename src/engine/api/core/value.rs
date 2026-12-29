@@ -300,3 +300,47 @@ impl std::ops::Deref for CallableRef {
         &self.0
     }
 }
+
+/// A `!Send` RAII external GC root holding a JavaScript value across async
+/// host suspensions (such as `tokio::task::LocalSet` futures and Promise callbacks).
+///
+/// Dropping the last clone releases the underlying handle in the core's handle table.
+#[derive(Clone, Debug)]
+pub struct PersistentHandle {
+    value: Value,
+    _not_send: std::marker::PhantomData<*mut ()>,
+}
+
+impl PersistentHandle {
+    /// Wraps a `Value` as a persistent external GC root.
+    pub fn new(value: Value) -> Self {
+        Self {
+            value,
+            _not_send: std::marker::PhantomData,
+        }
+    }
+
+    /// Borrows the rooted `Value`.
+    pub fn value(&self) -> &Value {
+        &self.value
+    }
+
+    /// Consumes the handle and returns the underlying `Value`.
+    pub fn into_value(self) -> Value {
+        self.value
+    }
+
+    /// Returns the rooted `ObjectRef` if this handle holds an object.
+    pub fn as_object(&self) -> Option<&ObjectRef> {
+        self.value.as_object()
+    }
+
+    /// Whether any heap reference in this handle belongs to `runtime`.
+    pub fn belongs_to(&self, runtime: &super::Runtime) -> bool {
+        match &self.value {
+            Value::Object(obj) => obj.belongs_to(runtime),
+            Value::Symbol(sym) => sym.belongs_to(runtime),
+            _ => true,
+        }
+    }
+}
