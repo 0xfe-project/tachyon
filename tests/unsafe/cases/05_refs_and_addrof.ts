@@ -1,20 +1,20 @@
 import * as unsafe from "tachyon:unsafe";
 
-//@tachyon-struct
+//@tachyon struct
 class Vec3 {
   x: number = 0;
   y: number = 0;
   z: number = 0;
 }
 
-//@tachyon-struct
+//@tachyon struct
 class RigidBody {
   pos: Vec3;
-  //@tachyon-field f64[3][3]
+  //@tachyon field f64[3][3]
   inertia: number[][];
-  //@tachyon-field i32[4]
+  //@tachyon field i32[4]
   tags: number[];
-  //@tachyon-field i32
+  //@tachyon field i32
   id: number = 0;
   next: unsafe.Ptr<RigidBody> = unsafe.NULL;
 }

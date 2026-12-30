@@ -744,15 +744,30 @@ fn parse_field_base_type(s: &str) -> Result<StructFieldType, String> {
     Err(format!("invalid //@tachyon-field type: '{s}'"))
 }
 
+/// Matches `//@tachyon <subcommand> ...` (preferred) or legacy `//@tachyon-<subcommand> ...`
+/// (with optional space after `//`), returning the trimmed argument tail.
+pub(crate) fn strip_tachyon_directive<'a>(line: &'a str, subcommand: &str) -> Option<&'a str> {
+    let trimmed = line.trim();
+    let after_slashes = trimmed.strip_prefix("//")?.trim_start();
+    let after_at = after_slashes.strip_prefix("@tachyon")?;
+    let rest = if let Some(r) = after_at.strip_prefix('-') {
+        r.strip_prefix(subcommand)?
+    } else if after_at.starts_with(char::is_whitespace) {
+        after_at.trim_start().strip_prefix(subcommand)?
+    } else {
+        return None;
+    };
+    if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+        Some(rest.trim())
+    } else {
+        None
+    }
+}
+
 fn parse_struct_directive(trivia: &str) -> Result<Option<StructRepr>, String> {
     let mut found = None;
     for line in trivia.lines() {
-        let trimmed = line.trim();
-        let rest = if let Some(r) = trimmed.strip_prefix("//@tachyon-struct") {
-            r.trim()
-        } else if let Some(r) = trimmed.strip_prefix("// @tachyon-struct") {
-            r.trim()
-        } else {
+        let Some(rest) = strip_tachyon_directive(line, "struct") else {
             continue;
         };
         let repr = if rest.is_empty() {
@@ -760,11 +775,11 @@ fn parse_struct_directive(trivia: &str) -> Result<Option<StructRepr>, String> {
         } else if rest.starts_with("repr(") {
             let (r, tail) = parse_repr_clause(rest)?;
             if !tail.trim().is_empty() {
-                return Err(format!("unexpected trailing tokens in //@tachyon-struct: '{tail}'"));
+                return Err(format!("unexpected trailing tokens in //@tachyon struct: '{tail}'"));
             }
             r
         } else {
-            return Err(format!("invalid //@tachyon-struct option: '{rest}'"));
+            return Err(format!("invalid //@tachyon struct option: '{rest}'"));
         };
         found = Some(repr);
     }
@@ -773,12 +788,7 @@ fn parse_struct_directive(trivia: &str) -> Result<Option<StructRepr>, String> {
 
 fn parse_field_directive(trivia: &str) -> Result<Option<(StructFieldType, Option<u32>)>, String> {
     for line in trivia.lines() {
-        let trimmed = line.trim();
-        let rest = if let Some(r) = trimmed.strip_prefix("//@tachyon-field") {
-            r.trim()
-        } else if let Some(r) = trimmed.strip_prefix("// @tachyon-field") {
-            r.trim()
-        } else {
+        let Some(rest) = strip_tachyon_directive(line, "field") else {
             continue;
         };
         let (ty_part, explicit_align) = strip_trailing_align(rest)?;
@@ -1291,5 +1301,61 @@ interface Bad { name: string; }
             }
             other => panic!("expected AnonStruct, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn parses_space_separated_tachyon_directives_and_legacy_aliases() {
+        let src = r#"
+import * as unsafe from "tachyon:unsafe";
+
+//@tachyon struct
+interface Vec3Space {
+    //@tachyon field f32
+    x: number;
+    // @tachyon field f32
+    y: number;
+    //@tachyon field f32
+    z: number;
+}
+
+// @tachyon struct repr(C, align(16))
+class ParticleSpace {
+    pos: Vec3Space;
+    //@tachyon field u32
+    id: number = 0;
+}
+
+//@tachyon-struct repr(packed)
+interface LegacyPacked {
+    //@tachyon-field u8
+    tag: number;
+    //@tachyon field i32
+    val: number;
+}
+
+//@tachyon structnotreal
+interface Ignored {
+    a: string;
+}
+"#;
+        let out = lower("space.ts", src, SourceKind::TypeScript, ParseGoal::Script)
+            .expect("lower space-separated directives");
+        let layouts = &out.metadata.struct_layouts;
+        assert_eq!(layouts.len(), 3);
+
+        assert_eq!(layouts[0].name, "Vec3Space");
+        assert_eq!(layouts[0].size, 12);
+        assert_eq!(layouts[0].align, 4);
+
+        assert_eq!(layouts[1].name, "ParticleSpace");
+        assert!(layouts[1].is_class);
+        assert_eq!(layouts[1].size, 16);
+        assert_eq!(layouts[1].align, 16);
+        assert_eq!(layouts[1].field("id").unwrap().offset, 12);
+
+        assert_eq!(layouts[2].name, "LegacyPacked");
+        assert_eq!(layouts[2].size, 5);
+        assert_eq!(layouts[2].align, 1);
+        assert_eq!(layouts[2].field("val").unwrap().offset, 1);
     }
 }

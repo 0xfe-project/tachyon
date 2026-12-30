@@ -1,6 +1,6 @@
-# `//@tachyon-struct` and `"tachyon:unsafe"` Specification
+# `//@tachyon struct` and `"tachyon:unsafe"` Specification
 
-This document is the normative specification for Tachyon's C-ABI struct layout annotations (`//@tachyon-struct`, `//@tachyon-field`) and low-level memory / FFI built-in module (`"tachyon:unsafe"`).
+This document is the normative specification for Tachyon's C-ABI struct layout annotations (`//@tachyon struct`, `//@tachyon field`) and low-level memory / FFI built-in module (`"tachyon:unsafe"`).
 
 It is written as a single source of truth for:
 - TypeScript / JavaScript developers using Tachyon's low-level interop and zero-copy data layouts;
@@ -11,22 +11,22 @@ It is written as a single source of truth for:
 
 ## 1. Design Goals & Core Invariants
 
-1. **Interpreter / AOT Parity**: Every valid program using `//@tachyon-struct` and `"tachyon:unsafe"` MUST produce identical observable behavior in both the bytecode interpreter and the AOT native backend.
+1. **Interpreter / AOT Parity**: Every valid program using `//@tachyon struct` and `"tachyon:unsafe"` MUST produce identical observable behavior in both the bytecode interpreter and the AOT native backend.
 2. **Exact C ABI Layout**: Struct layouts match the target platform's C ABI (LP64 on 64-bit Unix: `sizeof`, `_Alignof`, and `offsetof` are bit-for-bit identical to Clang/GCC).
 3. **Non-Moving Precise GC Safety**:
-   - `//@tachyon-struct` fields MUST be pure Plain-Old-Data (POD) non-managed types. Managed JavaScript values (`JsVal`, `string`, ordinary objects, non-struct classes, closures) are forbidden inside struct memory so the precise GC never has to scan raw-pointer-casted bytes.
+   - `//@tachyon struct` fields MUST be pure Plain-Old-Data (POD) non-managed types. Managed JavaScript values (`JsVal`, `string`, ordinary objects, non-struct classes, closures) are forbidden inside struct memory so the precise GC never has to scan raw-pointer-casted bytes.
    - Tachyon's heap uses a non-moving mark-sweep collector. GC-managed struct instances (`new MyStruct()`), struct arrays (`allocArray<T>(n)`), and single-value references (`unsafe.ref(...)`) have stable memory addresses for as long as they remain reachable.
-4. **Opt-in Isolation**: Ordinary TypeScript `interface` and `class` declarations remain standard JavaScript objects governed by Tachyon's uniform object model and Shape/Hidden-Class system. Only declarations explicitly annotated with `//@tachyon-struct` receive fixed C-ABI layouts.
-5. **Standard TypeScript Compatibility**: All directives live in leading line comments (`//@tachyon-struct`, `//@tachyon-field`), and all `"tachyon:unsafe"` APIs have standard TypeScript type definitions compatible with `tsc`.
+4. **Opt-in Isolation**: Ordinary TypeScript `interface` and `class` declarations remain standard JavaScript objects governed by Tachyon's uniform object model and Shape/Hidden-Class system. Only declarations explicitly annotated with `//@tachyon struct` receive fixed C-ABI layouts.
+5. **Standard TypeScript Compatibility**: All directives live in leading line comments (`//@tachyon struct`, `//@tachyon field`), and all `"tachyon:unsafe"` APIs have standard TypeScript type definitions compatible with `tsc`.
 6. **Zero External FFI Dependencies**: Dynamic C function-pointer invocation is implemented natively inside `tachyon-core` without `libffi` and without introducing a `libc` dependency into `small-embed` / `embed` builds.
 
 ---
 
 ## 2. Directive Syntax & Type Grammar
 
-### 2.1 `//@tachyon-struct`
+### 2.1 `//@tachyon struct`
 
-Attached as a leading line comment directly above a top-level TypeScript `class` or `interface` declaration (whitespace between `//` and `@` is accepted: `//@tachyon-struct` or `// @tachyon-struct`):
+Attached as a leading line comment directly above a top-level TypeScript `class` or `interface` declaration (whitespace between `//` and `@` is accepted: `//@tachyon struct` or `// @tachyon-struct`):
 
 ```ebnf
 struct_directive := "//" ws? "@tachyon-struct" (ws repr_clause)?
@@ -41,7 +41,7 @@ repr_item        := "C"
   - `interface`: Pure compile-time layout descriptor. Emits no runtime constructor. Used with `sizeof<T>()`, `alignof<T>()`, `offsetof<T>()`, `layout<T>()`, `alloc<T>()`, `allocArray<T>(n)`, `cast<T>(ptr)`, `castArray<T>(ptr, n)`, and `readField<T>` / `writeField<T>`.
   - `class`: Defines both a compile-time layout descriptor AND a runtime constructor (`new MyStruct()`). Automatically registers its layout in the runtime struct registry under its class name and exposes static layout metadata. Methods defined on the class live on `MyStruct.prototype`; only declared fields participate in the C-ABI byte layout.
 
-### 2.2 `//@tachyon-field`
+### 2.2 `//@tachyon field`
 
 Attached as a leading line comment directly above a property signature (`interface`) or property declaration (`class`):
 
@@ -55,7 +55,7 @@ array_dim        := "[" positive_integer "]"
 base_type        := scalar_type
                   | ptr_type
                   | fn_ptr_type
-                  | ident                          (* previously declared //@tachyon-struct name *)
+                  | ident                          (* previously declared //@tachyon struct name *)
 
 scalar_type      := "i8" | "u8" | "i16" | "u16" | "i32" | "u32"
                   | "i64" | "u64" | "f32" | "f64" | "bool"
@@ -75,34 +75,34 @@ Examples:
 ```ts
 import * as unsafe from "tachyon:unsafe";
 
-//@tachyon-struct
+//@tachyon struct
 interface Vec3 {
-  //@tachyon-field f64
+  //@tachyon field f64
   x: number;
-  //@tachyon-field f64
+  //@tachyon field f64
   y: number;
-  //@tachyon-field f64
+  //@tachyon field f64
   z: number;
 }
 
-//@tachyon-struct repr(C, align(64))
+//@tachyon struct repr(C, align(64))
 class RigidBody {
   pos: Vec3;                                   // inferred: nested struct Vec3
-  //@tachyon-field f64[3][3]
+  //@tachyon field f64[3][3]
   inertia: number[][];                         // 3x3 row-major f64 matrix (72 bytes)
-  //@tachyon-field i32[4] align(16)
+  //@tachyon field i32[4] align(16)
   tags: number[];                              // 4-element i32 array aligned to 16 bytes
-  //@tachyon-field i32
+  //@tachyon field i32
   id: number = 0;
   next: unsafe.Ptr<RigidBody> = unsafe.NULL;   // inferred: ptr (8 bytes)
-  //@tachyon-field fn(*RigidBody, f64) -> void
+  //@tachyon field fn(*RigidBody, f64) -> void
   step: (self: RigidBody, dt: number) => void; // 8-byte typed C function pointer
 }
 ```
 
-### 2.3 Default Type Inference (When `//@tachyon-field` Is Omitted)
+### 2.3 Default Type Inference (When `//@tachyon field` Is Omitted)
 
-If a field inside a `//@tachyon-struct` has no `//@tachyon-field` comment, the frontend infers its C-ABI type from its TypeScript type annotation:
+If a field inside a `//@tachyon struct` has no `//@tachyon field` comment, the frontend infers its C-ABI type from its TypeScript type annotation:
 
 | TypeScript Annotation | Inferred C-ABI Type | Size / Align (LP64) |
 | --- | --- | --- |
@@ -112,12 +112,12 @@ If a field inside a `//@tachyon-struct` has no `//@tachyon-field` comment, the f
 | `unsafe.Ptr<T>` / `Ptr<T>` | `ptr` | 8 / 8 |
 | `unsafe.FnPtr<F>` / `FnPtr<F>` | `fnptr` | 8 / 8 |
 | Scalar alias (`i8`, `u32`, `f32`, `ptr`, ...) | matching scalar/ptr | per table in §3.1 |
-| Declared `//@tachyon-struct` name `S` | `Struct(S)` (inline value) | `sizeof(S)` / `alignof(S)` |
+| Declared `//@tachyon struct` name `S` | `Struct(S)` (inline value) | `sizeof(S)` / `alignof(S)` |
 | Function type `(a: T1, ...) => R` | `fn(infer(T1), ...) -> infer(R)` | 8 / 8 |
 | `string`, `object`, `any`, `unknown`, union, ordinary `class`, unannotated `T[]` | **Compile-time error** | disallowed |
 
 Notes:
-- Dynamic arrays (`number[]`) without `//@tachyon-field T[N]` are rejected because their length is not a compile-time constant.
+- Dynamic arrays (`number[]`) without `//@tachyon field T[N]` are rejected because their length is not a compile-time constant.
 - Self-referential value embedding (`struct A { a: A }` or mutual cycle `A -> B -> A`) is a compile-time error; pointer indirection (`next: unsafe.Ptr<A>`) is valid.
 
 ---
@@ -283,7 +283,7 @@ declare module "tachyon:unsafe" {
     at(index: number): T | undefined;
   }
 
-  /** Runtime layout descriptor for a //@tachyon-struct. */
+  /** Runtime layout descriptor for a //@tachyon struct. */
   export interface StructLayout {
     readonly name: string;
     readonly size: number;
@@ -402,7 +402,7 @@ declare module "tachyon:unsafe" {
 
 ### 6.1 Signature String DSL Grammar
 
-The signature string DSL reuses `repr(...)` and `align(N)` from `//@tachyon-struct` / `//@tachyon-field`:
+The signature string DSL reuses `repr(...)` and `align(N)` from `//@tachyon struct` / `//@tachyon field`:
 
 ```ebnf
 fn_sig           := ret_type "(" param_list? ")"
@@ -467,14 +467,14 @@ For any parameter typed `ptr`, `uintptr`, `*T`, `&T`, or `Ptr<T>`:
 
 ### 6.4 Function Pointer Fields Inside Structs
 
-- `//@tachyon-field fn(args) -> ret`:
+- `//@tachyon field fn(args) -> ret`:
   - Occupies 8 bytes (alignment 8) in the struct layout.
   - Reading `s.cb` returns a callable JS function bound to the current 8-byte function pointer value and the field's compiled `FnSig`.
   - Calling `s.cb(...args)`:
     - If the stored pointer is `0` (`NULL`), throws `RangeError("unsafe: null function pointer call")`.
     - In AOT when `s` has a statically known struct layout, `s.cb(...args)` lowers directly to a C function-pointer cast call without allocating a wrapper closure.
   - Writing `s.cb = ptrOrNull`: stores the 8-byte address (accepts `number`, `null` → `0`, or a function created by `unsafe.bind` / read from another struct field via `fnPtrOf`).
-- `//@tachyon-field fnptr`:
+- `//@tachyon field fnptr`:
   - Occupies 8 bytes (alignment 8). Reading/writing behaves as a raw `ptr` `number`; invoke via `unsafe.call(s.raw_cb, sig, ...args)`.
 
 ### 6.5 Platform ABI Trampoline Specification
@@ -500,7 +500,7 @@ For any parameter typed `ptr`, `uintptr`, `*T`, `&T`, or `Ptr<T>`:
    - `i8..i64`, `u8..u64`, `bool`, `ptr` → read from `rax` and sign/zero-extend per return type.
    - `f32` / `f64` → read from `xmm0`.
 4. **AOT lowering**:
-   - When `sig` is a compile-time constant (literal string, static `//@tachyon-field fn(...)`, or constant `unsafe.sig`), the C backend emits a direct C `typedef` (including C `struct` definitions for by-value structs) and casts `fnPtr` directly to the exact C function pointer type so Clang/GCC generates native ABI code directly.
+   - When `sig` is a compile-time constant (literal string, static `//@tachyon field fn(...)`, or constant `unsafe.sig`), the C backend emits a direct C `typedef` (including C `struct` definitions for by-value structs) and casts `fnPtr` directly to the exact C function pointer type so Clang/GCC generates native ABI code directly.
    - Dynamic `sig` values invoke the shared `tachyon_unsafe_call_dynamic` ABI trampoline, guaranteeing identical behavior between interpreter and AOT.
 
 #### AAPCS64 (aarch64)
@@ -515,8 +515,8 @@ For any parameter typed `ptr`, `uintptr`, `*T`, `&T`, or `Ptr<T>`:
 
 | Condition | Behavior |
 | --- | --- |
-| Managed field type (`string`, `object`, `any`, ordinary `class`) in `//@tachyon-struct` | Compile-time syntax/semantic error |
-| Unsized array (`number[]`) without `//@tachyon-field T[N]` | Compile-time error |
+| Managed field type (`string`, `object`, `any`, ordinary `class`) in `//@tachyon struct` | Compile-time syntax/semantic error |
+| Unsized array (`number[]`) without `//@tachyon field T[N]` | Compile-time error |
 | Zero or non-integer array dimension (`i32[0]`) | Compile-time error |
 | Value-embedding cycle (`A -> B -> A`) | Compile-time error |
 | Invalid `repr(...)` or non-power-of-two `align(N)` | Compile-time error |

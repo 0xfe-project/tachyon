@@ -1,48 +1,48 @@
 import * as unsafe from "tachyon:unsafe";
 
-//@tachyon-struct
+//@tachyon struct
 class PairI32 {
-  //@tachyon-field i32
+  //@tachyon field i32
   a: number = 0;
-  //@tachyon-field i32
+  //@tachyon field i32
   b: number = 0;
 }
 
-//@tachyon-struct
+//@tachyon struct
 class Vec2F64 {
   x: number = 0;
   y: number = 0;
 }
 
-//@tachyon-struct
+//@tachyon struct
 class TaggedF64 {
-  //@tachyon-field i64
+  //@tachyon field i64
   tag: number = 0;
   value: number = 0;
 }
 
-//@tachyon-struct
+//@tachyon struct
 class PointF32Flag {
-  //@tachyon-field f32
+  //@tachyon field f32
   x: number = 0;
-  //@tachyon-field f32
+  //@tachyon field f32
   y: number = 0;
-  //@tachyon-field i32
+  //@tachyon field i32
   flag: number = 0;
 }
 
-//@tachyon-struct
+//@tachyon struct
 class BigVec3 {
   x: number = 0;
   y: number = 0;
   z: number = 0;
 }
 
-//@tachyon-struct
+//@tachyon struct
 class BigPayload {
-  //@tachyon-field i64
+  //@tachyon field i64
   id: number = 0;
-  //@tachyon-field f64[4]
+  //@tachyon field f64[4]
   m: number[];
 }
 

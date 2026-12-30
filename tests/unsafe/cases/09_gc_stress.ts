@@ -1,6 +1,6 @@
 import * as unsafe from "tachyon:unsafe";
 
-//@tachyon-struct
+//@tachyon struct
 class Vec2 {
   x: number = 0;
   y: number = 0;

@@ -1,9 +1,9 @@
 "use strict";
 import * as unsafe from "tachyon:unsafe";
 
-//@tachyon-struct
+//@tachyon struct
 interface Item {
-  //@tachyon-field i32
+  //@tachyon field i32
   id: number;
   val: number;
 }

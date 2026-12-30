@@ -1,12 +1,12 @@
 import * as unsafe from "tachyon:unsafe";
 
-//@tachyon-struct
+//@tachyon struct
 class HandlerVTable {
-  //@tachyon-field ptr
+  //@tachyon field ptr
   ctx: number = 0;
-  //@tachyon-field fn(ptr, i32, f64) -> i32
+  //@tachyon field fn(ptr, i32, f64) -> i32
   compute: (ctx: number, x: number, factor: number) => number;
-  //@tachyon-field fnptr
+  //@tachyon field fnptr
   raw_fn: number = 0;
 }
 

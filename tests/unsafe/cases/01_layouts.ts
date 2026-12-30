@@ -1,91 +1,91 @@
 import * as unsafe from "tachyon:unsafe";
 
-//@tachyon-struct
+//@tachyon struct
 interface LayoutInfo {
-  //@tachyon-field u64
+  //@tachyon field u64
   size: number;
-  //@tachyon-field u64
+  //@tachyon field u64
   align: number;
-  //@tachyon-field u64
+  //@tachyon field u64
   off0: number;
-  //@tachyon-field u64
+  //@tachyon field u64
   off1: number;
-  //@tachyon-field u64
+  //@tachyon field u64
   off2: number;
-  //@tachyon-field u64
+  //@tachyon field u64
   off3: number;
-  //@tachyon-field u64
+  //@tachyon field u64
   off4: number;
 }
 
-//@tachyon-struct
+//@tachyon struct
 interface LayoutBasic {
-  //@tachyon-field i8
+  //@tachyon field i8
   a: number;
-  //@tachyon-field i32
+  //@tachyon field i32
   b: number;
-  //@tachyon-field u16
+  //@tachyon field u16
   c: number;
-  //@tachyon-field f64
+  //@tachyon field f64
   d: number;
-  //@tachyon-field bool
+  //@tachyon field bool
   e: boolean;
 }
 
-//@tachyon-struct repr(packed)
+//@tachyon struct repr(packed)
 interface LayoutPacked {
-  //@tachyon-field u8
+  //@tachyon field u8
   tag: number;
-  //@tachyon-field i32
+  //@tachyon field i32
   val: number;
-  //@tachyon-field u16
+  //@tachyon field u16
   flags: number;
-  //@tachyon-field f64
+  //@tachyon field f64
   weight: number;
 }
 
-//@tachyon-struct repr(C, align(64))
+//@tachyon struct repr(C, align(64))
 interface LayoutAligned64 {
   x: number;
   y: number;
-  //@tachyon-field i32
+  //@tachyon field i32
   id: number;
 }
 
-//@tachyon-struct
+//@tachyon struct
 interface LayoutFieldAlign {
-  //@tachyon-field u8
+  //@tachyon field u8
   tag: number;
-  //@tachyon-field i32 align(16)
+  //@tachyon field i32 align(16)
   aligned_i32: number;
-  //@tachyon-field u8
+  //@tachyon field u8
   tail: number;
 }
 
-//@tachyon-struct
+//@tachyon struct
 interface Vec3 {
   x: number;
   y: number;
   z: number;
 }
 
-//@tachyon-struct
+//@tachyon struct
 interface RigidBody {
   pos: Vec3;
-  //@tachyon-field f64[3][3]
+  //@tachyon field f64[3][3]
   inertia: number[][];
-  //@tachyon-field i32[4]
+  //@tachyon field i32[4]
   tags: number[];
-  //@tachyon-field i32
+  //@tachyon field i32
   id: number;
   next: unsafe.Ptr<RigidBody>;
 }
 
-//@tachyon-struct
+//@tachyon struct
 interface MeshPatch {
-  //@tachyon-field Vec3[2][3]
+  //@tachyon field Vec3[2][3]
   verts: Vec3[][];
-  //@tachyon-field u32
+  //@tachyon field u32
   count: number;
 }
 

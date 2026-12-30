@@ -1,9 +1,9 @@
-# Tachyon `"tachyon:unsafe"` & `//@tachyon-struct` C-ABI Test Suite
+# Tachyon `"tachyon:unsafe"` & `//@tachyon struct` C-ABI Test Suite
 
 This directory contains C11 ground-truth fixtures and TypeScript/JavaScript conformance cases verifying:
 - Exact LP64 C-ABI struct layouts (`repr(C)`, `repr(packed)`, `repr(align(N))`, field `align(N)`),
 - Nested structs (`struct in struct`) and multi-dimensional fixed arrays (`T[N]`, `T[N][M]`, `Struct[N][M]`),
-- `class //@tachyon-struct` instantiation (`new`) and full `Object.*` / JS interop,
+- `class //@tachyon struct` instantiation (`new`) and full `Object.*` / JS interop,
 - `StructArray<T>` indexing, iteration, and bounds checking,
 - `unsafe.ref(&T)`, `unsafe.addrOf(obj, field?)`, and `TypedArray` pointer unwrapping,
 - Dynamic `unsafe.call` / `unsafe.bind` (register spills >6 ints / >8 floats, mixed args, variadic),

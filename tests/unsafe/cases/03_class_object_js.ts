@@ -1,11 +1,11 @@
 "use strict";
 import * as unsafe from "tachyon:unsafe";
 
-//@tachyon-struct
+//@tachyon struct
 class Point {
   x: number = 1.5;
   y: number = -2.5;
-  //@tachyon-field i32
+  //@tachyon field i32
   id: number = 42;
 
   constructor(x?: number, y?: number) {
