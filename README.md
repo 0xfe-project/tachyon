@@ -180,6 +180,7 @@ The generated compiler interface in `tachyon-abi` is internal and is not a repla
 | **[Command line](apps/web/docs/cli.md)** | Running scripts and modules, diagnostics, heap limits |
 | **[Native compiler](docs/compiler.md)** | `tachyonc`, linkerless NJVM `Tachyon Image v1`, the compiler report, hybrid fallback |
 | **[Unsafe & C-ABI](docs/unsafe.md)** | `//@tachyon struct`, `"tachyon:unsafe"`, raw pointers, fixed arrays, zero-`libffi` C calls |
+| **[GPU Compute](docs/gpu.md)** | `//@tachyon kernel`, `//@tachyon shared`, `"tachyon:gpu"`, SPIR-V 1.5 & Metal MSL 3.x |
 | **[Embed Tachyon](docs/embedding.md)** | Rust host, C host, host services and callbacks |
 | **[Rust API](docs/api.md)** | `Runtime`, `Context`, `Value`, calls and exceptions |
 | **[Values and calls](apps/web/docs/values.md)** | Values that cross between Rust and JavaScript |

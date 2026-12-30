@@ -20,13 +20,15 @@ workspace = true
 [dependencies]
 tachyon-host = { workspace = true }
 tachyon = { workspace = true }
+tachyon-gpu = { workspace = true, features = ["runtime", "jit"], optional = true }
 
 [[bin]]
 name = "tachyon"
 path = "src/main.rs"
 
 [features]
-default = []
+default = ["gpu"]
+gpu = ["dep:tachyon-gpu"]
 test262-host = ["tachyon/test262-host"]
 # `tachyon --gc-stress=N`: the stress collector.
 gc-stress = ["tachyon/gc-stress"]

@@ -13,7 +13,9 @@ use tachyon_frontend::{ParseGoal, SourceKind};
 
 use crate::backend::compile_with_backend;
 use crate::lower::lower_with_source;
-use crate::njvm_backend::{NjvmBackend, NjvmBackendConfig, NjvmBackendOutput, host_target_spec};
+use crate::njvm_backend::{
+    NjvmBackend, NjvmBackendConfig, NjvmBackendOutput, PrecompiledGpuKernel, host_target_spec,
+};
 
 /// Build configuration for compiling JS/TS source into a native executable.
 #[derive(Clone, Debug)]
@@ -101,6 +103,41 @@ impl std::error::Error for NativeBuildError {}
 /// Compiles JS/TS source through tsrs + Tachyon AOT IR + `NjvmBackend` into a native executable.
 /// Compiles JS/TS source directly into a linkerless `Tachyon Image v1` byte buffer
 /// suitable for appending to `tachyon-stub` or a custom host stub such as `xmas-stub`.
+fn compile_precompiled_gpu_kernels(
+    filename: &str,
+    source: &str,
+    source_kind: SourceKind,
+) -> Result<Vec<PrecompiledGpuKernel>, NativeBuildError> {
+    if !matches!(source_kind, SourceKind::TypeScript | SourceKind::Tsx)
+        || !source.contains("@tachyon")
+    {
+        return Ok(Vec::new());
+    }
+    // Only compile if the file actually has GPU kernels
+    let lowered = tachyon_frontend::lower(filename, source, source_kind, ParseGoal::Script)
+        .map_err(|e| NativeBuildError {
+            message: format!("frontend lower failed: {e}"),
+        })?;
+    if lowered.metadata.gpu_kernels.is_empty() {
+        return Ok(Vec::new());
+    }
+    let compiled = tachyon_gpu::compile_ts_gpu_module(filename, source).map_err(|e| {
+        NativeBuildError {
+            message: format!("GPU kernel compilation failed: {e}"),
+        }
+    })?;
+    Ok(compiled
+        .kernels
+        .into_iter()
+        .map(|k| PrecompiledGpuKernel {
+            name: k.spec.name,
+            workgroup_size: k.spec.workgroup_size,
+            spirv: k.spirv,
+            metal: k.metal,
+        })
+        .collect())
+}
+
 pub fn compile_source_to_image(
     filename: &str,
     source: &str,
@@ -114,9 +151,11 @@ pub fn compile_source_to_image(
             message: format!("AOT IR lowering failed: {e}"),
         })?;
 
+    let precompiled_gpu_kernels = compile_precompiled_gpu_kernels(filename, source, source_kind)?;
     let njvm_cfg = NjvmBackendConfig {
         emit_main: true,
         fallback_js_source: Some(fallback_js.into_owned()),
+        precompiled_gpu_kernels,
         gc_stress_interval,
         target: host_target_spec(),
         opt_level,
@@ -147,9 +186,11 @@ pub fn compile_source_to_native(
             message: format!("AOT IR lowering failed: {e}"),
         })?;
 
+    let precompiled_gpu_kernels = compile_precompiled_gpu_kernels(filename, source, source_kind)?;
     let njvm_cfg = NjvmBackendConfig {
         emit_main: true,
         fallback_js_source: Some(fallback_js.into_owned()),
+        precompiled_gpu_kernels,
         gc_stress_interval: config.gc_stress_interval,
         target: host_target_spec(),
         opt_level: config.opt_level,

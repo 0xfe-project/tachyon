@@ -111,6 +111,9 @@ pub fn emit_tachyon_image(artifact: &CompiledArtifact) -> Result<Vec<u8>, String
                 bss_size = off + sec.bss_size as usize;
                 sec_map.insert(sec.id, (SEC_BSS, off));
             }
+            SectionKind::TlsData | SectionKind::TlsBss => {
+                return Err("TLS sections are not supported in Tachyon Image v1".to_owned());
+            }
         }
     }
 

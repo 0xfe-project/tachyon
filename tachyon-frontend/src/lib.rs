@@ -23,6 +23,7 @@ macro_rules! phase {
 mod analysis;
 mod checks;
 mod emit;
+pub mod gpu;
 mod metadata;
 mod project;
 pub mod struct_layout;
@@ -31,6 +32,10 @@ pub mod syntax;
 pub use metadata::{
     BindingMetadata, ConstValue, FunctionTypeMetadata, NodeId, NodeMetadata, ParamTypeMetadata,
     PrimitiveType, SourceSpan, TachyonMetadata, TsTypeHint, TypedArrayKind,
+};
+pub use gpu::{
+    GpuDiagnosticError, GpuElementType, GpuKernelSpec, GpuParamSpec, GpuParamType, GpuScalarType,
+    GpuSharedSpec, collect_gpu_metadata_checked, parse_kernel_directive, parse_shared_directive,
 };
 pub use struct_layout::{
     FnSigSpec, SigType, StructFieldLayout, StructFieldType, StructLayout, StructLayoutError,
@@ -294,16 +299,45 @@ fn prepare<'a, T>(
                     column,
                 }
             })?;
+        let (gpu_kernels, gpu_shared_vars) =
+            gpu::collect_gpu_metadata_checked(source, file, &metadata.struct_layouts).map_err(
+                |err| {
+                    let (line, column) = position(source, err.offset);
+                    Diagnostic {
+                        message: err.message,
+                        filename: filename.into(),
+                        span: Some(SourceSpan {
+                            start: err.offset as u32,
+                            end: err.offset as u32,
+                        }),
+                        line,
+                        column,
+                    }
+                },
+            )?;
+        metadata.gpu_kernels = gpu_kernels;
+        metadata.gpu_shared_vars = gpu_shared_vars;
     }
     let (code, cuts) = if transformed {
         let reuse = visitor.is_some()
             && kind == SourceKind::TypeScript
             && goal == ParseGoal::Script
             && sanitized.is_none()
-            && metadata.struct_layouts.is_empty();
+            && metadata.struct_layouts.is_empty()
+            && metadata.gpu_kernels.is_empty()
+            && metadata.gpu_shared_vars.is_empty();
         let (js, cuts) = phase!(
             5,
-            emit::javascript(filename, source, kind, file, reuse, &metadata.struct_layouts)
+            emit::javascript(
+                filename,
+                source,
+                kind,
+                file,
+                reuse,
+                &metadata.struct_layouts,
+                &metadata.gpu_kernels,
+                &metadata.gpu_shared_vars,
+            )
         )?;
         (Cow::Owned(js), cuts)
     } else {

@@ -1754,6 +1754,7 @@ fn take_injected_host_runtime() -> Option<Runtime> {
 
 struct StandaloneRuntime {
     rt: Runtime,
+    gpu: Option<tachyon_gpu::GpuRuntime>,
 }
 
 /// Creates a standalone runtime for a compiled AOT native executable.
@@ -1764,7 +1765,8 @@ pub extern "C" fn tachyon_rt_new(gc_stress_interval: u32) -> *mut c_void {
         if gc_stress_interval > 0 {
             let _ = rt.set_gc_stress(Some(gc_stress_interval));
         }
-        return Box::into_raw(Box::new(StandaloneRuntime { rt })).cast();
+        let gpu = tachyon_gpu::install_gpu_module(&rt).ok();
+        return Box::into_raw(Box::new(StandaloneRuntime { rt, gpu })).cast();
     }
     let rt = Runtime::new();
     if gc_stress_interval > 0 {
@@ -1772,7 +1774,64 @@ pub extern "C" fn tachyon_rt_new(gc_stress_interval: u32) -> *mut c_void {
     }
     let ctx = rt.context();
     let _ = ctx.install_tachyon_helpers(&CliHelpers::default());
-    Box::into_raw(Box::new(StandaloneRuntime { rt })).cast()
+    let gpu = tachyon_gpu::install_gpu_module(&rt).ok();
+    Box::into_raw(Box::new(StandaloneRuntime { rt, gpu })).cast()
+}
+
+/// Registers a precompiled SPIR-V 1.5 compute kernel embedded in an AOT image.
+#[ffi_export]
+pub extern "C" fn tachyon_gpu_register_spirv(
+    rt_ptr: *mut c_void,
+    name_ptr: *const u8,
+    name_len: usize,
+    wx: u32,
+    wy: u32,
+    wz: u32,
+    spv_ptr: *const u8,
+    spv_len: usize,
+) {
+    if rt_ptr.is_null() || name_ptr.is_null() || spv_ptr.is_null() {
+        return;
+    }
+    let holder = unsafe { &*rt_ptr.cast::<StandaloneRuntime>() };
+    let Some(ref gpu) = holder.gpu else {
+        return;
+    };
+    let name_bytes = unsafe { slice::from_raw_parts(name_ptr, name_len) };
+    let Ok(name) = core::str::from_utf8(name_bytes) else {
+        return;
+    };
+    let spv = unsafe { slice::from_raw_parts(spv_ptr, spv_len) }.to_vec();
+    gpu.register_precompiled(tachyon_gpu::CachedKernel {
+        name: name.to_owned(),
+        workgroup_size: [wx, wy, wz],
+        spirv: spv,
+        metal: None,
+        metal_error: None,
+    });
+}
+
+/// Attaches precompiled Metal MSL 3.x source to an already-registered AOT GPU kernel.
+#[ffi_export]
+pub extern "C" fn tachyon_gpu_register_metal(
+    rt_ptr: *mut c_void,
+    name_ptr: *const u8,
+    name_len: usize,
+    msl_ptr: *const u8,
+    msl_len: usize,
+) {
+    if rt_ptr.is_null() || name_ptr.is_null() || msl_ptr.is_null() {
+        return;
+    }
+    let holder = unsafe { &*rt_ptr.cast::<StandaloneRuntime>() };
+    let Some(ref gpu) = holder.gpu else {
+        return;
+    };
+    let name_bytes = unsafe { slice::from_raw_parts(name_ptr, name_len) };
+    let msl_bytes = unsafe { slice::from_raw_parts(msl_ptr, msl_len) };
+    if let (Ok(name), Ok(msl)) = (core::str::from_utf8(name_bytes), core::str::from_utf8(msl_bytes)) {
+        gpu.attach_precompiled_metal(name, msl.to_owned());
+    }
 }
 
 /// Destroys a runtime created by `tachyon_rt_new`.

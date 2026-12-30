@@ -106,6 +106,8 @@ pub fn resolve_extern_symbol(name: &str) -> Option<usize> {
         "tachyon_to_number" => crate::tachyon_to_number as *const c_void as usize,
         "tachyon_rt_new" => crate::tachyon_rt_new as *const c_void as usize,
         "tachyon_rt_free" => crate::tachyon_rt_free as *const c_void as usize,
+        "tachyon_gpu_register_spirv" => crate::tachyon_gpu_register_spirv as *const c_void as usize,
+        "tachyon_gpu_register_metal" => crate::tachyon_gpu_register_metal as *const c_void as usize,
         "tachyon_rt_new_aot" => crate::tachyon_rt_new_aot as *const c_void as usize,
         "tachyon_rt_free_aot" => crate::tachyon_rt_free_aot as *const c_void as usize,
         "tachyon_rt_run_aot_entry" => crate::tachyon_rt_run_aot_entry as *const c_void as usize,

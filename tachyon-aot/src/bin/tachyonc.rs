@@ -7,7 +7,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         eprintln!(
-            "Usage: tachyonc <input.js|ts> [-o <output>] [--release] [--gc-stress=N] [--explain] [--dump-ir] [--emit-obj <path>] [--emit-js <path>]"
+            "Usage: tachyonc <input.js|ts> [-o <output>] [--release] [--gc-stress=N] [--explain] [--dump-ir] [--emit-obj <path>] [--emit-js <path>] [--emit-spirv <path>] [--emit-metal <path>] [--kernel <name>]"
         );
         return ExitCode::from(2);
     }
@@ -18,6 +18,9 @@ fn main() -> ExitCode {
     let mut gc_stress_interval = 0u32;
     let mut emit_obj_path: Option<PathBuf> = None;
     let mut emit_js_path: Option<PathBuf> = None;
+    let mut emit_spirv_path: Option<PathBuf> = None;
+    let mut emit_metal_path: Option<PathBuf> = None;
+    let mut kernel_name: Option<String> = None;
     let mut explain = false;
     let mut dump_ir = false;
     let mut force_linker = false;
@@ -40,6 +43,18 @@ fn main() -> ExitCode {
             "--emit-js" => {
                 i += 1;
                 emit_js_path = args.get(i).map(PathBuf::from);
+            }
+            "--emit-spirv" => {
+                i += 1;
+                emit_spirv_path = args.get(i).map(PathBuf::from);
+            }
+            "--emit-metal" => {
+                i += 1;
+                emit_metal_path = args.get(i).map(PathBuf::from);
+            }
+            "--kernel" => {
+                i += 1;
+                kernel_name = args.get(i).cloned();
             }
             s if s.starts_with("--gc-stress=") => {
                 gc_stress_interval = s["--gc-stress=".len()..].parse().unwrap_or(1);
@@ -91,6 +106,52 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
         if output.is_none() {
+            return ExitCode::SUCCESS;
+        }
+    }
+
+    if emit_spirv_path.is_some() || emit_metal_path.is_some() {
+        let compiled = match tachyon_gpu::compile_ts_gpu_module(&filename, &source) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("GPU compilation failed: {e}");
+                return ExitCode::from(1);
+            }
+        };
+        let kernel = match &kernel_name {
+            Some(name) => match compiled.kernels.iter().find(|k| k.spec.name == *name) {
+                Some(k) => k,
+                None => {
+                    eprintln!("GPU kernel '{name}' not found");
+                    return ExitCode::from(1);
+                }
+            },
+            None => &compiled.kernels[0],
+        };
+        if let Some(ref spv_path) = emit_spirv_path {
+            if let Err(e) = std::fs::write(spv_path, &kernel.spirv) {
+                eprintln!("failed to write {}: {e}", spv_path.display());
+                return ExitCode::from(1);
+            }
+        }
+        if let Some(ref msl_path) = emit_metal_path {
+            match &kernel.metal {
+                Some(msl) => {
+                    if let Err(e) = std::fs::write(msl_path, msl) {
+                        eprintln!("failed to write {}: {e}", msl_path.display());
+                        return ExitCode::from(1);
+                    }
+                }
+                None => {
+                    eprintln!(
+                        "Metal MSL generation failed: {}",
+                        kernel.metal_error.as_deref().unwrap_or("unknown error")
+                    );
+                    return ExitCode::from(1);
+                }
+            }
+        }
+        if output.is_none() && emit_obj_path.is_none() && !explain && !dump_ir {
             return ExitCode::SUCCESS;
         }
     }

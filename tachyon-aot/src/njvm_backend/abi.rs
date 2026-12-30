@@ -759,6 +759,37 @@ impl ModuleBuilder {
         self.intern_extern_fn("tachyon_rt_free", vec![AbiType::Ptr], AbiType::Void)
     }
 
+    pub(super) fn fn_gpu_register_spirv(&mut self) -> u32 {
+        self.intern_extern_fn(
+            "tachyon_gpu_register_spirv",
+            vec![
+                AbiType::Ptr,
+                AbiType::Ptr,
+                AbiType::U64,
+                AbiType::U32,
+                AbiType::U32,
+                AbiType::U32,
+                AbiType::Ptr,
+                AbiType::U64,
+            ],
+            AbiType::Void,
+        )
+    }
+
+    pub(super) fn fn_gpu_register_metal(&mut self) -> u32 {
+        self.intern_extern_fn(
+            "tachyon_gpu_register_metal",
+            vec![
+                AbiType::Ptr,
+                AbiType::Ptr,
+                AbiType::U64,
+                AbiType::Ptr,
+                AbiType::U64,
+            ],
+            AbiType::Void,
+        )
+    }
+
     pub(super) fn fn_rt_new_aot(&mut self) -> u32 {
         self.intern_extern_fn("tachyon_rt_new_aot", vec![AbiType::Ptr], AbiType::Ptr)
     }

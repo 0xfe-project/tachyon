@@ -153,8 +153,12 @@ pub struct TachyonMetadata {
     pub transformed: bool,
     /// Function parameter and return type hints collected before transformation.
     pub functions: Vec<FunctionTypeMetadata>,
-    /// C-ABI POD struct layouts parsed from `//@tachyon-struct` / `//@tachyon-field` directives.
+    /// C-ABI POD struct layouts parsed from `//@tachyon struct` / `//@tachyon field` directives.
     pub struct_layouts: Vec<crate::struct_layout::StructLayout>,
+    /// GPU compute kernels parsed from `//@tachyon kernel` directives.
+    pub gpu_kernels: Vec<crate::gpu::GpuKernelSpec>,
+    /// GPU workgroup-shared memory declarations parsed from `//@tachyon shared` directives.
+    pub gpu_shared_vars: Vec<crate::gpu::GpuSharedSpec>,
 }
 
 impl TachyonMetadata {

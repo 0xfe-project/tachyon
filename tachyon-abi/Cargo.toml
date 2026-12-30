@@ -20,6 +20,7 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 tachyon-core = { workspace = true }
 tachyon = { workspace = true }
+tachyon-gpu = { workspace = true, features = ["runtime"] }
 safer-ffi = { version = "0.1.13", default-features = false, features = ["alloc"] }
 
 [features]

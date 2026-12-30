@@ -428,6 +428,10 @@ fn evaluate(request: &EvaluationRequest) -> ExitCode {
             std: options.std,
             script_args: Some(request.script_args.clone()),
         })?;
+        #[cfg(feature = "gpu")]
+        {
+            let _ = tachyon_gpu::install_gpu_module(&runtime)?;
+        }
         #[cfg(feature = "test262-host")]
         if options.test262 {
             context.install_test262_host()?;

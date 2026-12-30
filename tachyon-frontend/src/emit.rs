@@ -13,6 +13,8 @@ struct Edits<'a> {
     source: &'a str,
     direct: bool,
     structs: &'a [crate::struct_layout::StructLayout],
+    gpu_kernels: &'a [crate::gpu::GpuKernelSpec],
+    gpu_shared: &'a [crate::gpu::GpuSharedSpec],
     changes: Vec<(usize, usize, String)>,
 }
 pub(super) fn javascript(
@@ -22,14 +24,21 @@ pub(super) fn javascript(
     file: P<SourceFile>,
     reuse: bool,
     structs: &[crate::struct_layout::StructLayout],
+    gpu_kernels: &[crate::gpu::GpuKernelSpec],
+    gpu_shared: &[crate::gpu::GpuSharedSpec],
 ) -> Result<(String, Option<Vec<(u32, u32)>>), Diagnostic> {
     let mut edits = Edits {
         source,
         structs,
+        gpu_kernels,
+        gpu_shared,
         changes: Vec::new(),
         direct: reuse
             && structs.is_empty()
+            && gpu_kernels.is_empty()
+            && gpu_shared.is_empty()
             && !source.contains("tachyon:unsafe")
+            && !source.contains("tachyon:gpu")
             && !source.contains(['\\', '\u{2028}', '\u{2029}'])
             && !source.contains("/*"),
     };
@@ -70,7 +79,15 @@ pub(super) fn javascript(
         }
         cuts = Some(offsets);
     }
-    Ok((edits.render(0, source.len()), cuts))
+    let mut rendered = edits.render(0, source.len());
+    if !gpu_kernels.is_empty() {
+        let prelude = format!(
+            "const __tachyon_gpu_mod = tachyonGpu._registerModule({source:?});
+"
+        );
+        rendered.insert_str(0, &prelude);
+    }
+    Ok((rendered, cuts))
 }
 impl<'a> Edits<'a> {
     fn start(&self, n: N) -> usize {
@@ -99,6 +116,8 @@ impl<'a> Edits<'a> {
             changes: vec![],
             direct: false,
             structs: self.structs,
+            gpu_kernels: self.gpu_kernels,
+            gpu_shared: self.gpu_shared,
         };
         edits.visit(n);
         edits.render(self.start(n), end(n))
@@ -556,18 +575,23 @@ impl<'a> Edits<'a> {
             K::ImportDeclaration => {
                 if let Some(mod_spec) = n.module_specifier() {
                     let spec = self.text(mod_spec).trim().trim_matches(|c| c == '"' || c == '\'');
-                    if spec == "tachyon:unsafe" {
+                    if spec == "tachyon:unsafe" || spec == "tachyon:gpu" {
+                        let global_name = if spec == "tachyon:gpu" {
+                            "tachyonGpu"
+                        } else {
+                            "tachyonUnsafe"
+                        };
                         if let Some(ic) = n.import_clause() {
                             let clause = ic.as_import_clause();
                             let mut decls = String::new();
                             if let Some(def_name) = clause.name {
-                                decls.push_str(&format!("const {} = tachyonUnsafe;", self.text(def_name)));
+                                decls.push_str(&format!("const {} = {global_name};", self.text(def_name)));
                             }
                             if let Some(nb) = clause.named_bindings {
                                 match nb.kind() {
                                     K::NamespaceImport => {
                                         let ns_name = nb.as_namespace_import().name();
-                                        decls.push_str(&format!("const {} = tachyonUnsafe;", self.text(ns_name)));
+                                        decls.push_str(&format!("const {} = {global_name};", self.text(ns_name)));
                                     }
                                     K::NamedImports => {
                                         let mut parts = Vec::new();
@@ -575,12 +599,34 @@ impl<'a> Edits<'a> {
                                             if el.is_type_only() {
                                                 continue;
                                             }
-                                            let spec = el.as_import_specifier();
-                                            let local = self.text(spec.name());
-                                            let imported = spec
+                                            let ispec = el.as_import_specifier();
+                                            let local = self.text(ispec.name());
+                                            let imported = ispec
                                                 .property_name()
                                                 .map(|x| self.text(x))
                                                 .unwrap_or(local);
+                                            if spec == "tachyon:gpu"
+                                                && matches!(
+                                                    imported,
+                                                    "Buffer"
+                                                        | "BufferMut"
+                                                        | "Shared"
+                                                        | "Dim3"
+                                                        | "i8"
+                                                        | "u8"
+                                                        | "i16"
+                                                        | "u16"
+                                                        | "i32"
+                                                        | "u32"
+                                                        | "i64"
+                                                        | "u64"
+                                                        | "f32"
+                                                        | "f64"
+                                                        | "bool"
+                                                )
+                                            {
+                                                continue;
+                                            }
                                             if !local.is_empty() {
                                                 if imported == local {
                                                     parts.push(local.to_owned());
@@ -590,7 +636,7 @@ impl<'a> Edits<'a> {
                                             }
                                         }
                                         if !parts.is_empty() {
-                                            decls.push_str(&format!("const {{{}}} = tachyonUnsafe;", parts.join(", ")));
+                                            decls.push_str(&format!("const {{{}}} = {global_name};", parts.join(", ")));
                                         }
                                     }
                                     _ => {}
@@ -643,8 +689,78 @@ impl<'a> Edits<'a> {
                 }
                 self.angles(n.type_parameters());
             }
+            K::FunctionDeclaration => {
+                if !self.gpu_kernels.is_empty()
+                    && let Some(id) = n.name()
+                    && let Some(k) = self.gpu_kernels.iter().find(|k| k.name == id.text())
+                {
+                    let export = if k.is_exported { "export " } else { "" };
+                    let [wx, wy, wz] = k.workgroup_size;
+                    let mut params_js = String::new();
+                    for (idx, p) in k.params.iter().enumerate() {
+                        if idx > 0 {
+                            params_js.push(',');
+                        }
+                        match &p.ty {
+                            crate::gpu::GpuParamType::Scalar(s) => {
+                                params_js.push_str(&format!(
+                                    r#"{{name:{:?},kind:"scalar",type:{:?}}}"#,
+                                    p.name,
+                                    s.tag_name()
+                                ));
+                            }
+                            crate::gpu::GpuParamType::Buffer { elem, mutable } => {
+                                let elem_size = elem.byte_size(self.structs).unwrap_or(4);
+                                params_js.push_str(&format!(
+                                    r#"{{name:{:?},kind:"buffer",elem:{:?},elemSize:{},mutable:{}}}"#,
+                                    p.name,
+                                    elem.tag_name(),
+                                    elem_size,
+                                    mutable
+                                ));
+                            }
+                        }
+                    }
+                    self.replace(
+                        n,
+                        format!(
+                            "{export}const {} = __tachyon_gpu_mod.kernel({:?}, [{wx},{wy},{wz}], [{params_js}]);",
+                            k.name, k.name
+                        ),
+                    );
+                    return;
+                }
+                self.angles(n.type_parameters());
+            }
+            K::VariableStatement => {
+                if !self.gpu_shared.is_empty() {
+                    let decls = n
+                        .as_variable_statement()
+                        .declaration_list
+                        .as_variable_declaration_list()
+                        .declarations
+                        .nodes();
+                    if decls.len() == 1
+                        && let Some(id) = decls[0].name()
+                        && let Some(sv) = self.gpu_shared.iter().find(|s| s.name == id.text())
+                    {
+                        let elem_size = sv.elem.byte_size(self.structs).unwrap_or(4);
+                        self.replace(
+                            n,
+                            format!(
+                                "const {} = tachyonGpu._shared({:?}, {:?}, {}, {});",
+                                sv.name,
+                                sv.name,
+                                sv.elem.tag_name(),
+                                elem_size,
+                                sv.count
+                            ),
+                        );
+                        return;
+                    }
+                }
+            }
             K::ClassExpression
-            | K::FunctionDeclaration
             | K::FunctionExpression
             | K::ArrowFunction
             | K::MethodDeclaration => self.angles(n.type_parameters()),
@@ -779,6 +895,8 @@ impl<'a> Edits<'a> {
                         changes: vec![],
                         direct: false,
                         structs: self.structs,
+                        gpu_kernels: self.gpu_kernels,
+                        gpu_shared: self.gpu_shared,
                     };
                     sub.visit(e);
                     fn qualify(

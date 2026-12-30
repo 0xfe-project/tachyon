@@ -35,6 +35,15 @@ use ir_helpers::{
     call_c_op, conv, lget, lset, ptr_add_const, store,
 };
 
+/// Precompiled GPU kernel payload embedded into an AOT image's `.rodata`.
+#[derive(Clone, Debug)]
+pub struct PrecompiledGpuKernel {
+    pub name: String,
+    pub workgroup_size: [u32; 3],
+    pub spirv: Vec<u8>,
+    pub metal: Option<String>,
+}
+
 /// Configuration for `NjvmBackend`.
 #[derive(Clone, Debug)]
 pub struct NjvmBackendConfig {
@@ -42,6 +51,8 @@ pub struct NjvmBackendConfig {
     pub emit_main: bool,
     /// Original JavaScript source embedded when hybrid fallback is needed.
     pub fallback_js_source: Option<String>,
+    /// Precompiled GPU kernels embedded in `.rodata` and registered before running main.
+    pub precompiled_gpu_kernels: Vec<PrecompiledGpuKernel>,
     /// GC stress collection interval passed to `tachyon_rt_new`.
     pub gc_stress_interval: u32,
     /// Target platform spec (defaults to host Linux x86_64/arm64).
@@ -55,6 +66,7 @@ impl Default for NjvmBackendConfig {
         Self {
             emit_main: false,
             fallback_js_source: None,
+            precompiled_gpu_kernels: Vec::new(),
             gc_stress_interval: 0,
             target: host_target_spec(),
             opt_level: OptimizationLevel::O2,
@@ -576,6 +588,7 @@ impl<'a> NjvmEmitter<'a> {
             }
         }
         let uses_hybrid_fallback = fallback_functions > 0
+            || !self.config.precompiled_gpu_kernels.is_empty()
             || self
                 .aot_module
                 .entry_function
@@ -1780,6 +1793,55 @@ impl<'a> NjvmEmitter<'a> {
                 cond: bin(njvm_ir::BinaryOp::Eq, lget(rt_local), c_null(), Type::Ptr),
                 target: null_rt,
             });
+
+            // Register any precompiled GPU kernels embedded in .rodata before running JS
+            let gpu_kernels = self.config.precompiled_gpu_kernels.clone();
+            for (gi, gk) in gpu_kernels.iter().enumerate() {
+                let name_gid = self.mb.add_rodata(
+                    format!("__tachyon_gpu_name_{gi}"),
+                    gk.name.as_bytes(),
+                    1,
+                );
+                let spv_gid = self.mb.add_rodata(
+                    format!("__tachyon_gpu_spv_{gi}"),
+                    &gk.spirv,
+                    4,
+                );
+                let reg_spv = self.mb.fn_gpu_register_spirv();
+                fb.emit(call_c_op(
+                    reg_spv,
+                    vec![
+                        lget(rt_local),
+                        NExpr::ExternGlobalAddr(name_gid),
+                        c_u64(gk.name.len() as u64),
+                        c_u32(gk.workgroup_size[0]),
+                        c_u32(gk.workgroup_size[1]),
+                        c_u32(gk.workgroup_size[2]),
+                        NExpr::ExternGlobalAddr(spv_gid),
+                        c_u64(gk.spirv.len() as u64),
+                    ],
+                    None,
+                ));
+                if let Some(ref msl) = gk.metal {
+                    let msl_gid = self.mb.add_rodata(
+                        format!("__tachyon_gpu_msl_{gi}"),
+                        msl.as_bytes(),
+                        1,
+                    );
+                    let reg_msl = self.mb.fn_gpu_register_metal();
+                    fb.emit(call_c_op(
+                        reg_msl,
+                        vec![
+                            lget(rt_local),
+                            NExpr::ExternGlobalAddr(name_gid),
+                            c_u64(gk.name.len() as u64),
+                            NExpr::ExternGlobalAddr(msl_gid),
+                            c_u64(msl.len() as u64),
+                        ],
+                        None,
+                    ));
+                }
+            }
 
             let fallback_src = self.config.fallback_js_source.as_deref().unwrap_or("");
             let fb_gid = self
