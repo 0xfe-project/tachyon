@@ -176,3 +176,31 @@ print(a.length + "," + b.length + "," + c.length);
     let out = String::from_utf8_lossy(&stdout.lock().unwrap()).into_owned();
     assert_eq!(out.trim(), "4,12,3");
 }
+
+#[test]
+fn aot_image_hybrid_fallback_handles_trailing_export_module() {
+    let src = r#"
+var x = eval("20 + 22");
+print("trailing_export=" + x);
+export {};
+"#;
+
+    let (image_bytes, out_info) = compile_source_to_image(
+        "bundled_entry.mjs",
+        src,
+        SourceKind::JavaScript,
+        ParseGoal::Module,
+        OptimizationLevel::O2,
+        0,
+    )
+    .expect("compile_source_to_image");
+    assert!(out_info.uses_hybrid_fallback);
+
+    let (rt, stdout) = make_host_runtime();
+    let (rc, _mapped) = tachyon_abi::run_image_with_runtime(&image_bytes, &rt)
+        .expect("run_image_with_runtime");
+    rt.run_jobs().expect("run_jobs");
+    assert_eq!(rc, 0);
+    let out = String::from_utf8_lossy(&stdout.lock().unwrap()).into_owned();
+    assert_eq!(out.trim(), "trailing_export=42");
+}

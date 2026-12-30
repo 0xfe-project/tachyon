@@ -2020,16 +2020,9 @@ pub extern "C" fn tachyon_rt_run_main(
         }
     };
 
-    if is_module {
-        let compiled = match ctx.compile_module_with_filename(src, "<aot-entry>") {
-            Ok(c) => c,
-            Err(err) => {
-                eprintln!("Compile error: {err}");
-                return 1;
-            }
-        };
+    let run_as_module = |compiled: &tachyon::engine::api::core::ModuleBytecodeRef| -> i32 {
         bind_aot_entries(&holder.rt);
-        match ctx.execute_module(&compiled) {
+        match ctx.execute_module(compiled) {
             Ok(val) => {
                 let _ = holder.rt.run_jobs();
                 if let Some(obj) = val.as_object() {
@@ -2054,27 +2047,42 @@ pub extern "C" fn tachyon_rt_run_main(
                 1
             }
         }
-    } else {
-        let compiled = match ctx.compile(src) {
+    };
+
+    if is_module {
+        let compiled = match ctx.compile_module_with_filename(src, "<aot-entry>") {
             Ok(c) => c,
             Err(err) => {
                 eprintln!("Compile error: {err}");
                 return 1;
             }
         };
-        bind_aot_entries(&holder.rt);
-        match ctx.execute(&compiled) {
-            Ok(val) => {
-                let _ = holder.rt.run_jobs();
-                if !out_val.is_null() {
-                    unsafe { *out_val = api_value_to_bits(&holder.rt, &val) };
+        run_as_module(&compiled)
+    } else {
+        match ctx.compile(src) {
+            Ok(compiled) => {
+                bind_aot_entries(&holder.rt);
+                match ctx.execute(&compiled) {
+                    Ok(val) => {
+                        let _ = holder.rt.run_jobs();
+                        if !out_val.is_null() {
+                            unsafe { *out_val = api_value_to_bits(&holder.rt, &val) };
+                        }
+                        0
+                    }
+                    Err(err) => {
+                        eprintln!("Uncaught {err}");
+                        1
+                    }
                 }
-                0
             }
-            Err(err) => {
-                eprintln!("Uncaught {err}");
-                1
-            }
+            Err(script_err) => match ctx.compile_module_with_filename(src, "<aot-entry>") {
+                Ok(compiled) => run_as_module(&compiled),
+                Err(_) => {
+                    eprintln!("Compile error: {script_err}");
+                    1
+                }
+            },
         }
     }
 }
