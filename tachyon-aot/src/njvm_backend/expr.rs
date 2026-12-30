@@ -1758,7 +1758,6 @@ impl<'a> NjvmEmitter<'a> {
         fb.emit_check_status(ctx.st_local, ctx.err_target());
         let tmp_s = fb.add_local(Type::U64);
         fb.emit(lset(tmp_s, load_u64(fb.frame_ptr(ctx.scratch_u64_off), 0)));
-        let len_u64 = fb.add_local(Type::U64);
         let saved2 = ctx.push_temp_roots(fb, &[lget(tmp_s)]);
         let fn_len = self.mb.fn_len_get();
         fb.emit(call_c_op(
@@ -1772,8 +1771,9 @@ impl<'a> NjvmEmitter<'a> {
         ));
         ctx.pop_temp_roots(fb, saved2);
         fb.emit_check_status(ctx.st_local, ctx.err_target());
-        fb.emit(lset(len_u64, load_u64(fb.frame_ptr(ctx.scratch_u64_off), 0)));
-        self.emit_unbox_f64_helper(fb, ctx.cx_local, len_u64, dst, ctx.st_local, ctx.scratch_f64_off, ctx.err_target());
+        let raw_len = fb.add_local(Type::U32);
+        fb.emit(lset(raw_len, load_u32(fb.frame_ptr(ctx.scratch_u64_off), 0)));
+        fb.emit(lset(dst, conv(Type::U32, Type::F64, lget(raw_len))));
         self.emit_refresh_fast_buffers(fb, ctx);
         fb.emit_label(done);
         Ok(dst)

@@ -1058,9 +1058,9 @@ impl<'a> NjvmEmitter<'a> {
             ));
             ctx.pop_temp_roots(fb, saved);
             fb.emit_check_status(ctx.st_local, ctx.err_target());
-            let raw = fb.add_local(Type::U64);
-            fb.emit(lset(raw, load_u64(fb.frame_ptr(ctx.scratch_u64_off), 0)));
-            let c2 = self.emit_coerce_local(fb, ctx, raw, ValType::JsVal, res_ty, &dummy)?;
+            let raw_len = fb.add_local(Type::U32);
+            fb.emit(lset(raw_len, load_u32(fb.frame_ptr(ctx.scratch_u64_off), 0)));
+            let c2 = self.emit_coerce_local(fb, ctx, raw_len, ValType::U32, res_ty, &dummy)?;
             fb.emit(lset(dst, lget(c2)));
             fb.emit_label(done);
             return Ok(dst);
@@ -1131,7 +1131,9 @@ impl<'a> NjvmEmitter<'a> {
         ));
         ctx.pop_temp_roots(fb, saved);
         fb.emit_check_status(ctx.st_local, ctx.err_target());
-        fb.emit(lset(dst_u64, load_u64(fb.frame_ptr(ctx.scratch_u64_off), 0)));
+        let raw_len = fb.add_local(Type::U32);
+        fb.emit(lset(raw_len, load_u32(fb.frame_ptr(ctx.scratch_u64_off), 0)));
+        fb.emit(lset(dst_u64, super::ir_helpers::box_u32_expr(lget(raw_len))));
         self.emit_refresh_fast_buffers(fb, ctx);
         fb.emit_label(done);
 

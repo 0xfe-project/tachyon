@@ -148,3 +148,31 @@ print(fallbackWithEval());
     let out = String::from_utf8_lossy(&stdout.lock().unwrap()).into_owned();
     assert_eq!(out.trim(), "hello:fallback|7|17");
 }
+
+#[test]
+fn aot_image_typed_array_length_matches_interpreter() {
+    let src = r#"
+const a = new Int32Array([9, -2, 5, 1]);
+const b = new Uint8Array(12);
+const c = new Float64Array([1.5, 2.5, 3.5]);
+print(a.length + "," + b.length + "," + c.length);
+"#;
+
+    let (image_bytes, _out) = compile_source_to_image(
+        "typed_array_len.js",
+        src,
+        SourceKind::JavaScript,
+        ParseGoal::Module,
+        OptimizationLevel::O2,
+        0,
+    )
+    .expect("compile_source_to_image");
+
+    let (rt, stdout) = make_host_runtime();
+    let (rc, _mapped) = tachyon_abi::run_image_with_runtime(&image_bytes, &rt)
+        .expect("run_image_with_runtime");
+    rt.run_jobs().expect("run_jobs");
+    assert_eq!(rc, 0);
+    let out = String::from_utf8_lossy(&stdout.lock().unwrap()).into_owned();
+    assert_eq!(out.trim(), "4,12,3");
+}
