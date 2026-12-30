@@ -23,7 +23,7 @@ use crate::vm::object as internal;
 use crate::vm::{Cx, Throw, error, number, ops, property};
 
 /// QuickJS's nesting limit for `JSON.parse`.
-const MAX_DEPTH: usize = 10_891;
+pub(super) const MAX_DEPTH: usize = 10_891;
 
 pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
     let object_prototype = cx.realm.intrinsic(Intrinsic::ObjectPrototype);
@@ -39,6 +39,7 @@ pub(super) fn install(cx: &mut Cx<'_>) -> Result<(), HeapError> {
         ],
     )?;
     to_string_tag(cx, json, "JSON")?;
+    cx.set_intrinsic(Intrinsic::Json, json);
     let global = cx.realm.global();
     define(cx, global, "JSON", Value::object(json), super::hidden())
 }
@@ -689,10 +690,22 @@ fn position_skipping(units: &[u16], at: usize, no_column: &[u32]) -> (u32, u32) 
 /// `JSON.parse(text, reviver)`.
 pub(super) fn parse(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let text = site.arg(cx, 0);
-    let text = ops::to_string(cx, text)?;
-    let units = ops::units(cx.heap, text.as_string().unwrap());
     let reviver = site.arg(cx, 1);
+    parse_direct(cx, text, reviver)
+}
+
+/// Direct entry for `JSON.parse(text, reviver)` (used by both interpreter and AOT).
+pub(crate) fn parse_direct(cx: &mut Cx<'_>, text: Value, reviver: Value) -> Result<Value, Throw> {
+    let text = ops::to_string(cx, text)?;
+    let text_id = text.as_string().unwrap();
     let revive = ops::is_callable(cx.heap, reviver);
+    if !revive {
+        match super::json_parse_fast::try_parse(cx, text_id)? {
+            super::json_parse_fast::FastParseOutcome::Done(v) => return Ok(v),
+            super::json_parse_fast::FastParseOutcome::Bail => {}
+        }
+    }
+    let units = ops::units(cx.heap, text_id);
     let (value, record) = parse_text(cx, &units, revive, None, false, &[])?;
     if !revive {
         return Ok(value);
@@ -918,6 +931,23 @@ struct Level {
 pub(super) fn stringify(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let value = site.arg(cx, 0);
     let replacer = site.arg(cx, 1);
+    let space = site.arg(cx, 2);
+    stringify_direct(cx, value, replacer, space)
+}
+
+/// Direct entry for `JSON.stringify(value, replacer, space)` (used by both interpreter and AOT).
+pub(crate) fn stringify_direct(
+    cx: &mut Cx<'_>,
+    value: Value,
+    replacer: Value,
+    space: Value,
+) -> Result<Value, Throw> {
+    if replacer.is_undefined() && space.is_undefined() {
+        match super::json_stringify_fast::try_stringify(cx, value)? {
+            super::json_stringify_fast::FastOutcome::Done(v) => return Ok(v),
+            super::json_stringify_fast::FastOutcome::Bail => {}
+        }
+    }
     let mut serializer = Serializer {
         replacer: None,
         keys: None,
@@ -931,7 +961,6 @@ pub(super) fn stringify(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
     } else if internal::is_array(cx, replacer)? {
         serializer.keys = Some(property_list(cx, replacer.as_object().unwrap())?);
     }
-    let space = site.arg(cx, 2);
     serializer.gap = gap(cx, space)?;
     let prototype = cx.realm.intrinsic(Intrinsic::ObjectPrototype);
     let wrapper = cx
@@ -1243,7 +1272,7 @@ impl Serializer {
 }
 
 /// `QuoteJSONString`: lone surrogates and control characters escaped.
-fn quote(out: &mut Vec<u16>, units: &[u16]) {
+pub(super) fn quote(out: &mut Vec<u16>, units: &[u16]) {
     out.push(0x22);
     let mut index = 0;
     while index < units.len() {

@@ -76,6 +76,8 @@ pub fn resolve_extern_symbol(name: &str) -> Option<usize> {
         "tachyon_set_elem" => crate::tachyon_set_elem as *const c_void as usize,
         "tachyon_len_get" => crate::tachyon_len_get as *const c_void as usize,
         "tachyon_str_char_code_at" => crate::tachyon_str_char_code_at as *const c_void as usize,
+        "tachyon_json_parse_1" => crate::tachyon_json_parse_1 as *const c_void as usize,
+        "tachyon_json_stringify_1" => crate::tachyon_json_stringify_1 as *const c_void as usize,
         "tachyon_array_method_buf" => crate::tachyon_array_method_buf as *const c_void as usize,
         "tachyon_new_array_sized" => crate::tachyon_new_array_sized as *const c_void as usize,
         "tachyon_make_env" => crate::tachyon_make_env as *const c_void as usize,

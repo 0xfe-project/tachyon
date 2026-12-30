@@ -22,7 +22,7 @@ Tachyon is a JavaScript engine in Rust. It has two ways to run a program, and bo
 ## Why Tachyon?
 
 - **The AOT compiler compiles JavaScript — not a TypeScript subset.** There is no static type checker in the pipeline, no language restriction and no `tsconfig.json`. Any JavaScript program is a native compile target: dynamic objects, closures, prototypes, exceptions and the standard built-in objects all compile. When a function is outside what the backend can lower, that function falls back to the interpreter at run time through the same dispatch path, the program keeps running, and the compiler report counts each compiled and fallback function. A TypeScript-only AOT tool has to define a language subset before it can compile; Tachyon starts from JavaScript.
-- **Faster and orders of magnitude smaller.** On the 15-program suite (compute, arrays, closures, object shapes, strings, allocation, generators, and `async`/`await`) a natively compiled Tachyon program is a **3.7 MB** standalone executable (packed linkerlessly via NJVM + `tachyon-stub`, retaining the full interpreter for `eval`/`new Function` and hybrid fallback). By geometric mean Tachyon native is **0.54× Node 26.14** (1.9× faster, winning 12/15) and **0.82× Bun 1.5.0** (1.2× faster, winning 11/15), while Node 26.14 ships a 153 MB binary and Bun 1.5.0 ships a 159 MB binary. [Benchmarks ↓](#benchmarks)
+- **Faster and orders of magnitude smaller.** On the 18-program suite (compute, arrays, closures, object shapes, strings, allocation, generators, `async`/`await`, JSON parse/stringify, and short-circuit branching) a natively compiled Tachyon program is a **3.7 MB** standalone executable (packed linkerlessly via NJVM + `tachyon-stub`, retaining the full interpreter for `eval`/`new Function` and hybrid fallback). By geometric mean Tachyon native is **0.59× Node 26.14** (1.7× faster, winning 15/18) and **0.89× Bun 1.5.0** (1.1× faster, winning 11/18), while Node 26.14 ships a 153 MB binary and Bun 1.5.0 ships a 159 MB binary. [Benchmarks ↓](#benchmarks)
 - **One engine, four hosts.** The interpreter is a standalone executable with no C compiler at run time; the native compiler emits PIC machine code via NJVM and packs standalone executables linkerlessly with `tachyon-stub` (or any custom host stub via `tachyon-abi::image_loader`, such as Xmas.JS's `xmas-stub`); the Rust API and C API (`tachyon-ffi`) embed the engine in Rust or C applications; and a WebAssembly build runs the same interpreter in a browser.
 - **Opt-in C-ABI structs & zero-dependency `"tachyon:unsafe"`.** Annotate a TypeScript `class` or `interface` with `//@tachyon struct` for real LP64 `repr(C)` byte layouts (nested structs, fixed multi-dimensional arrays `T[N][M]`, function-pointer fields), and call native C functions or manipulate raw memory via `"tachyon:unsafe"` (`Ptr<T>`, `Ref<T>`, `allocArray`, `cast`, `bind`, `call`) with a built-in `global_asm!` SysV trampoline — identical behavior in interpreter and AOT modes, with zero `libffi` dependency. See [Unsafe & C-ABI spec](docs/unsafe.md).
 - **Native and interpreted code are one program.** Objects, functions, exceptions and roots are shared. A native function calls an interpreted one, an interpreted function calls a native one, and pointers never leave the shared heap. Native code keeps values visible to the collector at allocation and call sites, so collection runs during native execution.
@@ -34,31 +34,34 @@ Tachyon is a JavaScript engine in Rust. It has two ways to run a program, and bo
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-node-bun-dark.svg">
-  <img alt="Tachyon vs Node 26.14 vs Bun 1.5.0 on 15 programs" src="docs/assets/bench-node-bun-light.svg" width="100%">
+  <img alt="Tachyon vs Node 26.14 vs Bun 1.5.0 on 18 programs" src="docs/assets/bench-node-bun-light.svg" width="100%">
 </picture>
 
-Setup: 12th Gen Intel Core i5-12600KF, Linux x86-64, Tachyon `a729c238` (`tachyonc --release`, NJVM backend, linkerless `Tachyon Image v1`, GC on), Node 26.14.0 and Bun 1.5.0. Each engine runs a fresh process, median of 3 runs, compilation excluded. All three engines produce byte-identical output on every program. Times in milliseconds:
+Setup: 12th Gen Intel Core i5-12600KF, Linux x86-64, Tachyon `6cde9ed7` + JSON fast paths (`tachyonc --release`, NJVM backend, linkerless `Tachyon Image v1`, GC on), Node 26.14.0 and Bun 1.5.0. Each engine runs a fresh process, median of 3 runs, compilation excluded. All three engines produce byte-identical output on every program. Times in milliseconds:
 
 | Program | Tachyon native | Node 26.14 | Bun 1.5.0 | Tachyon ÷ Node | Tachyon ÷ Bun |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| fib | 182.3 | 302.4 | 202.1 | **0.60** | **0.90** |
-| intloop | 134.5 | 513.6 | 587.6 | **0.26** | **0.23** |
-| floatloop | 242.5 | 438.5 | 259.6 | **0.55** | **0.93** |
-| sieve | 513.5 | 627.8 | 374.9 | **0.82** | 1.37 |
-| matmul | 294.3 | 388.8 | 463.2 | **0.76** | **0.64** |
-| nbody | 287.8 | 267.7 | 215.7 | 1.08 | 1.33 |
-| quicksort | 252.0 | 234.9 | 172.4 | 1.07 | 1.46 |
-| arrayops | 491.7 | 651.9 | 796.0 | **0.75** | **0.62** |
-| closures | 80.8 | 300.4 | 135.2 | **0.27** | **0.60** |
-| shape-objfield | 2.8 | 49.6 | 4.0 | **0.06** | **0.70** |
-| strconcat | 314.4 | 330.1 | 548.0 | **0.95** | **0.57** |
-| alloc | 307.9 | 384.4 | 451.7 | **0.80** | **0.68** |
-| mapfilter | 152.5 | 252.4 | 168.5 | **0.60** | **0.91** |
-| generators | 19.5 | 74.9 | 30.0 | **0.26** | **0.65** |
-| async_await | 81.8 | 81.6 | 30.7 | 1.00 | 2.66 |
-| **Geometric mean** | | | | **0.54** | **0.82** |
+| fib | 185.5 | 297.0 | 199.5 | **0.62** | **0.93** |
+| intloop | 135.8 | 503.8 | 580.3 | **0.27** | **0.23** |
+| floatloop | 237.4 | 428.1 | 252.5 | **0.55** | **0.94** |
+| sieve | 474.1 | 583.9 | 303.8 | **0.81** | 1.56 |
+| matmul | 265.1 | 359.8 | 406.2 | **0.74** | **0.65** |
+| nbody | 271.4 | 252.8 | 214.1 | 1.07 | 1.27 |
+| quicksort | 233.7 | 226.6 | 163.5 | 1.03 | 1.43 |
+| arrayops | 453.5 | 604.1 | 726.7 | **0.75** | **0.62** |
+| closures | 73.3 | 285.4 | 132.3 | **0.26** | **0.55** |
+| shape-objfield | 2.4 | 45.1 | 5.0 | **0.05** | **0.48** |
+| strconcat | 293.5 | 314.1 | 533.1 | **0.93** | **0.55** |
+| alloc | 290.8 | 318.6 | 448.8 | **0.91** | **0.65** |
+| mapfilter | 161.8 | 223.1 | 159.3 | **0.73** | 1.02 |
+| generators | 18.5 | 65.6 | 28.1 | **0.28** | **0.66** |
+| async_await | 75.9 | 78.4 | 31.5 | **0.97** | 2.41 |
+| json_parse | 164.1 | 188.5 | 54.7 | **0.87** | 3.00 |
+| json_stringify | 142.6 | 179.9 | 110.5 | **0.79** | 1.29 |
+| branch_logic | 514.4 | 456.2 | 546.4 | 1.13 | **0.94** |
+| **Geometric mean** | | | | **0.59** | **0.89** |
 
-Bold is Tachyon-faster. Tachyon is faster than Node 26.14 on **12 of 15** programs (**0.54×** geometric mean, 1.87× faster; tied on `async_await` at 1.00×) and faster than Bun 1.5.0 on **11 of 15** programs (**0.82×** geometric mean, 1.22× faster). Both JIT runtimes warm up before they reach these numbers and ship binaries over 40× larger:
+Bold is Tachyon-faster. Tachyon is faster than Node 26.14 on **15 of 18** programs (**0.59×** geometric mean, 1.69× faster) and faster than Bun 1.5.0 on **11 of 18** programs (**0.89×** geometric mean, 1.12× faster). Both JIT runtimes warm up before they reach these numbers and ship binaries over 40× larger:
 
 | Runtime | On-disk size | Startup to first result |
 | --- | ---: | --- |

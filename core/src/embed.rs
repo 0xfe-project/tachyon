@@ -915,6 +915,86 @@ impl NativeCx<'_> {
         res
     }
 
+    /// Fast path for 1-arg `JSON.parse(text)` with pristine global `JSON.parse`.
+    pub fn json_parse_1(&mut self, text: Value) -> Result<Value, Throw> {
+        let mark = self.heap.roots().mark();
+        self.heap.roots().push(text);
+        let json_key = crate::runtime::Names::key(self.realm.names.json);
+        let parse_key = crate::runtime::Names::key(self.realm.names.parse);
+        let lexical = self.realm.intrinsic(crate::Intrinsic::GlobalLexical);
+        let global = self.realm.global();
+        let json_obj = self.realm.intrinsic(crate::Intrinsic::Json);
+        let pristine = self.heap.lookup_own(lexical, json_key).is_none()
+            && self.heap.lookup_own(global, json_key).is_some_and(|(s, f)| {
+                !f.has(crate::shape::PropertyFlags::ACCESSOR)
+                    && self.heap.get_slot(global, s) == Value::object(json_obj)
+            })
+            && self.heap.lookup_own(json_obj, parse_key).is_some_and(|(s, f)| {
+                !f.has(crate::shape::PropertyFlags::ACCESSOR)
+                    && self.heap.get_slot(json_obj, s).as_object().is_some_and(|fid| {
+                        self.heap.object_kind(fid) == ObjectKind::Function
+                            && self.heap.function_record(fid).native
+                                == crate::builtins::Native::JsonParse.index()
+                    })
+            });
+        let res = if pristine {
+            let mut cx = self.cx();
+            crate::builtins::json::parse_direct(&mut cx, text, Value::UNDEFINED)
+        } else {
+            (|| {
+                let recv = self.get_global_binding(json_key)?;
+                self.heap.roots().push(recv);
+                let callee = self.get_computed(recv, Value::string(self.realm.names.parse))?;
+                self.heap.roots().push(callee);
+                self.call(callee, recv, &[text])
+            })()
+        };
+        self.heap.roots().truncate(mark);
+        res
+    }
+
+    /// Fast path for 1-arg `JSON.stringify(value)` with pristine global `JSON.stringify`.
+    pub fn json_stringify_1(&mut self, value: Value) -> Result<Value, Throw> {
+        let mark = self.heap.roots().mark();
+        self.heap.roots().push(value);
+        let json_key = crate::runtime::Names::key(self.realm.names.json);
+        let stringify_key = crate::runtime::Names::key(self.realm.names.stringify);
+        let lexical = self.realm.intrinsic(crate::Intrinsic::GlobalLexical);
+        let global = self.realm.global();
+        let json_obj = self.realm.intrinsic(crate::Intrinsic::Json);
+        let pristine = self.heap.lookup_own(lexical, json_key).is_none()
+            && self.heap.lookup_own(global, json_key).is_some_and(|(s, f)| {
+                !f.has(crate::shape::PropertyFlags::ACCESSOR)
+                    && self.heap.get_slot(global, s) == Value::object(json_obj)
+            })
+            && self
+                .heap
+                .lookup_own(json_obj, stringify_key)
+                .is_some_and(|(s, f)| {
+                    !f.has(crate::shape::PropertyFlags::ACCESSOR)
+                        && self.heap.get_slot(json_obj, s).as_object().is_some_and(|fid| {
+                            self.heap.object_kind(fid) == ObjectKind::Function
+                                && self.heap.function_record(fid).native
+                                    == crate::builtins::Native::JsonStringify.index()
+                        })
+                });
+        let res = if pristine {
+            let mut cx = self.cx();
+            crate::builtins::json::stringify_direct(&mut cx, value, Value::UNDEFINED, Value::UNDEFINED)
+        } else {
+            (|| {
+                let recv = self.get_global_binding(json_key)?;
+                self.heap.roots().push(recv);
+                let callee =
+                    self.get_computed(recv, Value::string(self.realm.names.stringify))?;
+                self.heap.roots().push(callee);
+                self.call(callee, recv, &[value])
+            })()
+        };
+        self.heap.roots().truncate(mark);
+        res
+    }
+
     /// Fast path for `receiver.charCodeAt(index)` on primitive strings with pristine `String.prototype.charCodeAt`.
     pub fn str_char_code_at(&mut self, receiver: Value, index: Value) -> Result<Value, Throw> {
         if let Some(sid) = receiver.as_string() {

@@ -663,3 +663,59 @@ fn diff_logical_short_circuit() {
     "#;
     assert_diff("logical_assign_expr", assign_src, SourceKind::JavaScript);
 }
+
+#[test]
+fn diff_json_fastpath_and_fallbacks() {
+    let src = r#"
+        const obj = {
+            id: 42,
+            neg: -123456,
+            pi: 3.14159,
+            ok: true,
+            no: false,
+            nil: null,
+            undef: undefined,
+            fn: () => 1,
+            name: "hello \"world\"\n\t\\path",
+            uni: "caf\u00e9 \u4e2d\u6587",
+            arr: [1, -0, "x", undefined, true, null, { nested: [10, 20] }],
+            empty: {},
+            emptyArr: [],
+        };
+        const s = JSON.stringify(obj);
+        const p = JSON.parse(s);
+        console.log(s);
+        console.log(JSON.stringify(p) === s, p.id, p.neg, p.pi, p.name, p.uni, p.arr.length, p.arr[6].nested[1]);
+
+        // Primitives & top-level non-serializable
+        console.log(JSON.stringify(null), JSON.stringify(true), JSON.stringify(0), JSON.stringify(-0), JSON.stringify(undefined));
+        console.log(JSON.parse("null"), JSON.parse("true"), JSON.parse("false"), JSON.parse("-0") === 0, Object.is(JSON.parse("-0"), -0));
+
+        // toJSON fallback
+        const custom = { a: 1, toJSON() { return { b: 2 }; } };
+        console.log(JSON.stringify(custom));
+
+        // Circular error
+        try {
+            const c = {};
+            c.self = c;
+            JSON.stringify(c);
+        } catch (e) {
+            console.log("circ:", e.name);
+        }
+
+        // Syntax error
+        try {
+            JSON.parse("{bad}");
+        } catch (e) {
+            console.log("syn:", e.name);
+        }
+
+        // Overridden JSON.stringify / JSON.parse must still be respected
+        const origS = JSON.stringify;
+        JSON.stringify = (v) => "custom:" + origS(v);
+        console.log(JSON.stringify({ k: 1 }));
+        JSON.stringify = origS;
+    "#;
+    assert_diff("json_fastpath_and_fallbacks", src, SourceKind::JavaScript);
+}

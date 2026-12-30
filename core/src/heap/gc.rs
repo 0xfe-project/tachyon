@@ -857,6 +857,7 @@ impl Heap {
             true
         });
         self.last_root = None;
+        self.json_shape_cache.clear();
         let shapes = &mut self.shapes;
         self.shape_roots
             .retain(|_, shape| shapes.is_marked(shape.0));

@@ -174,6 +174,16 @@ impl Transitions {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    /// If this shape has a single outgoing transition with `flags`, returns `(key, child)`.
+    #[inline(always)]
+    pub fn single_transition(&self, flags: PropertyFlags) -> Option<(PropertyKey, ShapeId)> {
+        if let Transitions::Small(entries) = self && entries.len() == 1 && entries[0].1 == flags {
+            Some((entries[0].0, entries[0].2))
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

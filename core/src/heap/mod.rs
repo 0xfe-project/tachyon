@@ -191,6 +191,11 @@ pub struct Heap {
     pub(crate) jobs: alloc::collections::VecDeque<crate::vm::jobs::Job>,
     /// Small recycled slot buffers from swept Internal records (capped to avoid unbounded retention).
     pub(crate) free_slot_vecs: Vec<Vec<Value>>,
+    /// Reusable Latin-1 output buffer for fast JSON.stringify.
+    pub(crate) json_stringify_buf: Vec<u8>,
+    /// Cached shape layouts for fast JSON.stringify: (ShapeId, proto, [(pre_quoted_key_with_colon, slot)]).
+    /// Cleared on every GC collection since ShapeIds are weak.
+    pub(crate) json_shape_cache: Vec<(ShapeId, Option<ObjectId>, Vec<(Vec<u8>, u32)>)>,
 }
 
 /// How long an atom [`Heap::intern`] returns is kept. Atoms are otherwise
@@ -259,6 +264,8 @@ impl Heap {
             arguments_shapes: [None; 2],
             jobs: alloc::collections::VecDeque::new(),
             free_slot_vecs: Vec::new(),
+            json_stringify_buf: Vec::new(),
+            json_shape_cache: Vec::new(),
         };
         let cell = heap
             .cells
@@ -923,6 +930,42 @@ impl Heap {
 
     // ---- arrays and elements ----
 
+    /// Allocates a dense Array initialized directly from `values` (exact length, single safepoint).
+    #[inline]
+    pub fn alloc_array_from_slice(
+        &mut self,
+        prototype: Option<ObjectId>,
+        values: &[Value],
+    ) -> Result<ObjectId, HeapError> {
+        let len = values.len() as u32;
+        let need = Need {
+            objects: 1,
+            shapes: 1,
+            values: [0, len],
+            ..Need::default()
+        };
+        self.safepoint(&need, values)?;
+        let shape = self.root_shape(prototype, ObjectKind::Array);
+        let elements = if len == 0 {
+            Range::EMPTY
+        } else {
+            let r = self.values.alloc(len, &mut self.gc.room);
+            self.values.slice_mut(r)[..values.len()].copy_from_slice(values);
+            r
+        };
+        let header = ObjectHeader::new(
+            ObjectKind::Array,
+            shape,
+            Range::EMPTY,
+            elements,
+            len,
+            flags::EXTENSIBLE,
+        );
+        let id = ObjectId(self.objects.alloc(header, &mut self.gc.room));
+        self.sync_aot_view();
+        Ok(id)
+    }
+
     /// A dense array with room for `capacity` elements; length 0.
     pub fn alloc_array(
         &mut self,
@@ -943,6 +986,32 @@ impl Heap {
         let header = self.objects.get(array.0);
         debug_assert_eq!(header.kind, ObjectKind::Array);
         header.payload
+    }
+
+    /// Returns an immutable slice over the dense element storage of an ordinary,
+    /// non-sparse, non-holey Array up to its current `length`, or `None`.
+    #[inline]
+    pub fn dense_array_elements(&self, object: ObjectId) -> Option<&[Value]> {
+        let header = self.objects.get(object.0);
+        if header.kind != ObjectKind::Array
+            || header.has(flags::SPARSE)
+            || self.holey.contains(&object.0)
+        {
+            return None;
+        }
+        let elements = header.elements();
+        let len = header.payload;
+        if len > elements.len {
+            return None;
+        }
+        let slice = self.values.slice(elements);
+        Some(&slice[..len as usize])
+    }
+
+    /// Returns an immutable slice over the named property slots of `object`.
+    #[inline]
+    pub fn object_slots_slice(&self, object: ObjectId) -> &[Value] {
+        self.values.slice(self.objects.get(object.0).slots())
     }
 
     /// Returns a mutable slice over the dense element storage of an ordinary,
@@ -1448,6 +1517,12 @@ impl Heap {
         self.alloc_string_record(StringRecord::new(StringRepr::from_units(units)))
     }
 
+    /// Allocates a non-atom Latin-1 string (inline when <= 15 bytes, zero heap alloc).
+    #[inline]
+    pub fn alloc_latin1(&mut self, bytes: &[u8]) -> Result<StringId, HeapError> {
+        self.alloc_string_record(StringRecord::new(StringRepr::from_one_byte_slice(bytes)))
+    }
+
     /// The record of `id`, flattened if it was a rope.
     #[inline]
     pub fn string(&self, id: StringId) -> &StringRecord {
@@ -1649,7 +1724,7 @@ impl Heap {
             self.retain_atom(id);
             return Ok(id);
         }
-        self.insert_atom(StringRepr::OneByte(bytes.into()), hash)
+        self.insert_atom(StringRepr::from_one_byte_slice(bytes), hash)
     }
 
     /// The atom with the content of `string` (itself, if it is one).

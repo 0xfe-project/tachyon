@@ -899,6 +899,50 @@ pub extern "C" fn tachyon_len_get(
     }
 }
 
+/// Fast 1-arg `JSON.parse(text)` helper with full JS fallback.
+#[ffi_export]
+pub extern "C" fn tachyon_json_parse_1(
+    cx: *mut c_void,
+    text: u64,
+    out_val: *mut u64,
+) -> TachyonAbiStatus {
+    let cx = unsafe { cx_mut(cx) };
+    match cx.native_mut().json_parse_1(Value::from_bits(text)) {
+        Ok(val) => {
+            if !out_val.is_null() {
+                unsafe { *out_val = val.bits() };
+            }
+            TachyonAbiStatus::Ok
+        }
+        Err(throw) => {
+            cx.set_exception(throw.0);
+            TachyonAbiStatus::Threw
+        }
+    }
+}
+
+/// Fast 1-arg `JSON.stringify(value)` helper with full JS fallback.
+#[ffi_export]
+pub extern "C" fn tachyon_json_stringify_1(
+    cx: *mut c_void,
+    value: u64,
+    out_val: *mut u64,
+) -> TachyonAbiStatus {
+    let cx = unsafe { cx_mut(cx) };
+    match cx.native_mut().json_stringify_1(Value::from_bits(value)) {
+        Ok(val) => {
+            if !out_val.is_null() {
+                unsafe { *out_val = val.bits() };
+            }
+            TachyonAbiStatus::Ok
+        }
+        Err(throw) => {
+            cx.set_exception(throw.0);
+            TachyonAbiStatus::Threw
+        }
+    }
+}
+
 /// Fast `str.charCodeAt(index)` helper with full JS fallback.
 #[ffi_export]
 pub extern "C" fn tachyon_str_char_code_at(

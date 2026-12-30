@@ -27,6 +27,9 @@ const benches = [
   { name: 'mapfilter' },
   { name: 'generators' },
   { name: 'async_await' },
+  { name: 'json_parse' },
+  { name: 'json_stringify' },
+  { name: 'branch_logic' },
 ];
 
 const tmpDir = '/tmp/tachyon_bench_run';

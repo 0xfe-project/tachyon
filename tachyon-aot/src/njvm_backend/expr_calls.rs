@@ -730,6 +730,34 @@ impl<'a> NjvmEmitter<'a> {
             fb.emit(lset(dst, load_u64(fb.frame_ptr(ctx.scratch_u64_off), 0)));
             return Ok(dst);
         }
+        if (sym_name == "tachyon_json_parse_1" || sym_name == "tachyon_json_stringify_1")
+            && args.len() == 1
+        {
+            let saved = ctx.active_temp_roots;
+            let arg_v = self.emit_expr(fb, ctx, &args[0])?;
+            let arg_b = self.emit_box_jsval(fb, ctx, arg_v, &args[0])?;
+            ctx.push_temp_roots(fb, &[lget(arg_b)]);
+            let dst = fb.add_local(Type::U64);
+            fb.emit(lset(dst, c_u64(VAL_UNDEFINED)));
+            let fn_json = if sym_name == "tachyon_json_parse_1" {
+                self.mb.fn_json_parse_1()
+            } else {
+                self.mb.fn_json_stringify_1()
+            };
+            fb.emit(call_c_op(
+                fn_json,
+                vec![
+                    lget(ctx.cx_local),
+                    lget(arg_b),
+                    fb.frame_ptr(ctx.scratch_u64_off),
+                ],
+                Some(ctx.st_local),
+            ));
+            ctx.pop_temp_roots(fb, saved);
+            fb.emit_check_status(ctx.st_local, ctx.err_target());
+            fb.emit(lset(dst, load_u64(fb.frame_ptr(ctx.scratch_u64_off), 0)));
+            return Ok(dst);
+        }
         if sym_name == "tachyon_dynamic_import_raw" && args.len() == 2 {
             let saved = ctx.active_temp_roots;
             let spec_v = self.emit_expr(fb, ctx, &args[0])?;

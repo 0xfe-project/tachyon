@@ -703,6 +703,22 @@ impl ModuleBuilder {
         )
     }
 
+    pub(super) fn fn_json_parse_1(&mut self) -> u32 {
+        self.intern_extern_fn(
+            "tachyon_json_parse_1",
+            vec![AbiType::Ptr, AbiType::U64, AbiType::Ptr],
+            AbiType::I32,
+        )
+    }
+
+    pub(super) fn fn_json_stringify_1(&mut self) -> u32 {
+        self.intern_extern_fn(
+            "tachyon_json_stringify_1",
+            vec![AbiType::Ptr, AbiType::U64, AbiType::Ptr],
+            AbiType::I32,
+        )
+    }
+
     pub(super) fn fn_str_char_code_at(&mut self) -> u32 {
         self.intern_extern_fn(
             "tachyon_str_char_code_at",

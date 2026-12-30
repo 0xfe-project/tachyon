@@ -130,6 +130,8 @@ intrinsics! {
     ArrayValues,
     /// Prototype for `ObjectKind::StructArray` (`at`, `[Symbol.iterator]`).
     StructArrayPrototype,
+    /// The `JSON` namespace object.
+    Json,
     /// The global lexical environment's dictionary.
     GlobalLexical,
 }
@@ -177,6 +179,9 @@ names! {
     value_of: "valueOf",
     to_string: "toString",
     to_json: "toJSON",
+    json: "JSON",
+    parse: "parse",
+    stringify: "stringify",
     undefined: "undefined",
     null: "null",
     true_: "true",
