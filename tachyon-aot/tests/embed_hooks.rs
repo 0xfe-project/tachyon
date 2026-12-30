@@ -204,3 +204,33 @@ export {};
     let out = String::from_utf8_lossy(&stdout.lock().unwrap()).into_owned();
     assert_eq!(out.trim(), "trailing_export=42");
 }
+
+#[test]
+fn aot_image_hybrid_fallback_does_not_hijack_arrow_getters_with_same_name() {
+    let src = r#"
+var ns = {}; Object.defineProperty(ns, "greet", { get: () => greet, enumerable: true });
+function greet(name) { return "hi " + name; }
+var x = eval("1 + 1");
+print(typeof ns.greet + "|" + ns.greet("aot") + "|" + x);
+export {};
+"#;
+
+    let (image_bytes, out_info) = compile_source_to_image(
+        "arrow_getter_entry.mjs",
+        src,
+        SourceKind::JavaScript,
+        ParseGoal::Module,
+        OptimizationLevel::O2,
+        0,
+    )
+    .expect("compile_source_to_image");
+    assert!(out_info.uses_hybrid_fallback);
+
+    let (rt, stdout) = make_host_runtime();
+    let (rc, _mapped) = tachyon_abi::run_image_with_runtime(&image_bytes, &rt)
+        .expect("run_image_with_runtime");
+    rt.run_jobs().expect("run_jobs");
+    assert_eq!(rc, 0);
+    let out = String::from_utf8_lossy(&stdout.lock().unwrap()).into_owned();
+    assert_eq!(out.trim(), "function|hi aot|2");
+}

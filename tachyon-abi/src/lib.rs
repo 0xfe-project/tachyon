@@ -1990,6 +1990,11 @@ pub extern "C" fn tachyon_rt_run_main(
     let ctx = holder.rt.context();
     let is_module = tachyon::engine::api::core::reference_detect_module_bytes(src.as_bytes());
 
+    let units_before = holder
+        .rt
+        .with_core_mut(|core| core.units().all().count())
+        .unwrap_or(0);
+
     let bind_aot_entries = |rt: &Runtime| {
         if binding_count > 0 && !bindings.is_null() {
             let slice = unsafe { slice::from_raw_parts(bindings, binding_count) };
@@ -2003,13 +2008,29 @@ pub extern "C" fn tachyon_rt_run_main(
                 })
                 .collect();
             let _ = rt.with_core_mut(|core| {
-                let mut matched: Vec<(tachyon_core::CodeUnitId, AotEntry)> = Vec::new();
+                let mut candidates: Vec<(tachyon_core::CodeUnitId, alloc::string::String)> = Vec::new();
                 for (unit_id, unit) in core.units().all() {
+                    if (unit_id.index() as usize) < units_before {
+                        continue;
+                    }
+                    if (unit.flags & tachyon_core::bytecode::flags::ARROW) != 0
+                        || !unit.captures.is_empty()
+                    {
+                        continue;
+                    }
                     if let Some(atom) = unit.name_atom {
                         let units: Vec<u16> = core.heap().string(atom).repr().units().collect();
                         let unit_name = alloc::string::String::from_utf16_lossy(&units);
-                        if let Some((_, aot_entry)) = pairs.iter().find(|(n, _)| *n == unit_name) {
-                            matched.push((unit_id, *aot_entry));
+                        candidates.push((unit_id, unit_name));
+                    }
+                }
+                let mut matched: Vec<(tachyon_core::CodeUnitId, AotEntry)> = Vec::new();
+                for (unit_id, unit_name) in &candidates {
+                    let unit_count = candidates.iter().filter(|(_, n)| n == unit_name).count();
+                    let pair_count = pairs.iter().filter(|(n, _)| *n == unit_name.as_str()).count();
+                    if unit_count == 1 && pair_count == 1 {
+                        if let Some((_, aot_entry)) = pairs.iter().find(|(n, _)| *n == unit_name.as_str()) {
+                            matched.push((*unit_id, *aot_entry));
                         }
                     }
                 }
