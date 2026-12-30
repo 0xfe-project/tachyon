@@ -83,6 +83,9 @@ impl<'a> NjvmEmitter<'a> {
                 then_expr,
                 else_expr,
             } => self.emit_select(fb, ctx, cond, then_expr, else_expr, expr.ty),
+            ExprKind::Logical { op, lhs, rhs } => {
+                self.emit_logical(fb, ctx, *op, lhs, rhs, expr.ty)
+            }
             ExprKind::NewObj {
                 shape,
                 values,
@@ -1298,6 +1301,145 @@ impl<'a> NjvmEmitter<'a> {
         }
     }
 
+    pub(super) fn emit_branch_if_falsy(
+        &mut self,
+        fb: &mut FnBuilder,
+        ctx: &mut FnCtx<'a>,
+        cond: &Expr,
+        false_target: njvm_ir::LabelId,
+    ) -> Result<(), NjvmBackendError> {
+        match &cond.kind {
+            ExprKind::Logical {
+                op: crate::ir::LogicalOp::And,
+                lhs,
+                rhs,
+            } => {
+                self.emit_branch_if_falsy(fb, ctx, lhs, false_target)?;
+                self.emit_branch_if_falsy(fb, ctx, rhs, false_target)
+            }
+            ExprKind::Logical {
+                op: crate::ir::LogicalOp::Or,
+                lhs,
+                rhs,
+            } => {
+                let true_lbl = fb.fresh_label();
+                self.emit_branch_if_truthy(fb, ctx, lhs, true_lbl)?;
+                self.emit_branch_if_falsy(fb, ctx, rhs, false_target)?;
+                fb.emit_label(true_lbl);
+                Ok(())
+            }
+            ExprKind::Unary {
+                op: UnOp::JsTruthy,
+                arg,
+                ..
+            } => self.emit_branch_if_falsy(fb, ctx, arg, false_target),
+            ExprKind::Unary {
+                op: UnOp::Not,
+                arg,
+                ..
+            } => self.emit_branch_if_truthy(fb, ctx, arg, false_target),
+            _ => {
+                let cv = self.emit_expr(fb, ctx, cond)?;
+                let cbool = self.emit_truthy_local(fb, ctx, cv, cond.ty);
+                fb.emit(Op::JmpIf {
+                    cond: bin(BinaryOp::Eq, lget(cbool), c_i32(0), Type::I32),
+                    target: false_target,
+                });
+                Ok(())
+            }
+        }
+    }
+
+    pub(super) fn emit_branch_if_truthy(
+        &mut self,
+        fb: &mut FnBuilder,
+        ctx: &mut FnCtx<'a>,
+        cond: &Expr,
+        true_target: njvm_ir::LabelId,
+    ) -> Result<(), NjvmBackendError> {
+        match &cond.kind {
+            ExprKind::Logical {
+                op: crate::ir::LogicalOp::Or,
+                lhs,
+                rhs,
+            } => {
+                self.emit_branch_if_truthy(fb, ctx, lhs, true_target)?;
+                self.emit_branch_if_truthy(fb, ctx, rhs, true_target)
+            }
+            ExprKind::Logical {
+                op: crate::ir::LogicalOp::And,
+                lhs,
+                rhs,
+            } => {
+                let false_lbl = fb.fresh_label();
+                self.emit_branch_if_falsy(fb, ctx, lhs, false_lbl)?;
+                self.emit_branch_if_truthy(fb, ctx, rhs, true_target)?;
+                fb.emit_label(false_lbl);
+                Ok(())
+            }
+            ExprKind::Unary {
+                op: UnOp::JsTruthy,
+                arg,
+                ..
+            } => self.emit_branch_if_truthy(fb, ctx, arg, true_target),
+            ExprKind::Unary {
+                op: UnOp::Not,
+                arg,
+                ..
+            } => self.emit_branch_if_falsy(fb, ctx, arg, true_target),
+            _ => {
+                let cv = self.emit_expr(fb, ctx, cond)?;
+                let cbool = self.emit_truthy_local(fb, ctx, cv, cond.ty);
+                fb.emit(Op::JmpIf {
+                    cond: bin(BinaryOp::Ne, lget(cbool), c_i32(0), Type::I32),
+                    target: true_target,
+                });
+                Ok(())
+            }
+        }
+    }
+
+    fn emit_logical(
+        &mut self,
+        fb: &mut FnBuilder,
+        ctx: &mut FnCtx<'a>,
+        op: crate::ir::LogicalOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        res_ty: ValType,
+    ) -> Result<u32, NjvmBackendError> {
+        let lv = self.emit_expr(fb, ctx, lhs)?;
+        let lb = self.emit_truthy_local(fb, ctx, lv, lhs.ty);
+        let njvm_ty = val_type_to_njvm(res_ty).unwrap_or(Type::I32);
+        let dst = fb.add_local(njvm_ty);
+        if res_ty != ValType::None {
+            fb.emit(lset(dst, default_zero_expr(res_ty)));
+        }
+        let rhs_lbl = fb.fresh_label();
+        let end_lbl = fb.fresh_label();
+        let jump_cond = match op {
+            crate::ir::LogicalOp::And => bin(BinaryOp::Ne, lget(lb), c_i32(0), Type::I32),
+            crate::ir::LogicalOp::Or => bin(BinaryOp::Eq, lget(lb), c_i32(0), Type::I32),
+        };
+        fb.emit(Op::JmpIf {
+            cond: jump_cond,
+            target: rhs_lbl,
+        });
+        if res_ty != ValType::None {
+            let lc = self.emit_coerce_local(fb, ctx, lv, lhs.ty, res_ty, lhs)?;
+            fb.emit(lset(dst, lget(lc)));
+        }
+        fb.emit(Op::Jmp { target: end_lbl });
+        fb.emit_label(rhs_lbl);
+        let rv = self.emit_expr(fb, ctx, rhs)?;
+        if res_ty != ValType::None {
+            let rc = self.emit_coerce_local(fb, ctx, rv, rhs.ty, res_ty, rhs)?;
+            fb.emit(lset(dst, lget(rc)));
+        }
+        fb.emit_label(end_lbl);
+        Ok(dst)
+    }
+
     fn emit_select(
         &mut self,
         fb: &mut FnBuilder,
@@ -1307,8 +1449,6 @@ impl<'a> NjvmEmitter<'a> {
         else_expr: &Expr,
         res_ty: ValType,
     ) -> Result<u32, NjvmBackendError> {
-        let cv = self.emit_expr(fb, ctx, cond)?;
-        let cb = self.emit_truthy_local(fb, ctx, cv, cond.ty);
         let njvm_ty = val_type_to_njvm(res_ty).unwrap_or(Type::I32);
         let dst = fb.add_local(njvm_ty);
         if res_ty != ValType::None {
@@ -1316,10 +1456,7 @@ impl<'a> NjvmEmitter<'a> {
         }
         let else_lbl = fb.fresh_label();
         let end_lbl = fb.fresh_label();
-        fb.emit(Op::JmpIf {
-            cond: bin(BinaryOp::Eq, lget(cb), c_i32(0), Type::I32),
-            target: else_lbl,
-        });
+        self.emit_branch_if_falsy(fb, ctx, cond, else_lbl)?;
         let tv = self.emit_expr(fb, ctx, then_expr)?;
         if res_ty != ValType::None {
             let tc = self.emit_coerce_local(fb, ctx, tv, then_expr.ty, res_ty, then_expr)?;

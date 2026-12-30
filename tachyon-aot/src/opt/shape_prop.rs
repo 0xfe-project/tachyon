@@ -175,6 +175,10 @@ fn collect_call_arg_shapes(
                 walk_expr(then_expr, fn_ret, local_shapes, param_shapes);
                 walk_expr(else_expr, fn_ret, local_shapes, param_shapes);
             }
+            ExprKind::Logical { lhs, rhs, .. } => {
+                walk_expr(lhs, fn_ret, local_shapes, param_shapes);
+                walk_expr(rhs, fn_ret, local_shapes, param_shapes);
+            }
             ExprKind::NewObj { values, .. } => {
                 for v in values {
                     walk_expr(v, fn_ret, local_shapes, param_shapes);
@@ -521,6 +525,10 @@ fn annotate_expr(
             annotate_expr(cond, shapes, known_shapes);
             annotate_expr(then_expr, shapes, known_shapes);
             annotate_expr(else_expr, shapes, known_shapes);
+        }
+        ExprKind::Logical { lhs, rhs, .. } => {
+            annotate_expr(lhs, shapes, known_shapes);
+            annotate_expr(rhs, shapes, known_shapes);
         }
         ExprKind::NewObj { values, .. } => {
             for v in values {

@@ -471,6 +471,10 @@ fn rewrite_expr(expr: &mut Expr, demoted: &HashSet<LocalId>) {
             rewrite_expr(then_expr, demoted);
             rewrite_expr(else_expr, demoted);
         }
+        ExprKind::Logical { lhs, rhs, .. } => {
+            rewrite_expr(lhs, demoted);
+            rewrite_expr(rhs, demoted);
+        }
         ExprKind::NewObj { values, .. } => {
             for v in values {
                 rewrite_expr(v, demoted);

@@ -142,6 +142,10 @@ fn expr_is_numeric_with_calls(e: &Expr, candidates: &HashSet<crate::ir::FuncId>)
             expr_is_numeric_with_calls(then_expr, candidates)
                 && expr_is_numeric_with_calls(else_expr, candidates)
         }
+        ExprKind::Logical { lhs, rhs, .. } => {
+            expr_is_numeric_with_calls(lhs, candidates)
+                && expr_is_numeric_with_calls(rhs, candidates)
+        }
         _ => false,
     }
 }
@@ -363,6 +367,11 @@ fn rewrite_promoted_calls_expr(expr: &mut Expr, candidates: &HashSet<crate::ir::
             rewrite_promoted_calls_expr(cond, candidates);
             rewrite_promoted_calls_expr(then_expr, candidates);
             rewrite_promoted_calls_expr(else_expr, candidates);
+            simplify_expr_node(expr);
+        }
+        ExprKind::Logical { lhs, rhs, .. } => {
+            rewrite_promoted_calls_expr(lhs, candidates);
+            rewrite_promoted_calls_expr(rhs, candidates);
             simplify_expr_node(expr);
         }
         ExprKind::NewObj { values, .. } => {
@@ -609,6 +618,9 @@ fn is_guaranteed_numeric(e: &Expr, promoted: &HashSet<LocalId>) -> bool {
             else_expr,
             ..
         } => is_guaranteed_numeric(then_expr, promoted) && is_guaranteed_numeric(else_expr, promoted),
+        ExprKind::Logical { lhs, rhs, .. } => {
+            is_guaranteed_numeric(lhs, promoted) && is_guaranteed_numeric(rhs, promoted)
+        }
         _ => false,
     }
 }
@@ -840,6 +852,10 @@ fn rewrite_expr(expr: &mut Expr, promoted: &HashSet<LocalId>) {
             rewrite_expr(then_expr, promoted);
             rewrite_expr(else_expr, promoted);
         }
+        ExprKind::Logical { lhs, rhs, .. } => {
+            rewrite_expr(lhs, promoted);
+            rewrite_expr(rhs, promoted);
+        }
         ExprKind::NewObj { values, .. } => {
             for v in values {
                 rewrite_expr(v, promoted);
@@ -1058,5 +1074,16 @@ fn simplify_expr_node(expr: &mut Expr) {
         let t = std::mem::replace(then_expr.as_mut(), Expr::const_f64(0.0));
         let e = std::mem::replace(else_expr.as_mut(), Expr::const_f64(0.0));
         *expr = Expr::select(c, to_f64(t), to_f64(e));
+        return;
+    }
+    if expr.ty == ValType::JsVal
+        && let ExprKind::Logical { op, lhs, rhs } = &mut expr.kind
+        && is_boxed_num(lhs)
+        && is_boxed_num(rhs)
+    {
+        let op = *op;
+        let l = std::mem::replace(lhs.as_mut(), Expr::const_f64(0.0));
+        let r = std::mem::replace(rhs.as_mut(), Expr::const_f64(0.0));
+        *expr = Expr::logical(op, to_f64(l), to_f64(r));
     }
 }

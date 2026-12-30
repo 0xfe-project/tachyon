@@ -605,3 +605,61 @@ fn diff_native_async_generators() {
     );
     assert_diff("native_agen", src, SourceKind::JavaScript);
 }
+
+#[test]
+fn diff_logical_short_circuit() {
+    let src = r#"
+        let log = [];
+        function p(tag, val) {
+            log.push(tag);
+            return val;
+        }
+        function checkValue() {
+            log = [];
+            const r1 = p("L1", false) && p("R1", true);
+            const r2 = p("L2", true) && p("R2", 42);
+            const r3 = p("L3", "hi") || p("R3", "no");
+            const r4 = p("L4", 0) || p("R4", "fb");
+            const r5 = p("a", false) && p("b", true) && p("c", true) && p("d", true);
+            const r6 = p("x", 1) && p("y", 2) && p("z", 3);
+            const r7 = false && p("dead1", 1);
+            const r8 = true || p("dead2", 2);
+            return [r1, r2, r3, r4, r5, r6, r7, r8].join(",") + "|" + log.join(",");
+        }
+        function checkControlFlow() {
+            log = [];
+            if (p("a", false) && p("b", true)) { log.push("T1"); }
+            if (p("c", true) && p("d", false) && p("e", true)) { log.push("T2"); }
+            if (p("f", true) || p("g", false)) { log.push("T3"); }
+            if (p("h", false) || p("i", true) || p("j", true)) { log.push("T4"); }
+            const t = (p("k", false) && p("l", true)) ? p("m", 1) : p("n", 2);
+            let sum = 0;
+            let arr = [1, 2, 3];
+            for (let i = 0; i < 5; i++) {
+                if (i < arr.length && arr[i] > 1) sum += arr[i];
+            }
+            let o = null;
+            if (o && o.x > 0) sum += 100;
+            return t + ":" + sum + "|" + log.join(",");
+        }
+        console.log(checkValue());
+        console.log(checkControlFlow());
+    "#;
+    let module = lower_source("logical_sc.js", src, SourceKind::JavaScript, ParseGoal::Script).unwrap();
+    assert!(
+        module.functions.iter().all(|f| f.is_compiled()),
+        "expected logical short-circuit functions to compile natively without fallback"
+    );
+    assert_diff("logical_short_circuit", src, SourceKind::JavaScript);
+
+    // Expression-position assignment inside short-circuit must preserve exact JS semantics.
+    let assign_src = r#"
+        let x = 0;
+        const r1 = false && (x = 1);
+        const r2 = true && (x = 2);
+        const r3 = true || (x = 3);
+        const r4 = false || (x = 4);
+        console.log(r1, r2, r3, r4, x);
+    "#;
+    assert_diff("logical_assign_expr", assign_src, SourceKind::JavaScript);
+}

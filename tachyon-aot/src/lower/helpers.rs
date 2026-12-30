@@ -301,7 +301,8 @@ pub(super) fn collect_referenced_globals_expr(
                 out.insert(s.clone());
             }
         }
-        crate::ir::ExprKind::Binary { lhs, rhs, .. } => {
+        crate::ir::ExprKind::Binary { lhs, rhs, .. }
+        | crate::ir::ExprKind::Logical { lhs, rhs, .. } => {
             collect_referenced_globals_expr(lhs, strings, out);
             collect_referenced_globals_expr(rhs, strings, out);
         }
@@ -476,6 +477,9 @@ pub(super) fn is_bool_ir_expr(expr: &Expr) -> bool {
             else_expr,
             ..
         } => is_bool_ir_expr(then_expr) && is_bool_ir_expr(else_expr),
+        crate::ir::ExprKind::Logical { lhs, rhs, .. } => {
+            is_bool_ir_expr(lhs) && is_bool_ir_expr(rhs)
+        }
         _ => false,
     }
 }

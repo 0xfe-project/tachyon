@@ -4,7 +4,7 @@ use tachyon_frontend::TypedArrayKind;
 
 use super::fold::{const_truthiness, fold_binary, fold_convert, fold_unary};
 use super::types::{
-    AbiSymbolId, ArrayHoMethod, BinOp, ConstLit, ConvertOp, Effects, FuncId, LocalId, PropKey,
+    AbiSymbolId, ArrayHoMethod, BinOp, ConstLit, ConvertOp, Effects, FuncId, LocalId, LogicalOp, PropKey,
     RawScalarKind, SoaId,
     SafepointId, ShapeDescId, ShapeSlotHint, StringId, UnOp, ValType,
 };
@@ -47,6 +47,13 @@ pub enum ExprKind {
         cond: Box<Expr>,
         then_expr: Box<Expr>,
         else_expr: Box<Expr>,
+    },
+    /// Short-circuit logical expression (`lhs && rhs` or `lhs || rhs`).
+    /// Evaluates `lhs` exactly once; evaluates `rhs` only when not short-circuited.
+    Logical {
+        op: LogicalOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
     },
     /// Directly synthesized object literal `{ k0: v0, k1: v1, ... }`.
     /// Keys live in `AotModule::shapes[shape]` rather than being split into define-field ops.
@@ -380,12 +387,7 @@ impl Expr {
     #[must_use]
     pub fn select(cond: Self, then_expr: Self, else_expr: Self) -> Self {
         if let Some(truth) = const_truthiness(&cond) {
-            if truth && else_expr.fx.is_pure() {
-                return then_expr;
-            }
-            if !truth && then_expr.fx.is_pure() {
-                return else_expr;
-            }
+            return if truth { then_expr } else { else_expr };
         }
         let ty = if then_expr.ty == else_expr.ty {
             then_expr.ty
@@ -398,6 +400,32 @@ impl Expr {
                 cond: Box::new(cond),
                 then_expr: Box::new(then_expr),
                 else_expr: Box::new(else_expr),
+            },
+            ty,
+            fx,
+        }
+    }
+
+    /// Construct a short-circuit logical expression (`&&` / `||`), folding constant LHS.
+    #[must_use]
+    pub fn logical(op: LogicalOp, lhs: Self, rhs: Self) -> Self {
+        if let Some(truth) = const_truthiness(&lhs) {
+            return match (op, truth) {
+                (LogicalOp::And, false) | (LogicalOp::Or, true) => lhs,
+                (LogicalOp::And, true) | (LogicalOp::Or, false) => rhs,
+            };
+        }
+        let ty = if lhs.ty == rhs.ty {
+            lhs.ty
+        } else {
+            ValType::JsVal
+        };
+        let fx = lhs.fx | rhs.fx;
+        Self {
+            kind: ExprKind::Logical {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
             },
             ty,
             fx,

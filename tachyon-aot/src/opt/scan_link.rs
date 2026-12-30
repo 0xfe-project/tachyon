@@ -257,7 +257,7 @@ fn collect_explain_expr(
                 collect_explain_expr(a, dyn_calls, guarded_calls, eval_or_globals);
             }
         }
-        ExprKind::Binary { lhs, rhs, .. } => {
+        ExprKind::Binary { lhs, rhs, .. } | ExprKind::Logical { lhs, rhs, .. } => {
             collect_explain_expr(lhs, dyn_calls, guarded_calls, eval_or_globals);
             collect_explain_expr(rhs, dyn_calls, guarded_calls, eval_or_globals);
         }
@@ -486,6 +486,10 @@ fn scan_expr(
             scan_expr(fid, then_expr, fn_ret, local_val, array_elem, changed);
             scan_expr(fid, else_expr, fn_ret, local_val, array_elem, changed);
         }
+        ExprKind::Logical { lhs, rhs, .. } => {
+            scan_expr(fid, lhs, fn_ret, local_val, array_elem, changed);
+            scan_expr(fid, rhs, fn_ret, local_val, array_elem, changed);
+        }
         ExprKind::CallDirect { args, .. } | ExprKind::CallAbi { args, .. } => {
             for a in args {
                 scan_expr(fid, a, fn_ret, local_val, array_elem, changed);
@@ -657,6 +661,10 @@ fn annotate_expr(
             annotate_expr(fid, cond, fn_ret, local_val, array_elem, compiled_flags);
             annotate_expr(fid, then_expr, fn_ret, local_val, array_elem, compiled_flags);
             annotate_expr(fid, else_expr, fn_ret, local_val, array_elem, compiled_flags);
+        }
+        ExprKind::Logical { lhs, rhs, .. } => {
+            annotate_expr(fid, lhs, fn_ret, local_val, array_elem, compiled_flags);
+            annotate_expr(fid, rhs, fn_ret, local_val, array_elem, compiled_flags);
         }
         ExprKind::CallDirect { args, .. } | ExprKind::CallAbi { args, .. } => {
             for a in args {

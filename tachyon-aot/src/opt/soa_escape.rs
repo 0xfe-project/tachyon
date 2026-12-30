@@ -80,6 +80,9 @@ fn classify_num_dep(e: &Expr) -> NumDep {
         ExprKind::Select { then_expr, else_expr, .. } => {
             NumDep::Bin(Box::new(classify_num_dep(then_expr)), Box::new(classify_num_dep(else_expr)))
         }
+        ExprKind::Logical { lhs, rhs, .. } => {
+            NumDep::Bin(Box::new(classify_num_dep(lhs)), Box::new(classify_num_dep(rhs)))
+        }
         _ => NumDep::NonNum,
     }
 }
@@ -460,7 +463,8 @@ fn scan_expr(
             value: lhs,
             index: rhs,
             ..
-        } => {
+        }
+        | ExprKind::Logical { lhs, rhs, .. } => {
             scan_expr(lhs, strings, arrs, objs);
             scan_expr(rhs, strings, arrs, objs);
         }
@@ -866,7 +870,8 @@ fn collect_expr_locals(e: &Expr, out: &mut HashSet<LocalId>) {
             value: lhs,
             index: rhs,
             ..
-        } => {
+        }
+        | ExprKind::Logical { lhs, rhs, .. } => {
             collect_expr_locals(lhs, out);
             collect_expr_locals(rhs, out);
         }
@@ -1495,7 +1500,8 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], plan: &SoaPlan) {
             value: lhs,
             index: rhs,
             ..
-        } => {
+        }
+        | ExprKind::Logical { lhs, rhs, .. } => {
             rewrite_expr(lhs, strings, plan);
             rewrite_expr(rhs, strings, plan);
         }

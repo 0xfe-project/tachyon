@@ -406,14 +406,10 @@ impl<'a> NjvmEmitter<'a> {
                 then_body,
                 else_body,
             } => {
-                let cv = self.emit_expr(fb, ctx, cond)?;
-                let cbool = self.emit_truthy_local(fb, ctx, cv, cond.ty);
                 let else_lbl = fb.fresh_label();
                 let end_lbl = fb.fresh_label();
-                fb.emit(Op::JmpIf {
-                    cond: bin(BinaryOp::Eq, lget(cbool), c_i32(0), Type::I32),
-                    target: if else_body.is_some() { else_lbl } else { end_lbl },
-                });
+                let false_target = if else_body.is_some() { else_lbl } else { end_lbl };
+                self.emit_branch_if_falsy(fb, ctx, cond, false_target)?;
                 for s in then_body {
                     self.emit_stmt(fb, ctx, s)?;
                 }
@@ -564,12 +560,7 @@ impl<'a> NjvmEmitter<'a> {
 
                 fb.emit_label(head_lbl);
                 if let Some(c) = cond {
-                    let cv = self.emit_expr(fb, ctx, c)?;
-                    let cbool = self.emit_truthy_local(fb, ctx, cv, c.ty);
-                    fb.emit(Op::JmpIf {
-                        cond: bin(BinaryOp::Eq, lget(cbool), c_i32(0), Type::I32),
-                        target: end_lbl,
-                    });
+                    self.emit_branch_if_falsy(fb, ctx, c, end_lbl)?;
                 }
                 for s in body {
                     self.emit_stmt(fb, ctx, s)?;
@@ -2957,7 +2948,7 @@ fn collect_soa_expr(expr: &Expr, used: &mut HashSet<SoaId>, mutated: &mut HashSe
         ExprKind::SoaLen { soa } => {
             used.insert(*soa);
         }
-        ExprKind::Binary { lhs, rhs, .. } => {
+        ExprKind::Binary { lhs, rhs, .. } | ExprKind::Logical { lhs, rhs, .. } => {
             collect_soa_expr(lhs, used, mutated);
             collect_soa_expr(rhs, used, mutated);
         }

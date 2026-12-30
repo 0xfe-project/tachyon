@@ -391,6 +391,11 @@ fn fmt_expr(module: &AotModule, expr: &Expr) -> String {
             fmt_expr(module, then_expr),
             fmt_expr(module, else_expr)
         ),
+        ExprKind::Logical { op, lhs, rhs } => format!(
+            "({op:?} {} {})",
+            fmt_expr(module, lhs),
+            fmt_expr(module, rhs)
+        ),
         ExprKind::NewObj {
             shape,
             values,

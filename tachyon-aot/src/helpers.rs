@@ -54,6 +54,7 @@ pub(crate) fn is_bool_expr(expr: &Expr) -> bool {
             else_expr,
             ..
         } => is_bool_expr(then_expr) && is_bool_expr(else_expr),
+        ExprKind::Logical { lhs, rhs, .. } => is_bool_expr(lhs) && is_bool_expr(rhs),
         _ => false,
     }
 }
@@ -144,6 +145,7 @@ fn expr_uses_this(e: &Expr) -> bool {
             then_expr,
             else_expr,
         } => expr_uses_this(cond) || expr_uses_this(then_expr) || expr_uses_this(else_expr),
+        ExprKind::Logical { lhs, rhs, .. } => expr_uses_this(lhs) || expr_uses_this(rhs),
         ExprKind::NewObj { values, .. } => values.iter().any(expr_uses_this),
         ExprKind::NewArray { elements, .. } => elements.iter().any(expr_uses_this),
         ExprKind::PropGet { object, key, .. } => {

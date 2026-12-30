@@ -68,6 +68,9 @@ fn expr_inlineable(e: &Expr, self_id: FuncId, params: &[LocalId]) -> bool {
                 && expr_inlineable(then_expr, self_id, params)
                 && expr_inlineable(else_expr, self_id, params)
         }
+        ExprKind::Logical { lhs, rhs, .. } => {
+            expr_inlineable(lhs, self_id, params) && expr_inlineable(rhs, self_id, params)
+        }
         ExprKind::NewObj { values, .. } => values
             .iter()
             .all(|v| expr_inlineable(v, self_id, params)),
@@ -133,6 +136,11 @@ fn subst_expr(e: &Expr, map: &HashMap<LocalId, Expr>) -> Expr {
             cond: Box::new(subst_expr(cond, map)),
             then_expr: Box::new(subst_expr(then_expr, map)),
             else_expr: Box::new(subst_expr(else_expr, map)),
+        },
+        ExprKind::Logical { op, lhs, rhs } => ExprKind::Logical {
+            op: *op,
+            lhs: Box::new(subst_expr(lhs, map)),
+            rhs: Box::new(subst_expr(rhs, map)),
         },
         ExprKind::NewObj {
             shape,

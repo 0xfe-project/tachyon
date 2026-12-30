@@ -235,7 +235,8 @@ fn analyze_expr(expr: &Expr, strings: &[String], usage: &mut HashMap<LocalId, Us
             value: lhs,
             index: rhs,
             ..
-        } => {
+        }
+        | ExprKind::Logical { lhs, rhs, .. } => {
             analyze_expr(lhs, strings, usage);
             analyze_expr(rhs, strings, usage);
         }
@@ -516,7 +517,8 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], targets: &HashSet<LocalId>)
             value: lhs,
             index: rhs,
             ..
-        } => {
+        }
+        | ExprKind::Logical { lhs, rhs, .. } => {
             rewrite_expr(lhs, strings, targets);
             rewrite_expr(rhs, strings, targets);
         }

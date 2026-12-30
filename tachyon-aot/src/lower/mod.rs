@@ -248,6 +248,10 @@ fn collect_closure_targets_expr(expr: &Expr, out: &mut Vec<FuncId>) {
             collect_closure_targets_expr(then_expr, out);
             collect_closure_targets_expr(else_expr, out);
         }
+        ExprKind::Logical { lhs, rhs, .. } => {
+            collect_closure_targets_expr(lhs, out);
+            collect_closure_targets_expr(rhs, out);
+        }
         ExprKind::NewObj { values, .. } => {
             for v in values {
                 collect_closure_targets_expr(v, out);

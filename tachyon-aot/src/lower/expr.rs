@@ -1,17 +1,15 @@
 //! Expression lowering for `FnLowerer`.
 
 use tachyon_frontend::syntax::{
-    Argument, ArrayExpressionElement, AssignmentTarget, BinaryOperator,
-    Expression, LogicalOperator, ObjectPropertyKind, PropertyKey, PropertyKind,
-    SimpleAssignmentTarget, UnaryOperator, UpdateOperator,
+    Argument, ArrayExpressionElement, BinaryOperator, Expression, LogicalOperator,
+    ObjectPropertyKind, PropertyKey, PropertyKind, UnaryOperator,
 };
 
-use crate::ir::{BinOp, Expr, PropKey, UnOp, ValType};
+use crate::ir::{BinOp, Expr, LogicalOp, PropKey, UnOp, ValType};
 use crate::module::FallbackReason;
 
 use super::helpers::{
-    apply_compound_assign, as_bool_expr, coerce_expr, const_value_to_expr, is_exact_i32,
-    to_f64_expr, typed_array_ctor,
+    as_bool_expr, coerce_expr, const_value_to_expr, is_exact_i32, to_f64_expr, typed_array_ctor,
 };
 use super::{FnLowerer, ModuleLowerer};
 
@@ -72,6 +70,15 @@ impl FnLowerer {
             }
             Expression::BinaryExpression(bin) => self.lower_binary(m, bin),
             Expression::LogicalExpression(log) => {
+                let op = match log.operator {
+                    LogicalOperator::And => LogicalOp::And,
+                    LogicalOperator::Or => LogicalOp::Or,
+                    LogicalOperator::Coalesce => {
+                        return Err(FallbackReason::UnsupportedExpression(
+                            "nullish coalescing".to_owned(),
+                        ));
+                    }
+                };
                 let lhs = self.lower_expr(m, &log.left)?;
                 let before_rhs = self.pending_stmts.len();
                 let rhs = self.lower_expr(m, &log.right)?;
@@ -80,27 +87,7 @@ impl FnLowerer {
                         "await/yield in short-circuit rhs".to_owned(),
                     ));
                 }
-                match log.operator {
-                    LogicalOperator::And => {
-                        let cond = if lhs.ty == ValType::I32 {
-                            lhs.clone()
-                        } else {
-                            Expr::unary(UnOp::JsTruthy, ValType::I32, lhs.clone())
-                        };
-                        Ok(Expr::select(cond, rhs, lhs))
-                    }
-                    LogicalOperator::Or => {
-                        let cond = if lhs.ty == ValType::I32 {
-                            lhs.clone()
-                        } else {
-                            Expr::unary(UnOp::JsTruthy, ValType::I32, lhs.clone())
-                        };
-                        Ok(Expr::select(cond, lhs, rhs))
-                    }
-                    LogicalOperator::Coalesce => Err(FallbackReason::UnsupportedExpression(
-                        "nullish coalescing".to_owned(),
-                    )),
-                }
+                Ok(Expr::logical(op, lhs, rhs))
             }
             Expression::UnaryExpression(u) => self.lower_unary(m, u),
             Expression::UpdateExpression(u) => self.lower_update(m, u),
@@ -527,64 +514,21 @@ impl FnLowerer {
     fn lower_update(
         &mut self,
         _m: &mut ModuleLowerer<'_>,
-        u: &tachyon_frontend::syntax::UpdateExpression,
+        _u: &tachyon_frontend::syntax::UpdateExpression,
     ) -> Result<Expr, FallbackReason> {
-        let SimpleAssignmentTarget::AssignmentTargetIdentifier(ident) = &u.argument else {
-            return Err(FallbackReason::UnsupportedExpression(
-                "member update expression".to_owned(),
-            ));
-        };
-        let name = ident.name.as_str();
-        let Some(&lid) = self.local_by_name.get(name) else {
-            return Err(FallbackReason::UnsupportedExpression(
-                "non-local update expression".to_owned(),
-            ));
-        };
-        let ty = self.locals[lid.0 as usize].ty;
-        let op = match u.operator {
-            UpdateOperator::Increment => BinOp::Add,
-            UpdateOperator::Decrement => BinOp::Sub,
-        };
-        let cur = Expr::local(lid, ty);
-        let one = match ty {
-            ValType::I32 => Expr::const_i32(1),
-            ValType::U32 => Expr::const_u32(1),
-            _ => Expr::const_f64(1.0),
-        };
-        let num_ty = if ty.is_numeric() { ty } else { ValType::F64 };
-        Ok(Expr::binary(op, num_ty, coerce_expr(cur, num_ty), one))
+        Err(FallbackReason::UnsupportedExpression(
+            "update expression in value position".to_owned(),
+        ))
     }
 
     fn lower_assign_expr(
         &mut self,
-        m: &mut ModuleLowerer<'_>,
-        a: &tachyon_frontend::syntax::AssignmentExpression,
+        _m: &mut ModuleLowerer<'_>,
+        _a: &tachyon_frontend::syntax::AssignmentExpression,
     ) -> Result<Expr, FallbackReason> {
-        let rhs = self.lower_expr(m, &a.right)?;
-        match &a.left {
-            AssignmentTarget::AssignmentTargetIdentifier(ident) => {
-                let name = ident.name.as_str();
-                let (cur, ty) = if let Some(&lid) = self.local_by_name.get(name) {
-                    let ty = self.locals[lid.0 as usize].ty;
-                    (Expr::local(lid, ty), ty)
-                } else if let Some((slot, ty)) = self.resolve_upvalue(name) {
-                    (Expr::upvalue_get(slot, ty), ty)
-                } else {
-                    let sid = m.module.intern_string(name);
-                    (Expr::global_get(sid), ValType::JsVal)
-                };
-                let combined = apply_compound_assign(a.operator, cur, rhs)?;
-                Ok(coerce_expr(combined, ty))
-            }
-            AssignmentTarget::StaticMemberExpression(_) => {
-                Err(FallbackReason::UnsupportedExpression(
-                    "member assignment in expression position".to_owned(),
-                ))
-            }
-            _ => Err(FallbackReason::UnsupportedExpression(
-                "destructured assignment".to_owned(),
-            )),
-        }
+        Err(FallbackReason::UnsupportedExpression(
+            "assignment in expression position".to_owned(),
+        ))
     }
 
     fn lower_call(

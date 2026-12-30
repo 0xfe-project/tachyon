@@ -312,6 +312,11 @@ fn devirt_expr(expr: &mut Expr, devirt: &HashMap<LocalId, (FuncId, ValType)>) {
             devirt_expr(else_expr, devirt);
             return;
         }
+        ExprKind::Logical { lhs, rhs, .. } => {
+            devirt_expr(lhs, devirt);
+            devirt_expr(rhs, devirt);
+            return;
+        }
         ExprKind::NewObj { values, .. } => {
             for v in values {
                 devirt_expr(v, devirt);

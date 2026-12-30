@@ -218,6 +218,10 @@ fn assign_safepoints_expr(expr: &mut Expr, abi_may_gc: &[bool], next_id: &mut u3
             assign_safepoints_expr(then_expr, abi_may_gc, next_id);
             assign_safepoints_expr(else_expr, abi_may_gc, next_id);
         }
+        ExprKind::Logical { lhs, rhs, .. } => {
+            assign_safepoints_expr(lhs, abi_may_gc, next_id);
+            assign_safepoints_expr(rhs, abi_may_gc, next_id);
+        }
         ExprKind::NewObj {
             values, safepoint, ..
         } => {
@@ -641,6 +645,12 @@ fn analyze_expr_backward(
             live.extend(then_live);
             live.extend(else_live);
             analyze_expr_backward(cond, locals_jsval, live, live_at_sp);
+        }
+        ExprKind::Logical { lhs, rhs, .. } => {
+            let mut rhs_live = live.clone();
+            analyze_expr_backward(rhs, locals_jsval, &mut rhs_live, live_at_sp);
+            live.extend(rhs_live);
+            analyze_expr_backward(lhs, locals_jsval, live, live_at_sp);
         }
         ExprKind::NewObj {
             values, safepoint, ..

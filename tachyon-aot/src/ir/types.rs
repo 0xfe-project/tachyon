@@ -266,6 +266,13 @@ impl BinOp {
     }
 }
 
+/// Short-circuit logical operators (`&&`, `||`).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum LogicalOp {
+    And,
+    Or,
+}
+
 /// Unary operators.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum UnOp {

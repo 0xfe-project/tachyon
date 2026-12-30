@@ -169,6 +169,11 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool], unsafe_l
             rewrite_expr(else_expr, strings, compiled, unsafe_locals);
             return;
         }
+        ExprKind::Logical { lhs, rhs, .. } => {
+            rewrite_expr(lhs, strings, compiled, unsafe_locals);
+            rewrite_expr(rhs, strings, compiled, unsafe_locals);
+            return;
+        }
         ExprKind::NewObj { values, .. } => {
             for v in values {
                 rewrite_expr(v, strings, compiled, unsafe_locals);

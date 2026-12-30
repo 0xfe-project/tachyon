@@ -2454,6 +2454,9 @@ pub(in crate::njvm_backend) fn expr_may_allocate(expr: &crate::ir::Expr) -> bool
             then_expr,
             else_expr,
         } => expr_may_allocate(cond) || expr_may_allocate(then_expr) || expr_may_allocate(else_expr),
+        crate::ir::ExprKind::Logical { lhs, rhs, .. } => {
+            expr_may_allocate(lhs) || expr_may_allocate(rhs)
+        }
         crate::ir::ExprKind::PropGet { object, key, .. } => {
             expr_may_allocate(object)
                 || matches!(key, crate::ir::PropKey::Computed(k) if expr_may_allocate(k))
@@ -2568,6 +2571,7 @@ fn stmts_are_cold_gc_only(stmts: &[crate::ir::Stmt]) -> bool {
                 then_expr,
                 else_expr,
             } => expr_ok(cond) && expr_ok(then_expr) && expr_ok(else_expr),
+            ExprKind::Logical { lhs, rhs, .. } => expr_ok(lhs) && expr_ok(rhs),
             ExprKind::PropGet {
                 object,
                 key: PropKey::Named(_),
@@ -2665,6 +2669,10 @@ fn compute_coro_suspend_liveness(
                 expr_uses(else_expr, live);
                 expr_uses(cond, live);
             }
+            ExprKind::Logical { lhs, rhs, .. } => {
+                expr_uses(rhs, live);
+                expr_uses(lhs, live);
+            }
             ExprKind::NewObj { values, .. } => {
                 for v in values.iter().rev() { expr_uses(v, live); }
             }
@@ -2719,7 +2727,7 @@ fn compute_coro_suspend_liveness(
         match &expr.kind {
             ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::GlobalGet { .. } | ExprKind::UpvalueGet { .. } | ExprKind::This
             | ExprKind::Binary { .. } | ExprKind::Unary { .. } | ExprKind::Convert { .. } | ExprKind::LenGet { .. }
-            | ExprKind::NewTypedArray { .. } | ExprKind::Select { .. } | ExprKind::NewObj { .. } | ExprKind::NewArray { .. }
+            | ExprKind::NewTypedArray { .. } | ExprKind::Select { .. } | ExprKind::Logical { .. } | ExprKind::NewObj { .. } | ExprKind::NewArray { .. }
             | ExprKind::PropGet { .. } | ExprKind::ElemGet { .. } | ExprKind::CallDirect { .. } | ExprKind::CallAbi { .. }
             | ExprKind::CallDynamic { .. } | ExprKind::MakeClosure { .. } | ExprKind::ArrayHoCall { .. } | ExprKind::ArrayPush1 { .. } => {
                 expr_uses(expr, live);
@@ -3026,7 +3034,8 @@ fn analyze_scalar_iter_results(
             | ExprKind::SoaGet { index: arg, .. } => scan_expr(arg, val_sid, done_sid, usage),
             ExprKind::Binary { lhs, rhs, .. } | ExprKind::ElemGet { container: lhs, index: rhs, .. }
             | ExprKind::ArrayPush1 { array: lhs, value: rhs, .. } | ExprKind::StrCharCodeAt { string: lhs, index: rhs, .. }
-            | ExprKind::RawMemLoad { ptr: lhs, offset: rhs, .. } | ExprKind::NumStrCharCodeAt { value: lhs, index: rhs, .. } => {
+            | ExprKind::RawMemLoad { ptr: lhs, offset: rhs, .. } | ExprKind::NumStrCharCodeAt { value: lhs, index: rhs, .. }
+            | ExprKind::Logical { lhs, rhs, .. } => {
                 scan_expr(lhs, val_sid, done_sid, usage);
                 scan_expr(rhs, val_sid, done_sid, usage);
             }
@@ -3282,6 +3291,9 @@ fn stmts_are_pure_fast(stmts: &[crate::ir::Stmt], pure_fns: &HashSet<crate::ir::
                     && expr_ok(cond, pure_fns)
                     && expr_ok(then_expr, pure_fns)
                     && expr_ok(else_expr, pure_fns)
+            }
+            ExprKind::Logical { lhs, rhs, .. } => {
+                lhs.ty != ValType::JsVal && expr_ok(lhs, pure_fns) && expr_ok(rhs, pure_fns)
             }
             ExprKind::CallDirect { func, args, .. } => {
                 pure_fns.contains(func) && args.iter().all(|a| a.ty != ValType::JsVal && expr_ok(a, pure_fns))

@@ -230,6 +230,10 @@ fn expr_may_mutate_containers(e: &Expr, safe_callees: &HashSet<crate::ir::FuncId
                 || expr_may_mutate_containers(then_expr, safe_callees)
                 || expr_may_mutate_containers(else_expr, safe_callees)
         }
+        ExprKind::Logical { lhs, rhs, .. } => {
+            expr_may_mutate_containers(lhs, safe_callees)
+                || expr_may_mutate_containers(rhs, safe_callees)
+        }
         ExprKind::ElemGet {
             container, index, ..
         } => {
@@ -391,6 +395,7 @@ pub fn expr_may_call(e: &Expr) -> bool {
             then_expr,
             else_expr,
         } => expr_may_call(cond) || expr_may_call(then_expr) || expr_may_call(else_expr),
+        ExprKind::Logical { lhs, rhs, .. } => expr_may_call(lhs) || expr_may_call(rhs),
         ExprKind::PropGet { object, key, .. } => {
             expr_may_call(object) || matches!(key, PropKey::Computed(k) if expr_may_call(k))
         }
@@ -610,6 +615,10 @@ fn collect_containers_expr(
             collect_containers_expr(then_expr, out, seen);
             collect_containers_expr(else_expr, out, seen);
         }
+        ExprKind::Logical { lhs, rhs, .. } => {
+            collect_containers_expr(lhs, out, seen);
+            collect_containers_expr(rhs, out, seen);
+        }
         ExprKind::PropGet { object, key, .. } => {
             collect_containers_expr(object, out, seen);
             if let PropKey::Computed(k) = key {
@@ -703,6 +712,10 @@ fn find_hoistable_objects(
                 walk_expr(cond, objs, conflict);
                 walk_expr(then_expr, objs, conflict);
                 walk_expr(else_expr, objs, conflict);
+            }
+            ExprKind::Logical { lhs, rhs, .. } => {
+                walk_expr(lhs, objs, conflict);
+                walk_expr(rhs, objs, conflict);
             }
             ExprKind::ElemGet {
                 container, index, ..
