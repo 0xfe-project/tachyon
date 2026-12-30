@@ -15,7 +15,7 @@
 
 Write JavaScript. Embed it in Rust, C or WebAssembly. Or compile it to a native executable.
 
-Tachyon is a JavaScript engine in Rust. It has two ways to run a program, and both share one heap, one object model and one garbage collector: the `tachyon` interpreter evaluates JavaScript directly, and the `tachyonc` native compiler lowers supported functions directly to native object code via NJVM and links them into a native binary. A Rust host, a C host and a WebAssembly build can embed the same engine. TypeScript files are accepted too: their type annotations are erased before compilation.
+Tachyon is a JavaScript engine in Rust. It has two ways to run a program, and both share one heap, one object model and one garbage collector: the `tachyon` interpreter evaluates JavaScript directly, and the `tachyonc` native compiler lowers supported functions directly to native machine code via NJVM and packs them linkerlessly into a standalone executable (`Tachyon Image v1` + `tachyon-stub`, with `--linker` available for external C static libraries). A Rust host, a C host and a WebAssembly build can embed the same engine. TypeScript files are accepted too: their type annotations are erased before compilation.
 
 ---
 
@@ -23,7 +23,8 @@ Tachyon is a JavaScript engine in Rust. It has two ways to run a program, and bo
 
 - **The AOT compiler compiles JavaScript — not a TypeScript subset.** There is no static type checker in the pipeline, no language restriction and no `tsconfig.json`. Any JavaScript program is a native compile target: dynamic objects, closures, prototypes, exceptions and the standard built-in objects all compile. When a function is outside what the backend can lower, that function falls back to the interpreter at run time through the same dispatch path, the program keeps running, and the compiler report counts each compiled and fallback function. A TypeScript-only AOT tool has to define a language subset before it can compile; Tachyon starts from JavaScript.
 - **Faster and orders of magnitude smaller.** On the 15-program suite (compute, arrays, closures, object shapes, strings, allocation, generators, and `async`/`await`) a natively compiled Tachyon program is a **3.7 MB** standalone executable (packed linkerlessly via NJVM + `tachyon-stub`, retaining the full interpreter for `eval`/`new Function` and hybrid fallback). By geometric mean Tachyon native is **0.54× Node 26.14** (1.9× faster, winning 12/15) and **0.82× Bun 1.5.0** (1.2× faster, winning 11/15), while Node 26.14 ships a 153 MB binary and Bun 1.5.0 ships a 159 MB binary. [Benchmarks ↓](#benchmarks)
-- **One engine, four hosts.** The interpreter is a standalone executable with no C compiler at run time; the native compiler emits native object code directly (no C compiler required) and links one static library; the Rust API and the C API (`tachyon-ffi`) embed the interpreter in a Rust or C application; and a WebAssembly build runs the same interpreter in a browser (the home page computes a Mandelbrot set with it).
+- **One engine, four hosts.** The interpreter is a standalone executable with no C compiler at run time; the native compiler emits PIC machine code via NJVM and packs standalone executables linkerlessly with `tachyon-stub` (or any custom host stub via `tachyon-abi::image_loader`, such as Xmas.JS's `xmas-stub`); the Rust API and C API (`tachyon-ffi`) embed the engine in Rust or C applications; and a WebAssembly build runs the same interpreter in a browser.
+- **Opt-in C-ABI structs & zero-dependency `"tachyon:unsafe"`.** Annotate a TypeScript `class` or `interface` with `//@tachyon-struct` for real LP64 `repr(C)` byte layouts (nested structs, fixed multi-dimensional arrays `T[N][M]`, function-pointer fields), and call native C functions or manipulate raw memory via `"tachyon:unsafe"` (`Ptr<T>`, `Ref<T>`, `allocArray`, `cast`, `bind`, `call`) with a built-in `global_asm!` SysV trampoline — identical behavior in interpreter and AOT modes, with zero `libffi` dependency. See [Unsafe & C-ABI spec](docs/unsafe.md).
 - **Native and interpreted code are one program.** Objects, functions, exceptions and roots are shared. A native function calls an interpreted one, an interpreted function calls a native one, and pointers never leave the shared heap. Native code keeps values visible to the collector at allocation and call sites, so collection runs during native execution.
 - **Small, predictable footprint.** Values are eight bytes, objects use hidden shapes with inline-cache guards on native property reads, and the collector is non-moving mark-and-sweep over typed arenas with a heap cap in MiB.
 
@@ -126,8 +127,10 @@ target/release/tachyonc hello.js --release -o hello
 ./hello
 # fib(30) = 832040
 
+target/release/tachyonc hello.js --release --explain -o hello            # print AOT slow-path diagnostics
 target/release/tachyonc hello.js --release --emit-obj /tmp/hello.o -o hello # keep the emitted object file
 target/release/tachyonc hello.js --release --emit-js /tmp/hello.js -o hello # inspect the source after TypeScript erasure
+target/release/tachyonc hello.js --release --linker -o hello             # use system linker when linking external C libraries
 ~~~
 
 `tachyonc` prints a report such as `compiled=1, fallback=0, hybrid=false`: the functions lowered directly to native machine code, the functions that fall back to the interpreter at run time, and whether the program uses both paths. See [Compile a native program](docs/compiler.md).
@@ -151,6 +154,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ~~~
 
+Host runtimes can also register built-in ES modules (`Runtime::register_builtin_module`), install a custom `ModuleLoader`, hold `!Send` RAII external GC roots (`Runtime::persistent` / `PersistentHandle`), and execute linkerless `Tachyon Image v1` binaries inside a pre-initialized host runtime via `tachyon_abi::run_image_with_runtime` and `load_and_run_image_with_runtime` (with full `ParseGoal::Module` static `import` and dynamic `await import(...)` AOT lowering).
+
 `cargo run --locked --example embed` runs function calls, exceptions and console output. See [Embed Tachyon](docs/embedding.md) and the [Rust API](docs/api.md).
 
 **C.** Include [tachyon.h](tachyon-ffi/include/tachyon.h) and link `libtachyon_ffi.a`. Handles are explicit, so the host controls object lifetime:
@@ -173,7 +178,8 @@ The generated compiler interface in `tachyon-abi` is internal and is not a repla
 | --- | --- |
 | **[Build from source](docs/install.md)** | Prerequisites, the three release targets and optional libraries |
 | **[Command line](apps/web/docs/cli.md)** | Running scripts and modules, diagnostics, heap limits |
-| **[Native compiler](docs/compiler.md)** | `tachyonc`, direct NJVM native object emission, the compiler report, hybrid fallback |
+| **[Native compiler](docs/compiler.md)** | `tachyonc`, linkerless NJVM `Tachyon Image v1`, the compiler report, hybrid fallback |
+| **[Unsafe & C-ABI](docs/unsafe.md)** | `//@tachyon-struct`, `"tachyon:unsafe"`, raw pointers, fixed arrays, zero-`libffi` C calls |
 | **[Embed Tachyon](docs/embedding.md)** | Rust host, C host, host services and callbacks |
 | **[Rust API](docs/api.md)** | `Runtime`, `Context`, `Value`, calls and exceptions |
 | **[Values and calls](apps/web/docs/values.md)** | Values that cross between Rust and JavaScript |
