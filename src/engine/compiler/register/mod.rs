@@ -1536,6 +1536,28 @@ impl<'a, 'c> Lowerer<'a, 'c> {
         Ok(key)
     }
 
+    /// Property key for `Opcode::NamePrivateMethod`: ensures a leading `#`
+    /// and strips any internal `\0set` companion suffix used for paired
+    /// private getter/setter bindings.
+    fn private_method_name_key(&mut self, local: u16) -> Result<PropertyKey, LowerError> {
+        let raw = self
+            .function
+            .local_definitions()
+            .get(local as usize)
+            .and_then(|definition| definition.name.as_ref())
+            .map(JsString::to_utf8_lossy)
+            .unwrap_or_default();
+        let base = raw.strip_suffix("\0set").unwrap_or(&raw);
+        let formatted = if base.starts_with('#') {
+            base.to_owned()
+        } else {
+            format!("#{base}")
+        };
+        let js = JsString::try_from_utf8(&formatted)
+            .map_err(|error| LowerError::Internal(error.to_string()))?;
+        self.key(&js)
+    }
+
     /// An atom value for a string of the tree, once per string (the
     /// compilation pins or holds the atoms it interns, so the pool needs no
     /// rooting until it is attached).
@@ -2691,7 +2713,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 let home = self.operand(top - 2)?;
                 let method = self.operand(top - 1)?;
                 self.emit(|b| b.ab(Opcode::SetHomeObject, method, home));
-                let name = self.local_key(local)?;
+                let name = self.private_method_name_key(local)?;
                 let prefix = match self.function.local_definitions()[usize::from(local)].kind {
                     ClosureVariableKind::PrivateGetter
                     | ClosureVariableKind::PrivateGetterSetter => 1,

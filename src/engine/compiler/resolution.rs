@@ -1607,7 +1607,7 @@ fn resolve_private_field(
                     | BindingKind::PrivateGetterSetter { .. }
             )
         {
-            found = Some((fn_id, binding));
+            found = Some((fn_id, scope_id, binding));
             break;
         }
         if let Some(parent) = tree.functions[fn_id].parent {
@@ -1617,12 +1617,25 @@ fn resolve_private_field(
             break;
         }
     }
-    let Some((defining_fn, binding)) = found else {
+    let Some((defining_fn, defining_scope, mut binding)) = found else {
         return Err(Error::new(
             ErrorKind::Syntax,
             format!("undefined private field '#{}'", tree.names.name(name)),
         ));
     };
+    let mut resolved_name = name;
+    if access == PrivateFieldAccess::Put
+        && matches!(binding.kind, BindingKind::PrivateGetterSetter { .. })
+    {
+        let companion = format!("{}\0set", tree.names.name(name));
+        if let Some(companion_name) = tree.names.lookup(&companion)
+            && let Some(setter_binding) =
+                tree.functions[defining_fn].binding_from_scope(defining_scope, companion_name)
+        {
+            binding = setter_binding;
+            resolved_name = companion_name;
+        }
+    }
     let source = if defining_fn == function_id {
         match binding.storage {
             BindingStorage::Local(local) => PrivateNameSource::Local(local),
@@ -1634,8 +1647,15 @@ fn resolve_private_field(
             }
         }
     } else {
-        let (closure_index, _) =
-            capture_binding_path(tree, defining_fn, function_id, binding, name, true, false)?;
+        let (closure_index, _) = capture_binding_path(
+            tree,
+            defining_fn,
+            function_id,
+            binding,
+            resolved_name,
+            true,
+            false,
+        )?;
         PrivateNameSource::Closure(closure_index)
     };
     Ok(IrOp::Bytecode(match access {

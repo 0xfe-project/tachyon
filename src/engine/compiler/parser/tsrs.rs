@@ -3117,10 +3117,11 @@ impl<'source> Parser<'source> {
                         target = &paren.expression;
                     }
                     match target {
-                        Expression::PrivateFieldExpression(member) => {
+                        Expression::PrivateFieldExpression(_) => {
+                            let end = expression.span.end;
                             return Err(Error::syntax(
                                 "cannot delete a private class field",
-                                self.tsrs_span(member.field.span)?,
+                                self.tsrs_span(tachyon_frontend::syntax::Span::new(end, end))?,
                             ));
                         }
                         Expression::ChainExpression(chain) => {
@@ -6251,11 +6252,39 @@ impl<'source> Parser<'source> {
                 "private field declaration escaped the class-private scope",
             ));
         }
-        if self.current_ir().binding_id_in_scope(scope, name).is_some() {
-            return Err(Error::syntax(
-                "private class field is already defined",
-                span,
-            ));
+        let mut bind_name = name;
+        let mut upgrade_setter_to_getter_setter = None;
+        if let Some(existing_id) = self.current_ir().binding_id_in_scope(scope, name) {
+            let (existing_kind, existing_storage) = {
+                let existing = &self.current_ir().bindings[existing_id.0];
+                (existing.kind, existing.storage)
+            };
+            match (existing_kind, kind) {
+                (
+                    BindingKind::PrivateGetter { is_static: s1 },
+                    BindingKind::PrivateSetter { is_static: s2 },
+                ) if s1 == s2 => {
+                    self.current_ir_mut().bindings[existing_id.0].kind =
+                        BindingKind::PrivateGetterSetter { is_static: s1 };
+                    let companion = format!("{}\0set", self.names.name(name));
+                    bind_name = self.names.intern(&companion);
+                }
+                (
+                    BindingKind::PrivateSetter { is_static: s1 },
+                    BindingKind::PrivateGetter { is_static: s2 },
+                ) if s1 == s2 => {
+                    let companion = format!("{}\0set", self.names.name(name));
+                    let companion_name = self.names.intern(&companion);
+                    upgrade_setter_to_getter_setter =
+                        Some((existing_id, existing_storage, s1, companion_name));
+                }
+                _ => {
+                    return Err(Error::syntax(
+                        "private class field is already defined",
+                        span,
+                    ));
+                }
+            }
         }
         let function = self.current_ir_mut();
         if function.locals.len() >= MAX_LOCAL_VARIABLES {
@@ -6265,15 +6294,31 @@ impl<'source> Parser<'source> {
         }
         let local = u16::try_from(function.locals.len())
             .map_err(|_| Error::new(ErrorKind::JsInternal, "too many local variables"))?;
-        function.locals.push(name);
-        function.ir.add_binding(
-            scope,
-            scope,
-            name,
-            BindingStorage::Local(local),
-            kind,
-            Some(span),
-        );
+        function.locals.push(bind_name);
+        if let Some((existing_id, existing_storage, is_static, companion_name)) =
+            upgrade_setter_to_getter_setter
+        {
+            function.ir.bindings[existing_id.0].storage = BindingStorage::Local(local);
+            function.ir.bindings[existing_id.0].kind =
+                BindingKind::PrivateGetterSetter { is_static };
+            function.ir.add_binding(
+                scope,
+                scope,
+                companion_name,
+                existing_storage,
+                BindingKind::PrivateSetter { is_static },
+                Some(span),
+            );
+        } else {
+            function.ir.add_binding(
+                scope,
+                scope,
+                bind_name,
+                BindingStorage::Local(local),
+                kind,
+                Some(span),
+            );
+        }
         Ok(local)
     }
 
