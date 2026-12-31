@@ -1405,7 +1405,11 @@ impl crate::NativeCx<'_> {
 
     /// Normalizes (via the module host when installed), loads, links, and
     /// evaluates `specifier`, returning its module namespace object.
-    pub fn import_module_namespace(&mut self, specifier: &str, referrer: &str) -> Result<Value, Throw> {
+    pub fn import_module_namespace(
+        &mut self,
+        specifier: &str,
+        referrer: &str,
+    ) -> Result<Value, Throw> {
         let mut cx = self.cx();
         let name = if specifier == "tachyon:unsafe" {
             specifier.to_owned()

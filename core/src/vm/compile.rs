@@ -528,13 +528,8 @@ pub(crate) fn eval(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     if lexicals.is_empty() {
         return run(cx, &units, CompileKind::IndirectEval);
     }
-    let function = compile_named_with_lexicals(
-        cx,
-        &units,
-        CompileKind::IndirectEval,
-        "<input>",
-        &lexicals,
-    )?;
+    let function =
+        compile_named_with_lexicals(cx, &units, CompileKind::IndirectEval, "<input>", &lexicals)?;
     let mark = cx.heap.roots().mark();
     cx.heap.roots().push(Value::object(function));
     let global = Value::object(cx.realm.global());

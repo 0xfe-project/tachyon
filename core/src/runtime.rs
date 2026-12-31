@@ -305,7 +305,12 @@ pub struct Realm {
     /// slot of `lastIndex`.
     pub(crate) regexp_instance_shape: core::cell::Cell<Option<(crate::value::ShapeId, u32)>>,
     /// Runtime registry of named `//@tachyon-struct` layouts (for `unsafe.sig("Vec2(...)")`).
-    pub(crate) struct_registry: core::cell::RefCell<alloc::collections::BTreeMap<String, alloc::rc::Rc<crate::vm::unsafe_struct::CStructLayout>>>,
+    pub(crate) struct_registry: core::cell::RefCell<
+        alloc::collections::BTreeMap<
+            String,
+            alloc::rc::Rc<crate::vm::unsafe_struct::CStructLayout>,
+        >,
+    >,
 }
 
 impl Realm {

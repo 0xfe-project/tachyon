@@ -2,9 +2,7 @@
 
 use tachyon_frontend::TypedArrayKind;
 
-use crate::ir::{
-    BinOp, ConstLit, ConvertOp, Expr, ExprKind, PropKey, Stmt, StmtKind, UnOp,
-};
+use crate::ir::{BinOp, ConstLit, ConvertOp, Expr, ExprKind, PropKey, Stmt, StmtKind, UnOp};
 
 pub(crate) fn typed_array_ctor_name(kind: TypedArrayKind) -> &'static str {
     match kind {

@@ -1,0 +1,21 @@
+[package]
+name = "tachyon-cli-gpu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "The tachyon command-line interpreter with on-demand tachyon:gpu compute support"
+
+[lints]
+workspace = true
+
+[dependencies]
+tachyon = { workspace = true }
+tachyon-cli = { path = "../cli" }
+tachyon-gpu = { workspace = true, features = ["runtime", "jit"] }
+
+[[bin]]
+name = "tachyon-gpu"
+path = "src/main.rs"

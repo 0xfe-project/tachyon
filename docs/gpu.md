@@ -2,7 +2,7 @@
 
 Tachyon supports authoring GPU compute kernels directly in TypeScript and compiling them through NJVM's `TargetLayout::gpu64()` pipeline to **Vulkan 1.2+ SPIR-V 1.5** (`PhysicalStorageBuffer64`) and **Apple Metal MSL 3.x**.
 
-Both the `tachyon` interpreter (via on-demand JIT compilation) and standalone linkerless AOT executables produced by `tachyonc` (with precompiled SPIR-V and MSL embedded in `.rodata`) execute the same compute kernels with identical host semantics.
+Both the `tachyon-gpu` interpreter CLI (`apps/cli-gpu`, via on-demand JIT compilation) and standalone linkerless AOT executables produced by `tachyonc` (with precompiled SPIR-V and MSL embedded in `.rodata`) execute the same compute kernels with identical host semantics.
 
 ## Directives
 
@@ -79,4 +79,4 @@ Each `//@tachyon kernel` function exposes:
   ```sh
   tachyonc kernel.ts -o app
   ```
-- `tachyon-gpu` separates its features into `runtime` (thin dispatch runtime with zero NJVM/`tsrs` compiler dependencies, used by `tachyon-abi` and `tachyon-stub`) and `jit` (full TS -> NJVM-IR -> SPIR-V/MSL compiler, used by `tachyon` CLI and `tachyon-aot`).
+- `tachyon-gpu` separates its features into `runtime` (thin dispatch runtime with zero NJVM/`tsrs` compiler dependencies, used by `tachyon-abi` and `tachyon-stub`) and `jit` (full TS -> NJVM-IR -> SPIR-V/MSL compiler, used by `tachyon-cli-gpu` and `tachyon-aot`).

@@ -149,7 +149,12 @@ pub(super) fn ptr_elem_u32(base: Expr, idx_u32: Expr, elem_size: u64) -> Expr {
     let bytes = if elem_size == 1 {
         idx64
     } else if elem_size.is_power_of_two() {
-        bin(BinaryOp::Shl, idx64, c_u64(u64::from(elem_size.trailing_zeros())), Type::U64)
+        bin(
+            BinaryOp::Shl,
+            idx64,
+            c_u64(u64::from(elem_size.trailing_zeros())),
+            Type::U64,
+        )
     } else {
         bin(BinaryOp::Mul, idx64, c_u64(elem_size), Type::U64)
     };
@@ -345,7 +350,7 @@ impl FnBuilder {
     /// stack slots were allocated.
     pub(super) fn finish(mut self, mb: &mut super::abi::ModuleBuilder) -> njvm_ir::Function {
         if let Some(frame_local) = self.frame_local {
-            let aligned_size = ((self.frame_cursor + 15) / 16).max(1) * 16;
+            let aligned_size = self.frame_cursor.div_ceil(16).max(1) * 16;
             let gid = mb.intern_frame_global(aligned_size);
             self.body.insert(
                 0,
@@ -373,7 +378,10 @@ impl FnBuilder {
         initial_count: u32,
     ) {
         let head_ptr = self.add_local(Type::Ptr);
-        self.emit(lset(head_ptr, load(MemType::Ptr, lget(cx_local), CX_SHADOW_HEAD, 8)));
+        self.emit(lset(
+            head_ptr,
+            load(MemType::Ptr, lget(cx_local), CX_SHADOW_HEAD, 8),
+        ));
         let prev = load(MemType::Ptr, lget(head_ptr), 0, 8);
         let fptr = self.frame_ptr(frame_off);
         self.emit(store(MemType::Ptr, fptr.clone(), prev, ROOT_FRAME_PREV, 8));
@@ -391,7 +399,13 @@ impl FnBuilder {
             ROOT_FRAME_COUNT,
             4,
         ));
-        self.emit(store(MemType::I32, fptr.clone(), c_u32(0), ROOT_FRAME_COUNT + 4, 4));
+        self.emit(store(
+            MemType::I32,
+            fptr.clone(),
+            c_u32(0),
+            ROOT_FRAME_COUNT + 4,
+            4,
+        ));
         self.emit(store(MemType::Ptr, lget(head_ptr), fptr, 0, 8));
     }
 
@@ -418,7 +432,10 @@ impl FnBuilder {
         });
         let objs_ptr = load(MemType::Ptr, lget(hv), HV_OBJECTS_PTR, 8);
         let hdr = self.add_local(Type::Ptr);
-        self.emit(lset(hdr, ptr_elem_u32(objs_ptr, lget(eid), u64::from(OBJ_HDR_SIZE))));
+        self.emit(lset(
+            hdr,
+            ptr_elem_u32(objs_ptr, lget(eid), u64::from(OBJ_HDR_SIZE)),
+        ));
         let slog = self.add_local(Type::U32);
         self.emit(lset(slog, load_u8_u32(lget(hdr), OBJ_HDR_SLOTS_LOG)));
         // cap = 1 << slog for valid slog < 32 (0xFF means no slots).
@@ -458,7 +475,10 @@ impl FnBuilder {
         });
         let objs_ptr = load(MemType::Ptr, lget(hv), HV_OBJECTS_PTR, 8);
         let hdr = self.add_local(Type::Ptr);
-        self.emit(lset(hdr, ptr_elem_u32(objs_ptr, lget(eid), u64::from(OBJ_HDR_SIZE))));
+        self.emit(lset(
+            hdr,
+            ptr_elem_u32(objs_ptr, lget(eid), u64::from(OBJ_HDR_SIZE)),
+        ));
         let slog = self.add_local(Type::U32);
         self.emit(lset(slog, load_u8_u32(lget(hdr), OBJ_HDR_SLOTS_LOG)));
         self.emit(Op::JmpIf {
@@ -479,7 +499,13 @@ impl FnBuilder {
         } else {
             bin(BinaryOp::Add, sstart, c_u32(slot), Type::U32)
         };
-        self.emit(store(MemType::I64, ptr_elem_u32(vals_ptr, idx, 8), val_u64, 0, 8));
+        self.emit(store(
+            MemType::I64,
+            ptr_elem_u32(vals_ptr, idx, 8),
+            val_u64,
+            0,
+            8,
+        ));
         self.emit_label(done);
     }
 
@@ -489,7 +515,10 @@ impl FnBuilder {
         let bits = self.add_local(Type::U64);
         self.emit(lset(bits, bitcast(Type::F64, Type::U64, v_f64)));
         let is_boxed_nan = bin(BinaryOp::Ge, lget(bits), c_u64(BOXED_MIN), Type::U64);
-        self.emit(lset(dst_u64, sel(is_boxed_nan, c_u64(CANON_NAN_BITS), lget(bits))));
+        self.emit(lset(
+            dst_u64,
+            sel(is_boxed_nan, c_u64(CANON_NAN_BITS), lget(bits)),
+        ));
     }
 
     /// Emits `if status_local != STATUS_OK { goto err_target; }`.

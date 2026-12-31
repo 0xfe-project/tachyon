@@ -67,7 +67,6 @@ use crate::engine::code::function::UnlinkedFunction;
 use crate::engine::code::module as code_module;
 use code_module::UnlinkedModule;
 
-use crate::engine::compiler::lexer::Span;
 use crate::engine::value::JsString;
 #[cfg(test)]
 use crate::engine::value::PrimitiveValue as Value;
@@ -165,18 +164,11 @@ pub fn compile_unlinked_script_source_with_filename(
     filename: &str,
     debug_info: DebugInfoMode,
 ) -> Result<UnlinkedFunction, Error> {
-    let mut tree = if source.raw_bytes() == source.carrier().as_bytes() {
-        Parser::parse_tsrs(
-            source.carrier(),
-            JsString::try_from_utf8(filename)?,
-            parser::context::RootCompileContext::Script,
-        )?
-    } else {
-        return Err(Error::unsupported(
-            "tsrs frontend requires UTF-8 source text",
-            Span::default(),
-        ));
-    };
+    let mut tree = Parser::parse_tsrs(
+        source.carrier(),
+        JsString::try_from_utf8(filename)?,
+        parser::context::RootCompileContext::Script,
+    )?;
     resolve_identifiers(&mut tree)?;
     if let Some(error) = tree.pending_unsupported.take() {
         return Err(error);
@@ -214,18 +206,11 @@ pub fn compile_unlinked_module_bytes_with_name(
 ) -> Result<UnlinkedModule, Error> {
     validate_source_length(source.len())?;
     let source = SourceText::try_from_raw_bytes(source)?;
-    let tree = if source.raw_bytes() == source.carrier().as_bytes() {
-        Parser::parse_tsrs(
-            source.carrier(),
-            name,
-            parser::context::RootCompileContext::Module,
-        )?
-    } else {
-        return Err(Error::unsupported(
-            "tsrs frontend requires UTF-8 source text",
-            Span::default(),
-        ));
-    };
+    let tree = Parser::parse_tsrs(
+        source.carrier(),
+        name,
+        parser::context::RootCompileContext::Module,
+    )?;
     finish_unlinked_module_tree(tree, debug_info)
 }
 
@@ -284,18 +269,11 @@ pub fn compile_unlinked_eval_source_with_filename(
     debug_info: DebugInfoMode,
     context: EvalCompileContext,
 ) -> Result<UnlinkedFunction, Error> {
-    let mut tree = if source.raw_bytes() == source.carrier().as_bytes() {
-        Parser::parse_tsrs(
-            source.carrier(),
-            JsString::try_from_utf8(filename)?,
-            parser::context::RootCompileContext::Eval(context),
-        )?
-    } else {
-        return Err(Error::unsupported(
-            "tsrs frontend requires UTF-8 source text",
-            Span::default(),
-        ));
-    };
+    let mut tree = Parser::parse_tsrs(
+        source.carrier(),
+        JsString::try_from_utf8(filename)?,
+        parser::context::RootCompileContext::Eval(context),
+    )?;
     resolve_identifiers(&mut tree)?;
     if let Some(error) = tree.pending_unsupported.take() {
         return Err(error);

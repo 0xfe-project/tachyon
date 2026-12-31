@@ -527,8 +527,12 @@ pub(super) fn repeat(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     }
     let repr = &cx.heap.string(string).repr();
     let repr = match repr {
-        StringRepr::Inline(buf, len) => StringRepr::from_one_byte_slice(&buf[..usize::from(*len)].repeat(count as usize)),
-        StringRepr::OneByte(bytes) => StringRepr::from_one_byte_slice(&bytes.repeat(count as usize)),
+        StringRepr::Inline(buf, len) => {
+            StringRepr::from_one_byte_slice(&buf[..usize::from(*len)].repeat(count as usize))
+        }
+        StringRepr::OneByte(bytes) => {
+            StringRepr::from_one_byte_slice(&bytes.repeat(count as usize))
+        }
         StringRepr::TwoByte(units) => StringRepr::from_units(&units.repeat(count as usize)),
     };
     string_repr(cx, repr)

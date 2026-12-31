@@ -19,8 +19,8 @@ phase-timing = []
 
 [dependencies]
 rustc-hash = "2.1"
-tsrs_scanner = { git = "https://github.com/oxc-project/tsrs", rev = "d21941b72c79618cb334bf415e1ea96dcbde72e4" }
-tsrs_ast = { git = "https://github.com/oxc-project/tsrs", rev = "d21941b72c79618cb334bf415e1ea96dcbde72e4" }
-tsrs_parser = { git = "https://github.com/oxc-project/tsrs", rev = "d21941b72c79618cb334bf415e1ea96dcbde72e4" }
-tsrs_binder = { git = "https://github.com/oxc-project/tsrs", rev = "d21941b72c79618cb334bf415e1ea96dcbde72e4" }
-tsrs_core = { git = "https://github.com/oxc-project/tsrs", rev = "d21941b72c79618cb334bf415e1ea96dcbde72e4" }
+tsrs_scanner = "=7.1.0-rc.5"
+tsrs_ast = "=7.1.0-rc.5"
+tsrs_parser = "=7.1.0-rc.5"
+tsrs_binder = "=7.1.0-rc.5"
+tsrs_core = "=7.1.0-rc.5"

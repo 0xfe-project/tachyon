@@ -904,7 +904,10 @@ impl Heap {
         freed += self.payloads.functions.sweep(|_, _| {});
         let free_slot_vecs = &mut self.free_slot_vecs;
         freed += self.payloads.internals.sweep(|_, internal| {
-            if free_slot_vecs.len() < 64 && internal.slots.capacity() > 0 && internal.slots.capacity() <= 32 {
+            if free_slot_vecs.len() < 64
+                && internal.slots.capacity() > 0
+                && internal.slots.capacity() <= 32
+            {
                 free_slot_vecs.push(internal.slots);
             }
         });

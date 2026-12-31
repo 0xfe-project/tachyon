@@ -642,11 +642,9 @@ impl NativeCx<'_> {
                 } else {
                     crate::Intrinsic::GeneratorPrototype
                 });
-                let inst_proto = self.heap.alloc_object(
-                    ObjectKind::Ordinary,
-                    Some(gen_proto),
-                    1,
-                )?;
+                let inst_proto =
+                    self.heap
+                        .alloc_object(ObjectKind::Ordinary, Some(gen_proto), 1)?;
                 self.heap.roots().push(Value::object(inst_proto));
                 let prop_key = crate::runtime::Names::key(self.realm.names.prototype);
                 self.heap.add_property(
@@ -674,8 +672,11 @@ impl NativeCx<'_> {
             let val = self.heap.get_slot(lexical, slot);
             if val.is_empty() {
                 return Err(Throw(
-                    self.new_error(ErrorKind::Reference, "Cannot access uninitialized lexical binding")
-                        .unwrap_or(Value::UNDEFINED),
+                    self.new_error(
+                        ErrorKind::Reference,
+                        "Cannot access uninitialized lexical binding",
+                    )
+                    .unwrap_or(Value::UNDEFINED),
                 ));
             }
             return Ok(val);
@@ -690,8 +691,11 @@ impl NativeCx<'_> {
         if let Some((slot, prop)) = self.heap.lookup_own(lexical, key) {
             if self.heap.get_slot(lexical, slot).is_empty() {
                 return Err(Throw(
-                    self.new_error(ErrorKind::Reference, "Cannot access uninitialized lexical binding")
-                        .unwrap_or(Value::UNDEFINED),
+                    self.new_error(
+                        ErrorKind::Reference,
+                        "Cannot access uninitialized lexical binding",
+                    )
+                    .unwrap_or(Value::UNDEFINED),
                 ));
             }
             if !prop.has(crate::shape::PropertyFlags::WRITABLE) {
@@ -718,7 +722,9 @@ impl NativeCx<'_> {
         init_slots: &[Value],
     ) -> Result<Value, Throw> {
         let mut cx = self.cx();
-        crate::vm::suspend::create_aot_activation(&mut cx, kind, callee, resume_fn, slot_count, init_slots)
+        crate::vm::suspend::create_aot_activation(
+            &mut cx, kind, callee, resume_fn, slot_count, init_slots,
+        )
     }
 
     /// Reads the state-machine state (`sm_state`) of an AOT coroutine frame.
@@ -819,10 +825,7 @@ impl NativeCx<'_> {
             return None;
         }
         let proto_epoch = self.heap.proto_epoch();
-        let slots_ptr = self
-            .heap
-            .internal_mut(obj)
-            .slots[crate::heap::object::FRAME_SLOTS..]
+        let slots_ptr = self.heap.internal_mut(obj).slots[crate::heap::object::FRAME_SLOTS..]
             .as_mut_ptr()
             .cast::<u64>();
         Some((slots_ptr, header.shape.index(), proto_epoch))
@@ -925,18 +928,28 @@ impl NativeCx<'_> {
         let global = self.realm.global();
         let json_obj = self.realm.intrinsic(crate::Intrinsic::Json);
         let pristine = self.heap.lookup_own(lexical, json_key).is_none()
-            && self.heap.lookup_own(global, json_key).is_some_and(|(s, f)| {
-                !f.has(crate::shape::PropertyFlags::ACCESSOR)
-                    && self.heap.get_slot(global, s) == Value::object(json_obj)
-            })
-            && self.heap.lookup_own(json_obj, parse_key).is_some_and(|(s, f)| {
-                !f.has(crate::shape::PropertyFlags::ACCESSOR)
-                    && self.heap.get_slot(json_obj, s).as_object().is_some_and(|fid| {
-                        self.heap.object_kind(fid) == ObjectKind::Function
-                            && self.heap.function_record(fid).native
-                                == crate::builtins::Native::JsonParse.index()
-                    })
-            });
+            && self
+                .heap
+                .lookup_own(global, json_key)
+                .is_some_and(|(s, f)| {
+                    !f.has(crate::shape::PropertyFlags::ACCESSOR)
+                        && self.heap.get_slot(global, s) == Value::object(json_obj)
+                })
+            && self
+                .heap
+                .lookup_own(json_obj, parse_key)
+                .is_some_and(|(s, f)| {
+                    !f.has(crate::shape::PropertyFlags::ACCESSOR)
+                        && self
+                            .heap
+                            .get_slot(json_obj, s)
+                            .as_object()
+                            .is_some_and(|fid| {
+                                self.heap.object_kind(fid) == ObjectKind::Function
+                                    && self.heap.function_record(fid).native
+                                        == crate::builtins::Native::JsonParse.index()
+                            })
+                });
         let res = if pristine {
             let mut cx = self.cx();
             crate::builtins::json::parse_direct(&mut cx, text, Value::UNDEFINED)
@@ -963,30 +976,41 @@ impl NativeCx<'_> {
         let global = self.realm.global();
         let json_obj = self.realm.intrinsic(crate::Intrinsic::Json);
         let pristine = self.heap.lookup_own(lexical, json_key).is_none()
-            && self.heap.lookup_own(global, json_key).is_some_and(|(s, f)| {
-                !f.has(crate::shape::PropertyFlags::ACCESSOR)
-                    && self.heap.get_slot(global, s) == Value::object(json_obj)
-            })
+            && self
+                .heap
+                .lookup_own(global, json_key)
+                .is_some_and(|(s, f)| {
+                    !f.has(crate::shape::PropertyFlags::ACCESSOR)
+                        && self.heap.get_slot(global, s) == Value::object(json_obj)
+                })
             && self
                 .heap
                 .lookup_own(json_obj, stringify_key)
                 .is_some_and(|(s, f)| {
                     !f.has(crate::shape::PropertyFlags::ACCESSOR)
-                        && self.heap.get_slot(json_obj, s).as_object().is_some_and(|fid| {
-                            self.heap.object_kind(fid) == ObjectKind::Function
-                                && self.heap.function_record(fid).native
-                                    == crate::builtins::Native::JsonStringify.index()
-                        })
+                        && self
+                            .heap
+                            .get_slot(json_obj, s)
+                            .as_object()
+                            .is_some_and(|fid| {
+                                self.heap.object_kind(fid) == ObjectKind::Function
+                                    && self.heap.function_record(fid).native
+                                        == crate::builtins::Native::JsonStringify.index()
+                            })
                 });
         let res = if pristine {
             let mut cx = self.cx();
-            crate::builtins::json::stringify_direct(&mut cx, value, Value::UNDEFINED, Value::UNDEFINED)
+            crate::builtins::json::stringify_direct(
+                &mut cx,
+                value,
+                Value::UNDEFINED,
+                Value::UNDEFINED,
+            )
         } else {
             (|| {
                 let recv = self.get_global_binding(json_key)?;
                 self.heap.roots().push(recv);
-                let callee =
-                    self.get_computed(recv, Value::string(self.realm.names.stringify))?;
+                let callee = self.get_computed(recv, Value::string(self.realm.names.stringify))?;
                 self.heap.roots().push(callee);
                 self.call(callee, recv, &[value])
             })()

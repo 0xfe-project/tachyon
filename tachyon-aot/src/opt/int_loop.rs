@@ -12,7 +12,9 @@
 
 use std::collections::HashSet;
 
-use crate::ir::{BinOp, ConstLit, ConvertOp, Expr, ExprKind, LocalId, PropKey, Stmt, StmtKind, ValType};
+use crate::ir::{
+    BinOp, ConstLit, ConvertOp, Expr, ExprKind, LocalId, PropKey, Stmt, StmtKind, ValType,
+};
 use crate::module::{AotFunction, AotModule, FunctionLowering};
 
 pub fn run(module: &mut AotModule) {
@@ -216,7 +218,13 @@ fn is_valid_counter_rhs(lid: LocalId, e: &Expr, known_i32: &HashSet<LocalId>) ->
     false
 }
 
-fn verify_counter_assigns(stmts: &[Stmt], lid: LocalId, known_i32: &HashSet<LocalId>, has_assign: &mut bool, ok: &mut bool) {
+fn verify_counter_assigns(
+    stmts: &[Stmt],
+    lid: LocalId,
+    known_i32: &HashSet<LocalId>,
+    has_assign: &mut bool,
+    ok: &mut bool,
+) {
     if !*ok {
         return;
     }
@@ -229,7 +237,9 @@ fn verify_counter_assigns(stmts: &[Stmt], lid: LocalId, known_i32: &HashSet<Loca
                     return;
                 }
             }
-            StmtKind::Block { body, .. } => verify_counter_assigns(body, lid, known_i32, has_assign, ok),
+            StmtKind::Block { body, .. } => {
+                verify_counter_assigns(body, lid, known_i32, has_assign, ok)
+            }
             StmtKind::If {
                 then_body,
                 else_body,
@@ -339,10 +349,10 @@ fn rewrite_stmts(stmts: &mut [Stmt], demoted: &HashSet<LocalId>) {
             | StmtKind::AssignUpvalue { value: e, .. }
             | StmtKind::Throw { value: e, .. }
             | StmtKind::Suspend { value: e, .. } => rewrite_expr(e, demoted),
-        StmtKind::SoaSet { index, value, .. } => {
-            rewrite_expr(index, demoted);
-            rewrite_expr(value, demoted);
-        }
+            StmtKind::SoaSet { index, value, .. } => {
+                rewrite_expr(index, demoted);
+                rewrite_expr(value, demoted);
+            }
             StmtKind::PropSet {
                 object, key, value, ..
             } => {
@@ -435,7 +445,10 @@ fn rewrite_expr(expr: &mut Expr, demoted: &HashSet<LocalId>) {
             rewrite_expr(lhs, demoted);
             rewrite_expr(rhs, demoted);
             // If comparing an I32 counter against a small integer F64 constant, turn the constant into I32 for pure int compare.
-            if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne) {
+            if matches!(
+                op,
+                BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::Eq | BinOp::Ne
+            ) {
                 if lhs.ty == ValType::I32
                     && let Some(v) = is_small_nonneg_int_const(rhs)
                 {
@@ -549,7 +562,11 @@ fn rewrite_expr(expr: &mut Expr, demoted: &HashSet<LocalId>) {
             ..
         } => {
             rewrite_expr(array, demoted);
-            for c in filter_caps.iter_mut().chain(map_caps.iter_mut()).chain(reduce_caps.iter_mut()) {
+            for c in filter_caps
+                .iter_mut()
+                .chain(map_caps.iter_mut())
+                .chain(reduce_caps.iter_mut())
+            {
                 rewrite_expr(c, demoted);
             }
             rewrite_expr(init, demoted);
@@ -585,6 +602,9 @@ fn rewrite_expr(expr: &mut Expr, demoted: &HashSet<LocalId>) {
         }
         ExprKind::SoaGet { index, .. } => rewrite_expr(index, demoted),
         ExprKind::SoaReset { .. } | ExprKind::SoaLen { .. } => {}
-        ExprKind::Const(_) | ExprKind::GlobalGet { .. } | ExprKind::UpvalueGet { .. } | ExprKind::This => {}
+        ExprKind::Const(_)
+        | ExprKind::GlobalGet { .. }
+        | ExprKind::UpvalueGet { .. }
+        | ExprKind::This => {}
     }
 }

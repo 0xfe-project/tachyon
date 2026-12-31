@@ -75,14 +75,22 @@ fn rewrite_stmts(
     }
 }
 
-fn rewrite_stmt(stmt: &mut Stmt, strings: &[String], compiled: &[bool], unsafe_locals: &std::collections::HashSet<crate::ir::LocalId>, json_syms: Option<JsonAbiSyms>) {
+fn rewrite_stmt(
+    stmt: &mut Stmt,
+    strings: &[String],
+    compiled: &[bool],
+    unsafe_locals: &std::collections::HashSet<crate::ir::LocalId>,
+    json_syms: Option<JsonAbiSyms>,
+) {
     match &mut stmt.kind {
         StmtKind::Expr(e)
         | StmtKind::AssignLocal { value: e, .. }
         | StmtKind::AssignGlobal { value: e, .. }
         | StmtKind::AssignUpvalue { value: e, .. }
         | StmtKind::Throw { value: e, .. }
-        | StmtKind::Suspend { value: e, .. } => rewrite_expr(e, strings, compiled, unsafe_locals, json_syms),
+        | StmtKind::Suspend { value: e, .. } => {
+            rewrite_expr(e, strings, compiled, unsafe_locals, json_syms)
+        }
         StmtKind::SoaSet { index, value, .. } => {
             rewrite_expr(index, strings, compiled, unsafe_locals, json_syms);
             rewrite_expr(value, strings, compiled, unsafe_locals, json_syms);
@@ -106,7 +114,9 @@ fn rewrite_stmt(stmt: &mut Stmt, strings: &[String], compiled: &[bool], unsafe_l
             rewrite_expr(index, strings, compiled, unsafe_locals, json_syms);
             rewrite_expr(value, strings, compiled, unsafe_locals, json_syms);
         }
-        StmtKind::Block { body, .. } => rewrite_stmts(body, strings, compiled, unsafe_locals, json_syms),
+        StmtKind::Block { body, .. } => {
+            rewrite_stmts(body, strings, compiled, unsafe_locals, json_syms)
+        }
         StmtKind::If {
             cond,
             then_body,
@@ -167,7 +177,13 @@ fn rewrite_stmt(stmt: &mut Stmt, strings: &[String], compiled: &[bool], unsafe_l
     }
 }
 
-fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool], unsafe_locals: &std::collections::HashSet<crate::ir::LocalId>, json_syms: Option<JsonAbiSyms>) {
+fn rewrite_expr(
+    expr: &mut Expr,
+    strings: &[String],
+    compiled: &[bool],
+    unsafe_locals: &std::collections::HashSet<crate::ir::LocalId>,
+    json_syms: Option<JsonAbiSyms>,
+) {
     // Bottom-up: rewrite children first so nested chains like arr.filter(...).map(...) match too.
     match &mut expr.kind {
         ExprKind::Const(_)
@@ -403,7 +419,8 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool], unsafe_l
             {
                 let is_unsafe_recv = match object.kind {
                     ExprKind::GlobalGet { name: recv_sid } => {
-                        strings.get(recv_sid.0 as usize).map(String::as_str) == Some("tachyonUnsafe")
+                        strings.get(recv_sid.0 as usize).map(String::as_str)
+                            == Some("tachyonUnsafe")
                     }
                     ExprKind::Local(lid) => unsafe_locals.contains(&lid),
                     _ => false,
@@ -424,7 +441,9 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool], unsafe_l
                         "readPtr" => Some(RawScalarKind::Ptr),
                         _ => None,
                     };
-                    if let Some(kind) = read_kind && args.len() == 2 {
+                    if let Some(kind) = read_kind
+                        && args.len() == 2
+                    {
                         Some(ExprKind::RawMemLoad {
                             ptr: Box::new(args[0].clone()),
                             offset: Box::new(args[1].clone()),
@@ -446,7 +465,9 @@ fn rewrite_expr(expr: &mut Expr, strings: &[String], compiled: &[bool], unsafe_l
                             "writePtr" => Some(RawScalarKind::Ptr),
                             _ => None,
                         };
-                        if let Some(kind) = write_kind && args.len() == 3 {
+                        if let Some(kind) = write_kind
+                            && args.len() == 3
+                        {
                             Some(ExprKind::RawMemStore {
                                 ptr: Box::new(args[0].clone()),
                                 offset: Box::new(args[1].clone()),

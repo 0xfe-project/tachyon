@@ -240,9 +240,11 @@ const NOT_EMITTED: &[Opcode] = &[
     // and setter flags; the opcodes remain for built units.
     Opcode::DefineGetter,
     Opcode::DefineSetter,
-    // A reference read through a prepared global reference, emitted only
-    // in a function that also calls `eval` directly.
+    // A reference read/write through a prepared global reference or `with`
+    // environment, emitted only in a function that uses `with` or direct `eval`.
+    Opcode::GlobalRef,
     Opcode::GetRef,
+    Opcode::PutRef,
     Opcode::HasWithBinding,
     // `import()` needs the module host, which the corpus's scripts run
     // without; Test262's dynamic-import tests run it.

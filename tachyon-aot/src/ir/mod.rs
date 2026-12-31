@@ -12,6 +12,7 @@ mod types;
 pub use expr::{Expr, ExprKind};
 pub use stmt::{Stmt, StmtKind, SuspendKind, SwitchCase};
 pub use types::{
-    AbiSymbolId, ArrayHoMethod, BinOp, ConstLit, ConvertOp, DenseAxpyHint, Effects, FX, FuncId, HoistedContainer, HoistedObject,
-    LabelId, LocalId, LogicalOp, PropKey, RawScalarKind, SafepointId, ShapeDescId, ShapeSlotHint, SoaId, StringId, UnOp, ValType,
+    AbiSymbolId, ArrayHoMethod, BinOp, ConstLit, ConvertOp, DenseAxpyHint, Effects, FX, FuncId,
+    HoistedContainer, HoistedObject, LabelId, LocalId, LogicalOp, PropKey, RawScalarKind,
+    SafepointId, ShapeDescId, ShapeSlotHint, SoaId, StringId, UnOp, ValType,
 };

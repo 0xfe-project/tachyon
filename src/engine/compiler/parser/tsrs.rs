@@ -80,7 +80,7 @@ impl<'source> Parser<'source> {
                     self.tsrs_span(directive.span)?,
                 ));
             }
-            let string = JsString::try_from_utf8(directive.expression.value.as_str())?;
+            let string = self.decode_tsrs_string(&directive.expression)?;
             self.emit_atom_string_at(string, self.tsrs_offset(directive.span.start)?)?;
             match completion {
                 StatementCompletion::Eval => {
@@ -259,10 +259,7 @@ impl<'source> Parser<'source> {
                 }
                 let scope =
                     self.push_scope(crate::engine::compiler::model::scope::ScopeKind::Block);
-                let result = self.lower_tsrs_statements(&block.body, completion);
-                if result.is_err() {
-                    return result;
-                }
+                self.lower_tsrs_statements(&block.body, completion)?;
                 self.pop_scope(scope)?;
                 Ok(())
             }
@@ -293,9 +290,7 @@ impl<'source> Parser<'source> {
                         self.patch_jump(otherwise, end)
                     }
                 })();
-                if result.is_err() {
-                    return result;
-                }
+                result?;
                 self.pop_scope(if_scope)?;
                 Ok(())
             }
@@ -443,7 +438,9 @@ impl<'source> Parser<'source> {
                     self.emit_instruction(Instruction::PutLocal(eval_ret))?;
                 }
                 let with_scope = self.push_scope(ScopeKind::With);
-                let with_name = self.names.intern(crate::engine::compiler::WITH_OBJECT_LOCAL_NAME);
+                let with_name = self
+                    .names
+                    .intern(crate::engine::compiler::WITH_OBJECT_LOCAL_NAME);
                 let local = {
                     let function = self.current_ir_mut();
                     if function.locals.len() >= crate::engine::compiler::MAX_LOCAL_VARIABLES {
@@ -467,10 +464,7 @@ impl<'source> Parser<'source> {
                     index
                 };
                 self.emit_instruction(Instruction::PutLocal(local))?;
-                let result = self.lower_tsrs_statement(&statement.body, completion);
-                if result.is_err() {
-                    return result;
-                }
+                self.lower_tsrs_statement(&statement.body, completion)?;
                 self.pop_scope(with_scope)?;
                 Ok(())
             }
@@ -978,6 +972,23 @@ impl<'source> Parser<'source> {
         Ok(SourceSpan::new(location, location))
     }
 
+    /// Decode a committed tsrs string literal, falling back to the QuickJS
+    /// lexer whenever tsrs encoded a lone surrogate in U+FDD0..=U+FDEF.
+    fn decode_tsrs_string(
+        &self,
+        literal: &tachyon_frontend::syntax::StringLiteral,
+    ) -> Result<JsString, Error> {
+        if literal
+            .value
+            .chars()
+            .any(|c| matches!(c, '\u{fdd0}'..='\u{fdef}'))
+        {
+            self.decode_tsrs_string_literal(literal.span)
+        } else {
+            Ok(JsString::try_from_utf8(literal.value.as_str())?)
+        }
+    }
+
     /// Decode a committed tsrs string literal through the QuickJS lexer so
     /// escape sequences and lone-surrogate carriers match the token parser.
     fn decode_tsrs_string_literal(
@@ -1379,10 +1390,7 @@ impl<'source> Parser<'source> {
                     self.lower_tsrs_program_labelled_function_declaration(function)
                 } else {
                     let block_scope = self.push_scope(ScopeKind::Block);
-                    let res = self.lower_tsrs_function_declaration(function);
-                    if res.is_err() {
-                        return res;
-                    }
+                    self.lower_tsrs_function_declaration(function)?;
                     self.pop_scope(block_scope)?;
                     Ok(())
                 }
@@ -2889,7 +2897,7 @@ impl<'source> Parser<'source> {
                         self.tsrs_span(literal.span)?,
                     ));
                 }
-                let string = JsString::try_from_utf8(literal.value.as_str())?;
+                let string = self.decode_tsrs_string(literal)?;
                 self.emit_atom_string_at(string, self.tsrs_offset(literal.span.start)?)
             }
             Expression::BooleanLiteral(literal) => self
@@ -3042,7 +3050,19 @@ impl<'source> Parser<'source> {
                 self.lower_tsrs_expression(&expression.right)?;
                 let instruction = tsrs_binary_instruction(expression.operator)
                     .ok_or_else(|| Error::internal("unknown tsrs binary operator"))?;
-                self.emit_instruction_at(instruction, self.tsrs_offset(expression.span.start)?)?;
+                let left_end = expression.left.span().end as usize;
+                let right_start = expression.right.span().start as usize;
+                let src = self.lexer.source();
+                let op_start = if left_end < right_start && right_start <= src.len() {
+                    let between = &src[left_end..right_start];
+                    between
+                        .bytes()
+                        .position(|b| !b.is_ascii_whitespace())
+                        .map_or(expression.span.start, |rel| (left_end + rel) as u32)
+                } else {
+                    expression.span.start
+                };
+                self.emit_instruction_at(instruction, self.tsrs_offset(op_start)?)?;
                 Ok(())
             }
             Expression::LogicalExpression(expression) => {
@@ -4560,6 +4580,13 @@ impl<'source> Parser<'source> {
             for argument in &expression.arguments {
                 self.lower_tsrs_expression(argument.as_expression().unwrap())?;
             }
+            let paren_pos = self
+                .lexer
+                .source()
+                .get(expression.callee.span().end as usize..expression.span.end as usize)
+                .and_then(|s| s.find('('))
+                .map(|i| expression.callee.span().end + i as u32)
+                .unwrap_or(expression.span.start);
             if let Some(scope) = direct_eval_scope {
                 self.emit_at(
                     IrOp::EvalCall {
@@ -4567,16 +4594,9 @@ impl<'source> Parser<'source> {
                         scope,
                         environment: None,
                     },
-                    self.tsrs_offset(expression.span.start)?,
+                    self.tsrs_offset(paren_pos)?,
                 )?;
             } else {
-                let paren_pos = self
-                    .lexer
-                    .source()
-                    .get(expression.callee.span().end as usize..expression.span.end as usize)
-                    .and_then(|s| s.find('('))
-                    .map(|i| expression.callee.span().end + i as u32)
-                    .unwrap_or(expression.span.start);
                 self.emit_instruction_at(
                     if method {
                         Instruction::CallMethod(count)
@@ -5185,9 +5205,9 @@ impl<'source> Parser<'source> {
                     let value =
                         crate::engine::value::bigint::JsBigInt::parse_js_string(b.value.as_str())
                             .map_err(|error| {
-                                let span = self.tsrs_span(b.span()).unwrap_or_default();
-                                Error::syntax(format!("invalid BigInt literal: {error}"), span)
-                            })?;
+                            let span = self.tsrs_span(b.span()).unwrap_or_default();
+                            Error::syntax(format!("invalid BigInt literal: {error}"), span)
+                        })?;
                     value.to_string()
                 }
                 _ => {
@@ -5195,7 +5215,7 @@ impl<'source> Parser<'source> {
                         "computed object property reached the static-key path",
                     ));
                 }
-            }
+            },
             _ => {
                 return Err(Error::internal(
                     "computed object property reached the static-key path",

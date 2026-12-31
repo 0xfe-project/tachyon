@@ -299,10 +299,9 @@ pub(crate) fn parse_abi_type(cx: &Cx<'_>, input: &str) -> Result<AbiType, String
         } else {
             None
         }
-    }) {
-        if rest.starts_with('*') || rest.starts_with('&') {
-            return parse_abi_type(cx, rest);
-        }
+    }) && (rest.starts_with('*') || rest.starts_with('&'))
+    {
+        return parse_abi_type(cx, rest);
     }
     if let Some(rest) = s.strip_prefix('*').or_else(|| s.strip_prefix('&')) {
         let mut inner = rest.trim_start();
@@ -470,7 +469,7 @@ fn classify_field_into_eightbytes(
     match ty {
         CFieldType::F32 | CFieldType::F64 => {
             let (_, nat_align) = ty.size_align();
-            if packed_ancestor && (base_off % nat_align != 0) {
+            if packed_ancestor && !base_off.is_multiple_of(nat_align) {
                 return false;
             }
             let eb = (base_off / 8) as usize;
@@ -493,7 +492,7 @@ fn classify_field_into_eightbytes(
         | CFieldType::FnPtr
         | CFieldType::TypedFnPtr(_) => {
             let (_, nat_align) = ty.size_align();
-            if packed_ancestor && (base_off % nat_align != 0) {
+            if packed_ancestor && !base_off.is_multiple_of(nat_align) {
                 return false;
             }
             let eb = (base_off / 8) as usize;
@@ -555,16 +554,16 @@ fn classify_struct_sysv(layout: &CStructLayout) -> StructAbiClass {
 
 #[repr(C)]
 struct SysVCallFrame {
-    gprs: [u64; 6],      // offset 0:  rdi, rsi, rdx, rcx, r8, r9
-    xmms: [u64; 8],      // offset 48: xmm0..xmm7 (raw f64/f32 bits)
+    gprs: [u64; 6],        // offset 0:  rdi, rsi, rdx, rcx, r8, r9
+    xmms: [u64; 8],        // offset 48: xmm0..xmm7 (raw f64/f32 bits)
     stack_ptr: *const u64, // offset 112: pointer to overflow qwords
-    stack_len: usize,    // offset 120: number of overflow qwords
-    fn_ptr: usize,       // offset 128: target C function pointer
-    al_xmm_count: u64,   // offset 136: value for al (0..8)
-    ret_rax: u64,        // offset 144: return rax
-    ret_rdx: u64,        // offset 152: return rdx
-    ret_xmm0: u64,       // offset 160: return xmm0
-    ret_xmm1: u64,       // offset 168: return xmm1
+    stack_len: usize,      // offset 120: number of overflow qwords
+    fn_ptr: usize,         // offset 128: target C function pointer
+    al_xmm_count: u64,     // offset 136: value for al (0..8)
+    ret_rax: u64,          // offset 144: return rax
+    ret_rdx: u64,          // offset 152: return rdx
+    ret_xmm0: u64,         // offset 160: return xmm0
+    ret_xmm1: u64,         // offset 168: return xmm1
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -581,7 +580,7 @@ core::arch::global_asm!(
     "sub rsp, 8",
     "mov rbx, rdi",
     // Copy stack overflow qwords if stack_len > 0, maintaining 16-byte stack alignment
-    "mov r12, [rbx + 120]",      // r12 = stack_len
+    "mov r12, [rbx + 120]", // r12 = stack_len
     "test r12, r12",
     "jz 2f",
     // If stack_len is odd, push 8 bytes padding so final rsp % 16 == 0
@@ -591,11 +590,11 @@ core::arch::global_asm!(
     "sub rsp, 8",
     "1:",
     "mov rcx, r12",
-    "shl rcx, 3",                // bytes = stack_len * 8
+    "shl rcx, 3", // bytes = stack_len * 8
     "sub rsp, rcx",
     // Copy stack_ptr[0..stack_len] to [rsp..rsp+bytes]
-    "mov rsi, [rbx + 112]",      // src = stack_ptr
-    "mov rdi, rsp",              // dst = rsp
+    "mov rsi, [rbx + 112]", // src = stack_ptr
+    "mov rdi, rsp",         // dst = rsp
     "mov rcx, r12",
     "rep movsq",
     "2:",
@@ -690,10 +689,7 @@ pub(crate) fn invoke_dynamic(
     js_args: &[Value],
 ) -> Result<Value, Throw> {
     if fn_ptr == 0 {
-        return Err(error::range_error(
-            cx,
-            "unsafe: null function pointer call",
-        ));
+        return Err(error::range_error(cx, "unsafe: null function pointer call"));
     }
     if !sig.variadic && js_args.len() < sig.args.len() {
         return Err(error::type_error(
@@ -722,19 +718,19 @@ pub(crate) fn invoke_dynamic(
     // Check if return value requires hidden sret pointer in rdi.
     let mut sret_obj: Option<crate::value::ObjectId> = None;
     let mut sret_ptr: *mut u8 = ptr::null_mut();
-    if let AbiType::Struct(ret_layout) = &sig.ret {
-        if matches!(classify_struct_sysv(ret_layout), StructAbiClass::Memory) {
-            let proto = cx.realm.intrinsic(Intrinsic::ObjectPrototype);
-            let obj = alloc_struct_owned(cx, Rc::clone(ret_layout), Some(proto))?;
-            cx.heap.roots().push(Value::object(obj));
-            let InternalData::Struct(sd) = &cx.heap.internal(obj).data else {
-                unreachable!();
-            };
-            sret_ptr = sd.ptr;
-            sret_obj = Some(obj);
-            frame.gprs[0] = sret_ptr as usize as u64;
-            gpr_idx = 1;
-        }
+    if let AbiType::Struct(ret_layout) = &sig.ret
+        && matches!(classify_struct_sysv(ret_layout), StructAbiClass::Memory)
+    {
+        let proto = cx.realm.intrinsic(Intrinsic::ObjectPrototype);
+        let obj = alloc_struct_owned(cx, Rc::clone(ret_layout), Some(proto))?;
+        cx.heap.roots().push(Value::object(obj));
+        let InternalData::Struct(sd) = &cx.heap.internal(obj).data else {
+            unreachable!();
+        };
+        sret_ptr = sd.ptr;
+        sret_obj = Some(obj);
+        frame.gprs[0] = sret_ptr as usize as u64;
+        gpr_idx = 1;
     }
 
     // Build effective argument type list (fixed + variadic).
@@ -841,12 +837,12 @@ pub(crate) fn invoke_dynamic(
                             .filter(|&&c| c == EightbyteClass::Sse)
                             .count();
                         let mut words = [0u64; 2];
-                        for q in 0..count {
+                        for (q, word) in words.iter_mut().enumerate().take(count) {
                             let mut w = [0u8; 8];
                             let start = q * 8;
                             let end = (start + 8).min(bytes.len());
                             w[..end - start].copy_from_slice(&bytes[start..end]);
-                            words[q] = u64::from_le_bytes(w);
+                            *word = u64::from_le_bytes(w);
                         }
                         if gpr_idx + need_gpr <= 6 && xmm_idx + need_xmm <= 8 {
                             for q in 0..count {
@@ -862,8 +858,8 @@ pub(crate) fn invoke_dynamic(
                                 }
                             }
                         } else {
-                            for q in 0..count {
-                                stack_qwords.push(words[q]);
+                            for &word in words.iter().take(count) {
+                                stack_qwords.push(word);
                             }
                         }
                     }

@@ -8,18 +8,18 @@ use crate::ir::{Expr, ExprKind, PropKey, ShapeDescId, ShapeSlotHint, StringId, V
 
 use super::abi::{
     BOXED_MIN, CANON_NAN_BITS, HV_ARRAY_PROTO_ID, HV_ARRAY_PUSH_FN, HV_ARRAY_PUSH_SLOT,
-    HV_DEFAULT_ARRAY_SHAPE, HV_OBJECTS_LEN, HV_OBJECTS_PTR, HV_SHAPE_EPOCH, HV_STRINGS_LEN,
-    HV_STRINGS_PTR, HV_STR_CHAR_CODE_AT_FN, HV_STR_CHAR_CODE_AT_SLOT, HV_STR_PROTO_ID,
-    HV_VALUES_PTR, OBJ_HDR_ELEMENTS_LOG, OBJ_HDR_ELEMENTS_START, OBJ_HDR_FLAGS, OBJ_HDR_KIND,
-    OBJ_HDR_PAYLOAD, OBJ_HDR_SHAPE, OBJ_HDR_SIZE, OBJ_HDR_SLOTS_LOG, OBJ_HDR_SLOTS_START,
-    PROP_IC_EPOCH, PROP_IC_SHAPES, PROP_IC_SLOTS, SHAPE_NONE, STR_ENTRY_BYTES_PTR,
-    STR_ENTRY_INLINE_BYTES, STR_ENTRY_IS_INLINE, STR_ENTRY_LEN, STR_ENTRY_SIZE, TAG_INT32,
-    TAG_INT32_HI, TAG_OBJECT_HI, TAG_STRING_HI, VAL_EMPTY, VAL_UNDEFINED,
+    HV_DEFAULT_ARRAY_SHAPE, HV_OBJECTS_LEN, HV_OBJECTS_PTR, HV_SHAPE_EPOCH, HV_STR_CHAR_CODE_AT_FN,
+    HV_STR_CHAR_CODE_AT_SLOT, HV_STR_PROTO_ID, HV_STRINGS_LEN, HV_STRINGS_PTR, HV_VALUES_PTR,
+    OBJ_HDR_ELEMENTS_LOG, OBJ_HDR_ELEMENTS_START, OBJ_HDR_FLAGS, OBJ_HDR_KIND, OBJ_HDR_PAYLOAD,
+    OBJ_HDR_SHAPE, OBJ_HDR_SIZE, OBJ_HDR_SLOTS_LOG, OBJ_HDR_SLOTS_START, PROP_IC_EPOCH,
+    PROP_IC_SHAPES, PROP_IC_SLOTS, SHAPE_NONE, STR_ENTRY_BYTES_PTR, STR_ENTRY_INLINE_BYTES,
+    STR_ENTRY_IS_INLINE, STR_ENTRY_LEN, STR_ENTRY_SIZE, TAG_INT32, TAG_INT32_HI, TAG_OBJECT_HI,
+    TAG_STRING_HI, VAL_EMPTY, VAL_UNDEFINED,
 };
 use super::ir_helpers::{
     FnBuilder, bin, c_i32, c_null, c_u32, c_u64, call_c_op, conv, elem_cap_nonzero_expr, is_tag_hi,
-    lget, lset, load, load_heap_view, load_u32, load_u64, load_u8_u32, ptr_add_const,
-    ptr_add_u64, ptr_elem_u32, raw_double_expr, store,
+    lget, load, load_heap_view, load_u8_u32, load_u32, load_u64, lset, ptr_add_const, ptr_add_u64,
+    ptr_elem_u32, raw_double_expr, store,
 };
 use super::{FnCtx, NjvmBackendError, NjvmEmitter};
 
@@ -200,7 +200,10 @@ impl<'a> NjvmEmitter<'a> {
         ));
         fb.emit_check_status(ctx.st_local, ctx.err_target());
         let ctor_val = fb.add_local(Type::U64);
-        fb.emit(lset(ctor_val, load_u64(fb.frame_ptr(ctx.scratch_u64_off), 0)));
+        fb.emit(lset(
+            ctor_val,
+            load_u64(fb.frame_ptr(ctx.scratch_u64_off), 0),
+        ));
         ctx.push_temp_roots(fb, &[lget(ctor_val)]);
 
         let arg_off = fb.alloc_frame_slot(8, 8);
@@ -238,11 +241,20 @@ impl<'a> NjvmEmitter<'a> {
             && let ExprKind::Local(lid) = object.kind
             && let Some(sir) = ctx.scalar_iter_results.get(&lid).copied()
         {
-            let key_name = self.aot_module.strings.get(sid.0 as usize).map(String::as_str);
+            let key_name = self
+                .aot_module
+                .strings
+                .get(sid.0 as usize)
+                .map(String::as_str);
             if key_name == Some("value") {
-                let s_off = ctx.root_slots_off.expect("scalar iter result requires root frame");
+                let s_off = ctx
+                    .root_slots_off
+                    .expect("scalar iter result requires root frame");
                 let raw = fb.add_local(Type::U64);
-                fb.emit(lset(raw, load_u64(fb.frame_ptr(s_off + sir.val_root_slot * 8), 0)));
+                fb.emit(lset(
+                    raw,
+                    load_u64(fb.frame_ptr(s_off + sir.val_root_slot * 8), 0),
+                ));
                 let dummy = Expr::const_undefined();
                 return self.emit_coerce_local(fb, ctx, raw, ValType::JsVal, res_ty, &dummy);
             } else if key_name == Some("done") {
@@ -252,7 +264,10 @@ impl<'a> NjvmEmitter<'a> {
                     return Ok(d);
                 }
                 let boxed = fb.add_local(Type::U64);
-                fb.emit(lset(boxed, super::ir_helpers::box_bool_expr(lget(sir.done_local))));
+                fb.emit(lset(
+                    boxed,
+                    super::ir_helpers::box_bool_expr(lget(sir.done_local)),
+                ));
                 let dummy = Expr::const_undefined();
                 return self.emit_coerce_local(fb, ctx, boxed, ValType::JsVal, res_ty, &dummy);
             }
@@ -312,19 +327,22 @@ impl<'a> NjvmEmitter<'a> {
                                 ),
                                 target: slow,
                             });
-                            fb.emit(lset(dst, super::ir_helpers::box_u32_expr(lget(fa.len_local))));
+                            fb.emit(lset(
+                                dst,
+                                super::ir_helpers::box_u32_expr(lget(fa.len_local)),
+                            ));
                             fb.emit(Op::Jmp { target: done });
                             fb.emit_label(slow);
                             self.emit_prop_get_ic(fb, ctx, obj_box, *sid, dst);
                             fb.emit_label(done);
                         } else {
-                        let slow = fb.fresh_label();
-                        let done = fb.fresh_label();
-                        self.emit_str_len_fast(fb, ctx.cx_local, obj_box, dst, slow);
-                        fb.emit(Op::Jmp { target: done });
-                        fb.emit_label(slow);
-                        self.emit_prop_get_ic(fb, ctx, obj_box, *sid, dst);
-                        fb.emit_label(done);
+                            let slow = fb.fresh_label();
+                            let done = fb.fresh_label();
+                            self.emit_str_len_fast(fb, ctx.cx_local, obj_box, dst, slow);
+                            fb.emit(Op::Jmp { target: done });
+                            fb.emit_label(slow);
+                            self.emit_prop_get_ic(fb, ctx, obj_box, *sid, dst);
+                            fb.emit_label(done);
                         }
                     } else {
                         self.emit_prop_get_ic(fb, ctx, obj_box, *sid, dst);
@@ -479,7 +497,10 @@ impl<'a> NjvmEmitter<'a> {
         ));
         ctx.pop_temp_roots(fb, saved);
         fb.emit_check_status(ctx.st_local, ctx.err_target());
-        fb.emit(lset(dst_u64, load_u64(fb.frame_ptr(ctx.scratch_u64_off), 0)));
+        fb.emit(lset(
+            dst_u64,
+            load_u64(fb.frame_ptr(ctx.scratch_u64_off), 0),
+        ));
         self.emit_refresh_fast_buffers(fb, ctx);
         fb.emit_label(done);
     }
@@ -512,7 +533,10 @@ impl<'a> NjvmEmitter<'a> {
         ));
         ctx.pop_temp_roots(fb, saved);
         fb.emit_check_status(ctx.st_local, ctx.err_target());
-        fb.emit(lset(dst_u64, load_u64(fb.frame_ptr(ctx.scratch_u64_off), 0)));
+        fb.emit(lset(
+            dst_u64,
+            load_u64(fb.frame_ptr(ctx.scratch_u64_off), 0),
+        ));
         self.emit_refresh_fast_buffers(fb, ctx);
     }
 
@@ -705,7 +729,10 @@ impl<'a> NjvmEmitter<'a> {
                 ));
                 ctx.pop_temp_roots(fb, saved);
                 fb.emit_check_status(ctx.st_local, ctx.err_target());
-                fb.emit(lset(dst_u64, load_u64(fb.frame_ptr(ctx.scratch_u64_off), 0)));
+                fb.emit(lset(
+                    dst_u64,
+                    load_u64(fb.frame_ptr(ctx.scratch_u64_off), 0),
+                ));
                 self.emit_refresh_fast_buffers(fb, ctx);
                 fb.emit_label(done);
 
@@ -754,7 +781,10 @@ impl<'a> NjvmEmitter<'a> {
         ));
         ctx.pop_temp_roots(fb, saved);
         fb.emit_check_status(ctx.st_local, ctx.err_target());
-        fb.emit(lset(dst_u64, load_u64(fb.frame_ptr(ctx.scratch_u64_off), 0)));
+        fb.emit(lset(
+            dst_u64,
+            load_u64(fb.frame_ptr(ctx.scratch_u64_off), 0),
+        ));
         self.emit_refresh_fast_buffers(fb, ctx);
         fb.emit_label(done);
 
@@ -762,6 +792,7 @@ impl<'a> NjvmEmitter<'a> {
         self.emit_coerce_local(fb, ctx, dst_u64, ValType::JsVal, res_ty, &dummy)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_typed_array_load(
         &mut self,
         fb: &mut FnBuilder,
@@ -781,7 +812,12 @@ impl<'a> NjvmEmitter<'a> {
                     conv(
                         Type::I8,
                         Type::I32,
-                        load(MemType::I8, ptr_elem_u32(lget(ptr_local), lget(idx_u32), 1), 0, 1),
+                        load(
+                            MemType::I8,
+                            ptr_elem_u32(lget(ptr_local), lget(idx_u32), 1),
+                            0,
+                            1,
+                        ),
                     ),
                 ));
                 (l, ValType::I32)
@@ -793,7 +829,12 @@ impl<'a> NjvmEmitter<'a> {
                     conv(
                         Type::U8,
                         Type::I32,
-                        load(MemType::U8, ptr_elem_u32(lget(ptr_local), lget(idx_u32), 1), 0, 1),
+                        load(
+                            MemType::U8,
+                            ptr_elem_u32(lget(ptr_local), lget(idx_u32), 1),
+                            0,
+                            1,
+                        ),
                     ),
                 ));
                 (l, ValType::I32)
@@ -805,7 +846,12 @@ impl<'a> NjvmEmitter<'a> {
                     conv(
                         Type::I16,
                         Type::I32,
-                        load(MemType::I16, ptr_elem_u32(lget(ptr_local), lget(idx_u32), 2), 0, 2),
+                        load(
+                            MemType::I16,
+                            ptr_elem_u32(lget(ptr_local), lget(idx_u32), 2),
+                            0,
+                            2,
+                        ),
                     ),
                 ));
                 (l, ValType::I32)
@@ -817,7 +863,12 @@ impl<'a> NjvmEmitter<'a> {
                     conv(
                         Type::U16,
                         Type::I32,
-                        load(MemType::U16, ptr_elem_u32(lget(ptr_local), lget(idx_u32), 2), 0, 2),
+                        load(
+                            MemType::U16,
+                            ptr_elem_u32(lget(ptr_local), lget(idx_u32), 2),
+                            0,
+                            2,
+                        ),
                     ),
                 ));
                 (l, ValType::I32)
@@ -826,7 +877,12 @@ impl<'a> NjvmEmitter<'a> {
                 let l = fb.add_local(Type::I32);
                 fb.emit(lset(
                     l,
-                    load(MemType::I32, ptr_elem_u32(lget(ptr_local), lget(idx_u32), 4), 0, 4),
+                    load(
+                        MemType::I32,
+                        ptr_elem_u32(lget(ptr_local), lget(idx_u32), 4),
+                        0,
+                        4,
+                    ),
                 ));
                 (l, ValType::I32)
             }
@@ -845,7 +901,12 @@ impl<'a> NjvmEmitter<'a> {
                     conv(
                         Type::F32,
                         Type::F64,
-                        load(MemType::F32, ptr_elem_u32(lget(ptr_local), lget(idx_u32), 4), 0, 4),
+                        load(
+                            MemType::F32,
+                            ptr_elem_u32(lget(ptr_local), lget(idx_u32), 4),
+                            0,
+                            4,
+                        ),
                     ),
                 ));
                 (l, ValType::F64)
@@ -854,7 +915,12 @@ impl<'a> NjvmEmitter<'a> {
                 let l = fb.add_local(Type::F64);
                 fb.emit(lset(
                     l,
-                    load(MemType::F64, ptr_elem_u32(lget(ptr_local), lget(idx_u32), 8), 0, 8),
+                    load(
+                        MemType::F64,
+                        ptr_elem_u32(lget(ptr_local), lget(idx_u32), 8),
+                        0,
+                        8,
+                    ),
                 ));
                 (l, ValType::F64)
             }
@@ -1037,7 +1103,8 @@ impl<'a> NjvmEmitter<'a> {
             });
             let dst = fb.add_local(super::abi::val_type_to_njvm(res_ty).unwrap_or(Type::I32));
             let dummy = Expr::const_undefined();
-            let c_len = self.emit_coerce_local(fb, ctx, fa.len_local, ValType::U32, res_ty, &dummy)?;
+            let c_len =
+                self.emit_coerce_local(fb, ctx, fa.len_local, ValType::U32, res_ty, &dummy)?;
             fb.emit(lset(dst, lget(c_len)));
             fb.emit(Op::Jmp { target: done });
 
@@ -1059,7 +1126,10 @@ impl<'a> NjvmEmitter<'a> {
             ctx.pop_temp_roots(fb, saved);
             fb.emit_check_status(ctx.st_local, ctx.err_target());
             let raw_len = fb.add_local(Type::U32);
-            fb.emit(lset(raw_len, load_u32(fb.frame_ptr(ctx.scratch_u64_off), 0)));
+            fb.emit(lset(
+                raw_len,
+                load_u32(fb.frame_ptr(ctx.scratch_u64_off), 0),
+            ));
             let c2 = self.emit_coerce_local(fb, ctx, raw_len, ValType::U32, res_ty, &dummy)?;
             fb.emit(lset(dst, lget(c2)));
             fb.emit_label(done);
@@ -1132,8 +1202,14 @@ impl<'a> NjvmEmitter<'a> {
         ctx.pop_temp_roots(fb, saved);
         fb.emit_check_status(ctx.st_local, ctx.err_target());
         let raw_len = fb.add_local(Type::U32);
-        fb.emit(lset(raw_len, load_u32(fb.frame_ptr(ctx.scratch_u64_off), 0)));
-        fb.emit(lset(dst_u64, super::ir_helpers::box_u32_expr(lget(raw_len))));
+        fb.emit(lset(
+            raw_len,
+            load_u32(fb.frame_ptr(ctx.scratch_u64_off), 0),
+        ));
+        fb.emit(lset(
+            dst_u64,
+            super::ir_helpers::box_u32_expr(lget(raw_len)),
+        ));
         self.emit_refresh_fast_buffers(fb, ctx);
         fb.emit_label(done);
 
@@ -1218,7 +1294,10 @@ impl<'a> NjvmEmitter<'a> {
             target: fail,
         });
         let objs_ptr = fb.add_local(Type::Ptr);
-        fb.emit(lset(objs_ptr, load(MemType::Ptr, lget(hv), HV_OBJECTS_PTR, 8)));
+        fb.emit(lset(
+            objs_ptr,
+            load(MemType::Ptr, lget(hv), HV_OBJECTS_PTR, 8),
+        ));
         let hdr = fb.add_local(Type::Ptr);
         fb.emit(lset(
             hdr,
@@ -1304,7 +1383,10 @@ impl<'a> NjvmEmitter<'a> {
             target: fail,
         });
         let vals_ptr = fb.add_local(Type::Ptr);
-        fb.emit(lset(vals_ptr, load(MemType::Ptr, lget(hv), HV_VALUES_PTR, 8)));
+        fb.emit(lset(
+            vals_ptr,
+            load(MemType::Ptr, lget(hv), HV_VALUES_PTR, 8),
+        ));
         let pstart = load_u32(lget(phdr), OBJ_HDR_SLOTS_START);
         let proto_push = load_u64(
             ptr_elem_u32(
@@ -1340,7 +1422,13 @@ impl<'a> NjvmEmitter<'a> {
             nlen,
             bin(BinaryOp::Add, lget(len), c_u32(1), Type::U32),
         ));
-        fb.emit(store(MemType::I32, lget(hdr), lget(nlen), OBJ_HDR_PAYLOAD, 4));
+        fb.emit(store(
+            MemType::I32,
+            lget(hdr),
+            lget(nlen),
+            OBJ_HDR_PAYLOAD,
+            4,
+        ));
         if let Some(dst) = out_u64 {
             fb.emit(lset(dst, super::ir_helpers::box_u32_expr(lget(nlen))));
         }
@@ -1456,7 +1544,11 @@ impl<'a> NjvmEmitter<'a> {
         let vals_ptr = load(MemType::Ptr, lget(hv), HV_VALUES_PTR, 8);
         let pstart = load_u32(lget(phdr), OBJ_HDR_SLOTS_START);
         let proto_cc = load_u64(
-            ptr_elem_u32(vals_ptr, bin(BinaryOp::Add, pstart, lget(cc_slot), Type::U32), 8),
+            ptr_elem_u32(
+                vals_ptr,
+                bin(BinaryOp::Add, pstart, lget(cc_slot), Type::U32),
+                8,
+            ),
             0,
         );
         fb.emit(Op::JmpIf {

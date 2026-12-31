@@ -286,9 +286,7 @@ pub(crate) fn join_short_strings(
     let mut bytes = Vec::with_capacity(len);
     for register in registers {
         let id = heap.vm.registers[register].as_string()?;
-        let Some(part) = heap.string(id).flat().and_then(StringRepr::as_one_byte) else {
-            return None;
-        };
+        let part = heap.string(id).flat().and_then(StringRepr::as_one_byte)?;
         bytes.extend_from_slice(part);
     }
     Some(

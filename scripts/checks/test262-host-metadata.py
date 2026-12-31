@@ -12,18 +12,19 @@ packages = {package["name"]: package for package in metadata["packages"]}
 
 expected_packages = {
     "tachyon", "tachyon-web-host",
-    "tachyon-host", "tachyon-cli",
+    "tachyon-host", "tachyon-cli", "tachyon-cli-gpu",
     "tachyon-web", "tachyon-test262",
     # The engine (#122) and the regular-expression engine and Unicode
     # tables it uses.
     "tachyon-core",
     "tachyon-regexp",
     # The AOT pipeline: the tsrs-based front end, the AOT IR/C backend,
-    # the C ABI static library and the older C ABI crate.
+    # the C ABI static library, the GPU compute pipeline, and the older C ABI crate.
     "tachyon-frontend",
     "tachyon-aot",
     "tachyon-abi",
     "tachyon-ffi",
+    "tachyon-gpu",
 }
 if set(packages) != expected_packages:
     fail("workspace package set drifted from the reviewed engine/app split")
@@ -36,14 +37,16 @@ expected_dependencies = {
     "tachyon-host": {"tachyon"},
     "tachyon-web-host": {"tachyon"},
     "tachyon-cli": {"tachyon", "tachyon-host"},
+    "tachyon-cli-gpu": {"tachyon", "tachyon-cli", "tachyon-gpu"},
     "tachyon-web": {"tachyon", "tachyon-web-host"},
     "tachyon-test262": {"tachyon", "tachyon-host"},
     "tachyon-core": {"tachyon-regexp"},
     "tachyon-regexp": set(),
     "tachyon-frontend": set(),
-    "tachyon-aot": {"tachyon-frontend"},
-    "tachyon-abi": {"tachyon", "tachyon-core"},
+    "tachyon-aot": {"tachyon-frontend", "tachyon-gpu"},
+    "tachyon-abi": {"tachyon", "tachyon-core", "tachyon-gpu"},
     "tachyon-ffi": {"tachyon", "tachyon-core", "tachyon-regexp"},
+    "tachyon-gpu": {"tachyon", "tachyon-core", "tachyon-frontend"},
 }
 for name, expected in expected_dependencies.items():
     actual = {

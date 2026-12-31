@@ -221,8 +221,8 @@ fn resume_aot(
     resumption: Resumption,
 ) -> Result<Value, Throw> {
     use crate::aot::{
-        AOT_RESUME_NEXT, AOT_RESUME_RETURN, AOT_RESUME_START, AOT_RESUME_THROW,
-        AOT_SUSPEND_AWAIT, AOT_SUSPEND_YIELD,
+        AOT_RESUME_NEXT, AOT_RESUME_RETURN, AOT_RESUME_START, AOT_RESUME_THROW, AOT_SUSPEND_AWAIT,
+        AOT_SUSPEND_YIELD,
     };
     let (input, mode) = match resumption {
         Resumption::Start => (Value::UNDEFINED, AOT_RESUME_START),
@@ -314,8 +314,8 @@ pub(crate) fn create_aot_activation(
         let total = FRAME_SLOTS + 2 + slot_count.max(init_slots.len());
         let mut slots = cx.heap.take_slot_vec(total);
         slots.push(callee.map_or(Value::UNDEFINED, Value::object)); // slot 0: callee function
-        slots.push(aux);                      // slot 1: promise (async) or queue (async-gen)
-        slots.push(Value::int32(0));          // slot 2 (slots_ptr[0]): sm_state as GC-safe SMI
+        slots.push(aux); // slot 1: promise (async) or queue (async-gen)
+        slots.push(Value::int32(0)); // slot 2 (slots_ptr[0]): sm_state as GC-safe SMI
         slots.push(Value::int32(START as i32)); // slot 3 (slots_ptr[1]): lifecycle state as GC-safe SMI
         slots.extend_from_slice(init_slots);
         slots.resize(total, Value::UNDEFINED);

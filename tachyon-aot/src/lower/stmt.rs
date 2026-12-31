@@ -341,7 +341,8 @@ impl FnLowerer {
                     fx,
                     true,
                 );
-                let ns_expr = Expr::call_abi(sym, vec![Expr::const_string(spec_sid)], ValType::JsVal, fx);
+                let ns_expr =
+                    Expr::call_abi(sym, vec![Expr::const_string(spec_sid)], ValType::JsVal, fx);
                 let Some(specifiers) = &imp.specifiers else {
                     return Ok(vec![Stmt::expr(ns_expr)]);
                 };
@@ -427,9 +428,9 @@ impl FnLowerer {
                             Ok(Vec::new())
                         }
                     }
-                    Some(Declaration::ClassDeclaration(_)) => Err(FallbackReason::UnsupportedSyntax(
-                        "exported class declaration".to_owned(),
-                    )),
+                    Some(Declaration::ClassDeclaration(_)) => Err(
+                        FallbackReason::UnsupportedSyntax("exported class declaration".to_owned()),
+                    ),
                     None => Ok(Vec::new()),
                 }
             }
@@ -458,11 +459,9 @@ impl FnLowerer {
                         Ok(Vec::new())
                     }
                 }
-                ExportDefaultDeclarationKind::ClassDeclaration(_) => {
-                    Err(FallbackReason::UnsupportedSyntax(
-                        "exported default class".to_owned(),
-                    ))
-                }
+                ExportDefaultDeclarationKind::ClassDeclaration(_) => Err(
+                    FallbackReason::UnsupportedSyntax("exported default class".to_owned()),
+                ),
             },
             Statement::ClassDeclaration(_) => Err(FallbackReason::UnsupportedSyntax(
                 "class declaration".to_owned(),
@@ -574,7 +573,6 @@ impl FnLowerer {
             _ => Expr::unary(UnOp::JsTruthy, ValType::I32, lowered),
         })
     }
-
 
     fn lower_assign_stmt(
         &mut self,
@@ -734,4 +732,3 @@ pub(super) fn block_has_tdz_closure_risk(stmts: &[Statement]) -> bool {
     }
     false
 }
-

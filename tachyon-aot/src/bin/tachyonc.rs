@@ -128,11 +128,11 @@ fn main() -> ExitCode {
             },
             None => &compiled.kernels[0],
         };
-        if let Some(ref spv_path) = emit_spirv_path {
-            if let Err(e) = std::fs::write(spv_path, &kernel.spirv) {
-                eprintln!("failed to write {}: {e}", spv_path.display());
-                return ExitCode::from(1);
-            }
+        if let Some(ref spv_path) = emit_spirv_path
+            && let Err(e) = std::fs::write(spv_path, &kernel.spirv)
+        {
+            eprintln!("failed to write {}: {e}", spv_path.display());
+            return ExitCode::from(1);
         }
         if let Some(ref msl_path) = emit_metal_path {
             match &kernel.metal {
@@ -159,8 +159,11 @@ fn main() -> ExitCode {
     if explain || dump_ir {
         match tachyon_aot::lower_source(&filename, &source, source_kind, ParseGoal::Script) {
             Ok(module) => {
-                if dump_ir {
-                    if let Ok(ir_txt) = tachyon_aot::compile_with_backend(&module, &tachyon_aot::TextDumpBackend) { eprintln!("{ir_txt}"); }
+                if dump_ir
+                    && let Ok(ir_txt) =
+                        tachyon_aot::compile_with_backend(&module, &tachyon_aot::TextDumpBackend)
+                {
+                    eprintln!("{ir_txt}");
                 }
                 if explain {
                     let notes = tachyon_aot::opt::scan_link::explain_module(&module);

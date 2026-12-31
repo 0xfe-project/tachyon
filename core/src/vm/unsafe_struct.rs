@@ -176,10 +176,11 @@ impl OwnedCBuffer {
 
 impl Drop for OwnedCBuffer {
     fn drop(&mut self) {
-        if self.size > 0 && !self.ptr.is_null() {
-            if let Ok(layout) = Layout::from_size_align(self.size, self.align) {
-                unsafe { dealloc(self.ptr, layout) };
-            }
+        if self.size > 0
+            && !self.ptr.is_null()
+            && let Ok(layout) = Layout::from_size_align(self.size, self.align)
+        {
+            unsafe { dealloc(self.ptr, layout) };
         }
     }
 }
@@ -210,8 +211,6 @@ pub struct RefData {
     pub ty: CFieldType,
     pub buf: OwnedCBuffer,
 }
-
-
 
 // ---- Reading & Writing raw C-ABI values ----
 
@@ -291,7 +290,7 @@ pub(crate) fn write_c_value(
         }
         CFieldType::U8 => {
             let n = to_num(cx, val)?;
-            unsafe { ptr::write_unaligned(addr as *mut u8, n as u32 as u8) };
+            unsafe { ptr::write_unaligned(addr, n as u32 as u8) };
         }
         CFieldType::I16 => {
             let n = to_num(cx, val)?;
@@ -347,15 +346,11 @@ pub(crate) fn write_c_value(
                         (
                             sd.ptr,
                             sd.layout.size as usize,
-                            sd.layout.size == sub_layout.size
-                                && sd.layout.name == sub_layout.name,
+                            sd.layout.size == sub_layout.size && sd.layout.name == sub_layout.name,
                         )
                     };
                     if !same_layout {
-                        return Err(error::type_error(
-                            cx,
-                            "struct assignment layout mismatch",
-                        ));
+                        return Err(error::type_error(cx, "struct assignment layout mismatch"));
                     }
                     if src_size > 0 {
                         unsafe { ptr::copy(src_ptr, addr, src_size) };
@@ -510,10 +505,10 @@ pub(crate) fn coerce_fn_pointer_value(cx: &mut Cx<'_>, val: Value) -> Result<usi
         }
         return Ok(n as u64 as usize);
     }
-    if let Some(obj) = val.as_object() {
-        if let Some(addr) = crate::builtins::unsafe_mem::extract_bound_fn_ptr(cx, obj) {
-            return Ok(addr);
-        }
+    if let Some(obj) = val.as_object()
+        && let Some(addr) = crate::builtins::unsafe_mem::extract_bound_fn_ptr(cx, obj)
+    {
+        return Ok(addr);
     }
     Err(error::type_error(
         cx,
@@ -819,10 +814,10 @@ pub(crate) fn struct_define(
         let faddr = unsafe { ptr.add(field.offset as usize) };
         write_c_value(cx, &field.ty, faddr, v)?;
     }
-    if desc.writable == Some(false) {
-        if let InternalData::Struct(sd) = &cx.heap.internal(object).data {
-            sd.frozen.set(true);
-        }
+    if desc.writable == Some(false)
+        && let InternalData::Struct(sd) = &cx.heap.internal(object).data
+    {
+        sd.frozen.set(true);
     }
     Ok(true)
 }
@@ -839,10 +834,7 @@ pub(crate) fn struct_own_keys(
     };
     let mut keys = Vec::with_capacity(names.len());
     for n in names {
-        let sid = cx
-            .heap
-            .intern(&n)
-            .map_err(|e| error::heap_error(cx, e))?;
+        let sid = cx.heap.intern(&n).map_err(|e| error::heap_error(cx, e))?;
         keys.push(PropertyKey::atom(sid));
     }
     Ok(keys)
@@ -940,16 +932,19 @@ pub(crate) fn array_set(
                 let InternalData::StructArray(sa) = &cx.heap.internal(object).data else {
                     return Ok(false);
                 };
-                (sa.elem.clone(), sa.elem_size, sa.length, sa.ptr, sa.frozen.get())
+                (
+                    sa.elem.clone(),
+                    sa.elem_size,
+                    sa.length,
+                    sa.ptr,
+                    sa.frozen.get(),
+                )
             };
             if frozen {
                 return Ok(false);
             }
             if (idx as usize) >= len {
-                return Err(error::range_error(
-                    cx,
-                    "StructArray: index out of bounds",
-                ));
+                return Err(error::range_error(cx, "StructArray: index out of bounds"));
             }
             let eaddr = unsafe { ptr.add((idx as usize) * esize) };
             write_c_value(cx, &elem, eaddr, value)?;
@@ -961,10 +956,7 @@ pub(crate) fn array_set(
             if let Ok(n) = s.parse::<i64>()
                 && n < 0
             {
-                return Err(error::range_error(
-                    cx,
-                    "StructArray: index out of bounds",
-                ));
+                return Err(error::range_error(cx, "StructArray: index out of bounds"));
             }
             Ok(false)
         }
@@ -972,10 +964,7 @@ pub(crate) fn array_set(
     }
 }
 
-pub(crate) fn array_own_keys(
-    cx: &mut Cx<'_>,
-    object: ObjectId,
-) -> Result<Vec<PropertyKey>, Throw> {
+pub(crate) fn array_own_keys(cx: &mut Cx<'_>, object: ObjectId) -> Result<Vec<PropertyKey>, Throw> {
     let len = {
         let InternalData::StructArray(sa) = &cx.heap.internal(object).data else {
             return Ok(Vec::new());

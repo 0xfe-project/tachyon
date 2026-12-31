@@ -343,7 +343,14 @@ fn rewrite_stmts(stmts: &mut [Stmt], strings: &[String], targets: &HashSet<Local
                             ValType::U32 => ConvertOp::U32ToF64,
                             _ => ConvertOp::UnboxF64,
                         };
-                        num_expr = Expr { ty: ValType::F64, fx: num_expr.fx, kind: ExprKind::Convert { op, arg: Box::new(num_expr) } };
+                        num_expr = Expr {
+                            ty: ValType::F64,
+                            fx: num_expr.fx,
+                            kind: ExprKind::Convert {
+                                op,
+                                arg: Box::new(num_expr),
+                            },
+                        };
                     }
                     *value = num_expr;
                     continue;

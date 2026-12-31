@@ -17,6 +17,7 @@ struct Edits<'a> {
     gpu_shared: &'a [crate::gpu::GpuSharedSpec],
     changes: Vec<(usize, usize, String)>,
 }
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn javascript(
     _filename: &str,
     source: &str,
@@ -202,7 +203,11 @@ impl<'a> Edits<'a> {
                     if let Some(body) = m.body() {
                         let b = self.nested(body);
                         // Strip outer { ... } from constructor block
-                        let inner = b.trim().strip_prefix('{').and_then(|s| s.strip_suffix('}')).unwrap_or(&b);
+                        let inner = b
+                            .trim()
+                            .strip_prefix('{')
+                            .and_then(|s| s.strip_suffix('}'))
+                            .unwrap_or(&b);
                         ctor_body = inner.to_owned();
                     }
                 }
@@ -245,7 +250,8 @@ impl<'a> Edits<'a> {
         let body_call = if ctor_body.trim().is_empty() {
             String::new()
         } else {
-            format!("(function({ctor_params}){{{ctor_body}}}).call(__s{});",
+            format!(
+                "(function({ctor_params}){{{ctor_body}}}).call(__s{});",
                 if ctor_params.is_empty() {
                     String::new()
                 } else {
@@ -256,7 +262,8 @@ impl<'a> Edits<'a> {
                         .collect::<Vec<_>>()
                         .join(", ");
                     format!(", {fwd}")
-                })
+                }
+            )
         };
         format!(
             r#"{export}function {name}({ctor_params}) {{ if (!(this instanceof {name})) throw new TypeError("Class constructor {name} cannot be invoked without new"); var __s = tachyonUnsafe._newStruct({name}.__layout, {name}.prototype); {init_stmts} {body_call} return __s; }} {name}.__layout = tachyonUnsafe._layout({desc}); tachyonUnsafe.registerStruct({name}.__layout); {method_defs}"#
@@ -326,14 +333,20 @@ impl<'a> Edits<'a> {
                 true
             }
             "alloc" if args.is_empty() => {
-                self.replace(n, format!("{recv}.alloc({}, {})", layout.size, layout.align));
+                self.replace(
+                    n,
+                    format!("{recv}.alloc({}, {})", layout.size, layout.align),
+                );
                 true
             }
             "alloc" if args.len() == 1 => {
                 let count_js = self.nested(args[0]);
                 self.replace(
                     n,
-                    format!("{recv}.alloc(({}) * ({count_js}), {})", layout.size, layout.align),
+                    format!(
+                        "{recv}.alloc(({}) * ({count_js}), {})",
+                        layout.size, layout.align
+                    ),
                 );
                 true
             }
@@ -574,7 +587,10 @@ impl<'a> Edits<'a> {
         match k {
             K::ImportDeclaration => {
                 if let Some(mod_spec) = n.module_specifier() {
-                    let spec = self.text(mod_spec).trim().trim_matches(|c| c == '"' || c == '\'');
+                    let spec = self
+                        .text(mod_spec)
+                        .trim()
+                        .trim_matches(|c| c == '"' || c == '\'');
                     if spec == "tachyon:unsafe" || spec == "tachyon:gpu" {
                         let global_name = if spec == "tachyon:gpu" {
                             "tachyonGpu"
@@ -585,13 +601,19 @@ impl<'a> Edits<'a> {
                             let clause = ic.as_import_clause();
                             let mut decls = String::new();
                             if let Some(def_name) = clause.name {
-                                decls.push_str(&format!("const {} = {global_name};", self.text(def_name)));
+                                decls.push_str(&format!(
+                                    "const {} = {global_name};",
+                                    self.text(def_name)
+                                ));
                             }
                             if let Some(nb) = clause.named_bindings {
                                 match nb.kind() {
                                     K::NamespaceImport => {
                                         let ns_name = nb.as_namespace_import().name();
-                                        decls.push_str(&format!("const {} = {global_name};", self.text(ns_name)));
+                                        decls.push_str(&format!(
+                                            "const {} = {global_name};",
+                                            self.text(ns_name)
+                                        ));
                                     }
                                     K::NamedImports => {
                                         let mut parts = Vec::new();
@@ -636,7 +658,10 @@ impl<'a> Edits<'a> {
                                             }
                                         }
                                         if !parts.is_empty() {
-                                            decls.push_str(&format!("const {{{}}} = {global_name};", parts.join(", ")));
+                                            decls.push_str(&format!(
+                                                "const {{{}}} = {global_name};",
+                                                parts.join(", ")
+                                            ));
                                         }
                                     }
                                     _ => {}
@@ -680,7 +705,8 @@ impl<'a> Edits<'a> {
             K::ClassDeclaration => {
                 if let Some(id) = n.name() {
                     let cname = id.text();
-                    if let Some(layout) = self.structs.iter().find(|s| s.is_class && s.name == cname)
+                    if let Some(layout) =
+                        self.structs.iter().find(|s| s.is_class && s.name == cname)
                     {
                         let lowered = self.lower_struct_class(n, layout);
                         self.replace(n, lowered);
@@ -773,9 +799,9 @@ impl<'a> Edits<'a> {
                 }
                 self.angles(n.type_arguments());
             }
-            K::NewExpression
-            | K::TaggedTemplateExpression
-            | K::ExpressionWithTypeArguments => self.angles(n.type_arguments()),
+            K::NewExpression | K::TaggedTemplateExpression | K::ExpressionWithTypeArguments => {
+                self.angles(n.type_arguments())
+            }
             K::Parameter if n.name().is_some_and(|s| self.text(s) == "this") => {
                 let after = tsrs_scanner::skip_trivia(self.source, end(n) as u32) as usize;
                 self.remove(

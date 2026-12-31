@@ -276,7 +276,12 @@ fn settle(cx: &mut Cx<'_>, promise: ObjectId, state: i32, value: Value) {
         return;
     }
     if reaction_count == 1 {
-        let single = internal.slots.pop().unwrap().as_object().expect("a then record");
+        let single = internal
+            .slots
+            .pop()
+            .unwrap()
+            .as_object()
+            .expect("a then record");
         if unhandled {
             track_rejection(cx, promise, crate::host::RejectionEvent::Rejected);
         }
@@ -458,8 +463,9 @@ pub(crate) fn is_intrinsic_promise_constructor(
     if !cx.heap.is_dictionary(promise)
         && cx.heap.shape(header.shape).width == 0
         && cx.heap.prototype_of(promise) == Some(promise_proto)
-        && let Some((slot, pflags)) =
-            cx.heap.lookup_own(promise_proto, Names::key(cx.realm.names.constructor))
+        && let Some((slot, pflags)) = cx
+            .heap
+            .lookup_own(promise_proto, Names::key(cx.realm.names.constructor))
         && !pflags.has(crate::shape::PropertyFlags::ACCESSOR)
     {
         return Ok(cx.heap.get_slot(promise_proto, slot) == Value::object(intrinsic_promise));
@@ -577,20 +583,20 @@ fn run_job(cx: &mut Cx<'_>, job: Job) -> Result<(), Throw> {
             root(cx, thenable);
             root(cx, then);
             (|| {
-            let (resolve, reject) = resolving_functions(cx, promise)?;
-            if let Err(Throw(thrown)) = super::call(
-                cx,
-                then,
-                thenable,
-                &[Value::object(resolve), Value::object(reject)],
-            ) {
-                if !error::catchable(cx) {
-                    return Err(Throw(thrown));
+                let (resolve, reject) = resolving_functions(cx, promise)?;
+                if let Err(Throw(thrown)) = super::call(
+                    cx,
+                    then,
+                    thenable,
+                    &[Value::object(resolve), Value::object(reject)],
+                ) {
+                    if !error::catchable(cx) {
+                        return Err(Throw(thrown));
+                    }
+                    super::call(cx, Value::object(reject), Value::UNDEFINED, &[thrown])?;
                 }
-                super::call(cx, Value::object(reject), Value::UNDEFINED, &[thrown])?;
-            }
-            Ok(())
-        })()
+                Ok(())
+            })()
         }
         Job::Call {
             function,

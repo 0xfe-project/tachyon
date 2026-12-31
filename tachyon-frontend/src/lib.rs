@@ -29,13 +29,13 @@ mod project;
 pub mod struct_layout;
 pub use project::ProgramView;
 pub mod syntax;
-pub use metadata::{
-    BindingMetadata, ConstValue, FunctionTypeMetadata, NodeId, NodeMetadata, ParamTypeMetadata,
-    PrimitiveType, SourceSpan, TachyonMetadata, TsTypeHint, TypedArrayKind,
-};
 pub use gpu::{
     GpuDiagnosticError, GpuElementType, GpuKernelSpec, GpuParamSpec, GpuParamType, GpuScalarType,
     GpuSharedSpec, collect_gpu_metadata_checked, parse_kernel_directive, parse_shared_directive,
+};
+pub use metadata::{
+    BindingMetadata, ConstValue, FunctionTypeMetadata, NodeId, NodeMetadata, ParamTypeMetadata,
+    PrimitiveType, SourceSpan, TachyonMetadata, TsTypeHint, TypedArrayKind,
 };
 pub use struct_layout::{
     FnSigSpec, SigType, StructFieldLayout, StructFieldType, StructLayout, StructLayoutError,
@@ -285,8 +285,8 @@ fn prepare<'a, T>(
         analysis::run(file, source, filename, goal, !transformed, true, false)?;
     metadata.transformed = transformed;
     if transformed {
-        metadata.struct_layouts =
-            struct_layout::collect_struct_layouts_checked(source, file).map_err(|err| {
+        metadata.struct_layouts = struct_layout::collect_struct_layouts_checked(source, file)
+            .map_err(|err| {
                 let (line, column) = position(source, err.offset);
                 Diagnostic {
                     message: err.message,

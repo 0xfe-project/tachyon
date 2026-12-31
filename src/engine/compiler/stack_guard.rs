@@ -327,6 +327,666 @@ impl ParserStackGuard {
     }
 }
 
+/// Iterative pre-parse nesting-depth guard for the tsrs frontend.
+///
+/// `tsrs_parser` is a recursive-descent parser without QuickJS's weighted
+/// logical stack budget or physical host-stack backstop. Scanning deeply
+/// nested inputs iteratively before calling `tsrs_parser` surfaces the
+/// catchable `SyntaxError: stack overflow` at the exact deepest body/operand
+/// token instead of aborting the host thread.
+pub(in crate::engine::compiler) fn check_parser_stack_budget(
+    input: &str,
+) -> Result<(), crate::engine::compiler::Error> {
+    use crate::engine::compiler::Error;
+    use crate::engine::compiler::lexer::{
+        Keyword, Lexer, LexerOptions, LexicalGoal, Punctuator, TemplatePartKind, TokenKind,
+    };
+
+    // Every single-form overflow threshold exceeds 350 bytes of source.
+    if input.len() < 350 {
+        return Ok(());
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum DelimKind {
+        Paren,
+        HeaderParen(HeaderKind),
+        Bracket,
+        Brace,
+        Template,
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum HeaderKind {
+        StatementHead,
+        Function,
+        Other,
+    }
+
+    #[derive(Clone, Copy)]
+    struct DelimFrame {
+        kind: DelimKind,
+        weight: u64,
+        saved_chain: u64,
+        saved_pending_new: u32,
+        saved_ternary: u32,
+        saved_stmt_start: bool,
+    }
+
+    let mut lexer = Lexer::with_options(input, LexerOptions::default());
+    let mut logical: u64 = 0;
+    let mut chain_weight: u64 = 0;
+    let mut pending_new: u32 = 0;
+    let mut ternary_depth: u32 = 0;
+    let mut stack: Vec<DelimFrame> = Vec::new();
+
+    let mut expr_start = true;
+    let mut stmt_start = true;
+    let mut pending_header: Option<HeaderKind> = None;
+    let mut after_function_params = false;
+    let mut after_arrow = false;
+    let mut prev_is_import = false;
+    let mut prev_is_ident_at_stmt_start = false;
+    let mut prev_is_new = false;
+    let mut goal = LexicalGoal::Div;
+
+    let overflow = |lexer: &mut Lexer<'_>, fallback_span| -> Error {
+        let span = match lexer.next_token_with_goal(LexicalGoal::Div) {
+            Ok(tok) => tok.span,
+            Err(_) => fallback_span,
+        };
+        Error::syntax("stack overflow", span)
+    };
+
+    loop {
+        let token = match lexer.next_token_with_goal(goal) {
+            Ok(tok) => tok,
+            Err(_) => return Ok(()),
+        };
+        goal = LexicalGoal::Div;
+        match token.kind {
+            TokenKind::Eof => return Ok(()),
+            TokenKind::Template(part) => {
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+                if matches!(part.kind, TemplatePartKind::Head | TemplatePartKind::Middle) {
+                    let w = ParserStackFrame::Template.weight();
+                    logical = logical.saturating_add(w);
+                    if logical > PARSER_STACK_BUDGET {
+                        return Err(overflow(&mut lexer, token.span));
+                    }
+                    stack.push(DelimFrame {
+                        kind: DelimKind::Template,
+                        weight: w,
+                        saved_chain: chain_weight,
+                        saved_pending_new: pending_new,
+                        saved_ternary: ternary_depth,
+                        saved_stmt_start: stmt_start,
+                    });
+                    chain_weight = 0;
+                    pending_new = 0;
+                    ternary_depth = 0;
+                    expr_start = true;
+                    stmt_start = false;
+                    goal = LexicalGoal::Div;
+                } else {
+                    expr_start = false;
+                    stmt_start = false;
+                }
+            }
+            TokenKind::Punctuator(Punctuator::LeftParen) => {
+                let (kind, w) = if let Some(hk) = pending_header.take() {
+                    (DelimKind::HeaderParen(hk), 0)
+                } else if prev_is_import {
+                    (DelimKind::Paren, ParserStackFrame::DynamicImport.weight())
+                } else if !expr_start {
+                    if pending_new > 0 {
+                        pending_new -= 1;
+                        (
+                            DelimKind::Paren,
+                            ParserStackFrame::ConstructArguments.weight(),
+                        )
+                    } else {
+                        (DelimKind::Paren, ParserStackFrame::CallArguments.weight())
+                    }
+                } else {
+                    (DelimKind::Paren, ParserStackFrame::Parenthesized.weight())
+                };
+                logical = logical.saturating_add(w);
+                if logical > PARSER_STACK_BUDGET {
+                    return Err(overflow(&mut lexer, token.span));
+                }
+                stack.push(DelimFrame {
+                    kind,
+                    weight: w,
+                    saved_chain: chain_weight,
+                    saved_pending_new: pending_new,
+                    saved_ternary: ternary_depth,
+                    saved_stmt_start: stmt_start,
+                });
+                chain_weight = 0;
+                pending_new = 0;
+                ternary_depth = 0;
+                expr_start = true;
+                stmt_start = false;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+                goal = LexicalGoal::Div;
+            }
+            TokenKind::Punctuator(Punctuator::RightParen) => {
+                logical = logical.saturating_sub(chain_weight);
+                chain_weight = 0;
+                pending_new = 0;
+                ternary_depth = 0;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+                if let Some(frame) = stack.pop() {
+                    logical = logical.saturating_sub(frame.weight);
+                    chain_weight = frame.saved_chain;
+                    pending_new = frame.saved_pending_new;
+                    ternary_depth = frame.saved_ternary;
+                    match frame.kind {
+                        DelimKind::HeaderParen(HeaderKind::StatementHead) => {
+                            let w = ParserStackFrame::StatementHead.weight();
+                            logical = logical.saturating_add(w);
+                            chain_weight = chain_weight.saturating_add(w);
+                            if logical > PARSER_STACK_BUDGET {
+                                return Err(overflow(&mut lexer, token.span));
+                            }
+                            expr_start = true;
+                            stmt_start = true;
+                            goal = LexicalGoal::Div;
+                        }
+                        DelimKind::HeaderParen(HeaderKind::Function) => {
+                            after_function_params = true;
+                            expr_start = false;
+                            stmt_start = false;
+                        }
+                        DelimKind::HeaderParen(HeaderKind::Other) => {
+                            expr_start = true;
+                            stmt_start = true;
+                            goal = LexicalGoal::Div;
+                        }
+                        _ => {
+                            expr_start = false;
+                            stmt_start = false;
+                        }
+                    }
+                } else {
+                    expr_start = false;
+                    stmt_start = false;
+                }
+            }
+            TokenKind::Punctuator(Punctuator::LeftBracket) => {
+                let w = if !expr_start {
+                    ParserStackFrame::MemberAccess.weight()
+                } else {
+                    ParserStackFrame::ArrayLiteral.weight()
+                };
+                logical = logical.saturating_add(w);
+                if logical > PARSER_STACK_BUDGET {
+                    return Err(overflow(&mut lexer, token.span));
+                }
+                stack.push(DelimFrame {
+                    kind: DelimKind::Bracket,
+                    weight: w,
+                    saved_chain: chain_weight,
+                    saved_pending_new: pending_new,
+                    saved_ternary: ternary_depth,
+                    saved_stmt_start: stmt_start,
+                });
+                chain_weight = 0;
+                pending_new = 0;
+                ternary_depth = 0;
+                expr_start = true;
+                stmt_start = false;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+                goal = LexicalGoal::Div;
+            }
+            TokenKind::Punctuator(Punctuator::RightBracket) => {
+                logical = logical.saturating_sub(chain_weight);
+                chain_weight = 0;
+                pending_new = 0;
+                ternary_depth = 0;
+                if let Some(frame) = stack.pop() {
+                    logical = logical.saturating_sub(frame.weight);
+                    chain_weight = frame.saved_chain;
+                    pending_new = frame.saved_pending_new;
+                    ternary_depth = frame.saved_ternary;
+                }
+                expr_start = false;
+                stmt_start = false;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+            }
+            TokenKind::Punctuator(Punctuator::LeftBrace) => {
+                let w = if after_arrow {
+                    ParserStackFrame::ArrowBlockBody.weight()
+                } else if after_function_params {
+                    ParserStackFrame::FunctionBody.weight()
+                } else if expr_start && !stmt_start {
+                    ParserStackFrame::ObjectLiteral.weight()
+                } else {
+                    ParserStackFrame::Block.weight()
+                };
+                logical = logical.saturating_add(w);
+                if logical > PARSER_STACK_BUDGET {
+                    return Err(overflow(&mut lexer, token.span));
+                }
+                stack.push(DelimFrame {
+                    kind: DelimKind::Brace,
+                    weight: w,
+                    saved_chain: chain_weight,
+                    saved_pending_new: pending_new,
+                    saved_ternary: ternary_depth,
+                    saved_stmt_start: stmt_start,
+                });
+                chain_weight = 0;
+                pending_new = 0;
+                ternary_depth = 0;
+                expr_start = true;
+                stmt_start = w != ParserStackFrame::ObjectLiteral.weight();
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+                goal = LexicalGoal::Div;
+            }
+            TokenKind::Punctuator(Punctuator::RightBrace) => {
+                logical = logical.saturating_sub(chain_weight);
+                chain_weight = 0;
+                pending_new = 0;
+                ternary_depth = 0;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+                if let Some(frame) = stack.pop() {
+                    logical = logical.saturating_sub(frame.weight);
+                    chain_weight = frame.saved_chain;
+                    pending_new = frame.saved_pending_new;
+                    ternary_depth = frame.saved_ternary;
+                    if frame.kind == DelimKind::Template {
+                        goal = LexicalGoal::TemplateContinuation;
+                        expr_start = false;
+                        stmt_start = false;
+                    } else if frame.weight == ParserStackFrame::ObjectLiteral.weight() {
+                        expr_start = false;
+                        stmt_start = false;
+                    } else {
+                        // Closing a block/function/arrow-block ends the enclosing statement.
+                        logical = logical.saturating_sub(chain_weight);
+                        chain_weight = 0;
+                        pending_new = 0;
+                        ternary_depth = 0;
+                        expr_start = true;
+                        stmt_start = true;
+                        goal = LexicalGoal::Div;
+                    }
+                } else {
+                    expr_start = true;
+                    stmt_start = true;
+                    goal = LexicalGoal::Div;
+                }
+            }
+            TokenKind::Punctuator(Punctuator::Semicolon) => {
+                logical = logical.saturating_sub(chain_weight);
+                chain_weight = 0;
+                pending_new = 0;
+                ternary_depth = 0;
+                expr_start = true;
+                stmt_start = true;
+                pending_header = None;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+                goal = LexicalGoal::Div;
+            }
+            TokenKind::Punctuator(Punctuator::Colon) => {
+                if prev_is_ident_at_stmt_start {
+                    let w = ParserStackFrame::Label.weight();
+                    logical = logical.saturating_add(w);
+                    chain_weight = chain_weight.saturating_add(w);
+                    if logical > PARSER_STACK_BUDGET {
+                        return Err(overflow(&mut lexer, token.span));
+                    }
+                    expr_start = true;
+                    stmt_start = true;
+                } else {
+                    if ternary_depth > 0 {
+                        ternary_depth -= 1;
+                        let w = ParserStackFrame::Conditional.weight();
+                        logical = logical.saturating_sub(w);
+                        chain_weight = chain_weight.saturating_sub(w);
+                    }
+                    expr_start = true;
+                    stmt_start = false;
+                }
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+                goal = LexicalGoal::Div;
+            }
+            TokenKind::Punctuator(Punctuator::Question) => {
+                let w = ParserStackFrame::Conditional.weight();
+                logical = logical.saturating_add(w);
+                chain_weight = chain_weight.saturating_add(w);
+                ternary_depth += 1;
+                if logical > PARSER_STACK_BUDGET {
+                    return Err(overflow(&mut lexer, token.span));
+                }
+                expr_start = true;
+                stmt_start = false;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+                goal = LexicalGoal::Div;
+            }
+            TokenKind::Punctuator(Punctuator::Arrow) => {
+                let w = ParserStackFrame::Arrow.weight();
+                logical = logical.saturating_add(w);
+                chain_weight = chain_weight.saturating_add(w);
+                if logical > PARSER_STACK_BUDGET {
+                    return Err(overflow(&mut lexer, token.span));
+                }
+                expr_start = true;
+                stmt_start = false;
+                after_function_params = false;
+                after_arrow = true;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+                goal = LexicalGoal::Div;
+            }
+            TokenKind::Punctuator(Punctuator::Exponent) => {
+                let w = ParserStackFrame::Exponentiation.weight();
+                logical = logical.saturating_add(w);
+                chain_weight = chain_weight.saturating_add(w);
+                if logical > PARSER_STACK_BUDGET {
+                    return Err(overflow(&mut lexer, token.span));
+                }
+                expr_start = true;
+                stmt_start = false;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+                goal = LexicalGoal::Div;
+            }
+            TokenKind::Punctuator(
+                Punctuator::Equal
+                | Punctuator::PlusAssign
+                | Punctuator::MinusAssign
+                | Punctuator::MultiplyAssign
+                | Punctuator::DivideAssign
+                | Punctuator::RemainderAssign
+                | Punctuator::ExponentAssign
+                | Punctuator::ShiftLeftAssign
+                | Punctuator::ShiftRightAssign
+                | Punctuator::UnsignedShiftRightAssign
+                | Punctuator::BitAndAssign
+                | Punctuator::BitOrAssign
+                | Punctuator::BitXorAssign
+                | Punctuator::LogicalAndAssign
+                | Punctuator::LogicalOrAssign
+                | Punctuator::NullishAssign,
+            ) => {
+                let w = ParserStackFrame::Assignment.weight();
+                logical = logical.saturating_add(w);
+                chain_weight = chain_weight.saturating_add(w);
+                if logical > PARSER_STACK_BUDGET {
+                    return Err(overflow(&mut lexer, token.span));
+                }
+                expr_start = true;
+                stmt_start = false;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+                goal = LexicalGoal::Div;
+            }
+            TokenKind::Punctuator(
+                Punctuator::Not | Punctuator::BitNot | Punctuator::Plus | Punctuator::Minus,
+            ) if expr_start => {
+                let w = ParserStackFrame::Unary.weight();
+                logical = logical.saturating_add(w);
+                chain_weight = chain_weight.saturating_add(w);
+                if logical > PARSER_STACK_BUDGET {
+                    return Err(overflow(&mut lexer, token.span));
+                }
+                expr_start = true;
+                stmt_start = false;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+                goal = LexicalGoal::Div;
+            }
+            TokenKind::Punctuator(Punctuator::Dot) => {
+                // `new.target` cancels the preceding `new` charge.
+                if prev_is_new && pending_new > 0 {
+                    pending_new -= 1;
+                    let w = ParserStackFrame::NewWithoutArguments.weight();
+                    logical = logical.saturating_sub(w);
+                    chain_weight = chain_weight.saturating_sub(w);
+                }
+                expr_start = false;
+                stmt_start = false;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+            }
+            TokenKind::Punctuator(Punctuator::Comma) => {
+                expr_start = true;
+                stmt_start = false;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+                goal = LexicalGoal::Div;
+            }
+            TokenKind::Punctuator(_) => {
+                expr_start = true;
+                stmt_start = false;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+                goal = LexicalGoal::Div;
+            }
+            TokenKind::Keyword(Keyword::If | Keyword::While) => {
+                pending_header = Some(HeaderKind::StatementHead);
+                expr_start = true;
+                stmt_start = false;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+            }
+            TokenKind::Keyword(Keyword::For | Keyword::With | Keyword::Switch | Keyword::Catch) => {
+                pending_header = Some(HeaderKind::Other);
+                expr_start = true;
+                stmt_start = false;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+            }
+            TokenKind::Keyword(Keyword::Function) => {
+                pending_header = Some(HeaderKind::Function);
+                expr_start = true;
+                stmt_start = false;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+            }
+            TokenKind::Keyword(Keyword::Import) => {
+                expr_start = false;
+                stmt_start = false;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = true;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+            }
+            TokenKind::Keyword(Keyword::New) => {
+                let w = ParserStackFrame::NewWithoutArguments.weight();
+                logical = logical.saturating_add(w);
+                chain_weight = chain_weight.saturating_add(w);
+                pending_new += 1;
+                if logical > PARSER_STACK_BUDGET {
+                    return Err(overflow(&mut lexer, token.span));
+                }
+                expr_start = true;
+                stmt_start = false;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = true;
+                goal = LexicalGoal::Div;
+            }
+            TokenKind::Keyword(Keyword::Yield) => {
+                let w = ParserStackFrame::Yield.weight();
+                logical = logical.saturating_add(w);
+                chain_weight = chain_weight.saturating_add(w);
+                if logical > PARSER_STACK_BUDGET {
+                    return Err(overflow(&mut lexer, token.span));
+                }
+                expr_start = true;
+                stmt_start = false;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+                goal = LexicalGoal::Div;
+            }
+            TokenKind::Identifier(id) if id.keyword_hint == Some(Keyword::Yield) && expr_start => {
+                let w = ParserStackFrame::Yield.weight();
+                logical = logical.saturating_add(w);
+                chain_weight = chain_weight.saturating_add(w);
+                if logical > PARSER_STACK_BUDGET {
+                    return Err(overflow(&mut lexer, token.span));
+                }
+                expr_start = true;
+                stmt_start = false;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+                goal = LexicalGoal::Div;
+            }
+            TokenKind::Keyword(Keyword::Typeof | Keyword::Void | Keyword::Delete) => {
+                let w = ParserStackFrame::Unary.weight();
+                logical = logical.saturating_add(w);
+                chain_weight = chain_weight.saturating_add(w);
+                if logical > PARSER_STACK_BUDGET {
+                    return Err(overflow(&mut lexer, token.span));
+                }
+                expr_start = true;
+                stmt_start = false;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+                goal = LexicalGoal::Div;
+            }
+            TokenKind::Keyword(
+                Keyword::Return
+                | Keyword::Throw
+                | Keyword::Case
+                | Keyword::Await
+                | Keyword::In
+                | Keyword::Instanceof
+                | Keyword::Else
+                | Keyword::Do
+                | Keyword::Try
+                | Keyword::Finally,
+            ) => {
+                expr_start = true;
+                stmt_start = matches!(
+                    token.kind,
+                    TokenKind::Keyword(
+                        Keyword::Else | Keyword::Do | Keyword::Try | Keyword::Finally
+                    )
+                );
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+                goal = LexicalGoal::Div;
+            }
+            TokenKind::Keyword(Keyword::Class) => {
+                expr_start = true;
+                stmt_start = true;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+            }
+            TokenKind::Identifier(_) => {
+                let was_stmt = stmt_start;
+                expr_start = false;
+                stmt_start = false;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = was_stmt;
+                prev_is_new = false;
+            }
+            _ => {
+                expr_start = false;
+                stmt_start = false;
+                after_function_params = false;
+                after_arrow = false;
+                prev_is_import = false;
+                prev_is_ident_at_stmt_start = false;
+                prev_is_new = false;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

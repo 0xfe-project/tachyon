@@ -833,7 +833,10 @@ pub(crate) fn has_property(
             }
             ObjectKind::Ref => {
                 if let KeyKind::String(sid) = key.kind()
-                    && matches!(cx.heap.string(sid).repr().to_rust_string().as_str(), "value" | "ptr" | "type")
+                    && matches!(
+                        cx.heap.string(sid).repr().to_rust_string().as_str(),
+                        "value" | "ptr" | "type"
+                    )
                 {
                     return Ok(true);
                 }
@@ -1012,7 +1015,10 @@ pub(crate) fn delete(cx: &mut Cx<'_>, object: ObjectId, key: PropertyKey) -> Res
         }
         ObjectKind::Ref => {
             if let KeyKind::String(sid) = key.kind()
-                && matches!(cx.heap.string(sid).repr().to_rust_string().as_str(), "value" | "ptr" | "type")
+                && matches!(
+                    cx.heap.string(sid).repr().to_rust_string().as_str(),
+                    "value" | "ptr" | "type"
+                )
             {
                 return Ok(false);
             }

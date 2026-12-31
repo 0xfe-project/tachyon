@@ -248,7 +248,10 @@ fn scan_expr_ok(
             ..
         } => {
             if let ExprKind::Local(arr) = container.kind
-                && ctx.fast_arrays.get(&arr).is_some_and(|fa| fa.typed.is_none())
+                && ctx
+                    .fast_arrays
+                    .get(&arr)
+                    .is_some_and(|fa| fa.typed.is_none())
                 && match_idx_form(index, iv).is_some()
             {
                 used_arrs.insert(arr);
@@ -314,7 +317,14 @@ fn scan_stmts_ok(
             matches!(
                 cond.kind,
                 ExprKind::Binary {
-                    op: BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::JsLt | BinOp::JsLe | BinOp::JsGt | BinOp::JsGe,
+                    op: BinOp::Lt
+                        | BinOp::Le
+                        | BinOp::Gt
+                        | BinOp::Ge
+                        | BinOp::JsLt
+                        | BinOp::JsLe
+                        | BinOp::JsGt
+                        | BinOp::JsGe,
                     ..
                 }
             ) && scan_expr_ok(cond, ctx, iv, used_arrs, jsval_accs)
@@ -372,8 +382,14 @@ fn emit_scan_f64_expr(
             let l = fb.add_local(Type::F64);
             match ctx.func.locals[lid.0 as usize].ty {
                 ValType::F64 => fb.emit(lset(l, ctx.read_local(fb, *lid))),
-                ValType::I32 => fb.emit(lset(l, conv(Type::I32, Type::F64, ctx.read_local(fb, *lid)))),
-                ValType::U32 => fb.emit(lset(l, conv(Type::U32, Type::F64, ctx.read_local(fb, *lid)))),
+                ValType::I32 => fb.emit(lset(
+                    l,
+                    conv(Type::I32, Type::F64, ctx.read_local(fb, *lid)),
+                )),
+                ValType::U32 => fb.emit(lset(
+                    l,
+                    conv(Type::U32, Type::F64, ctx.read_local(fb, *lid)),
+                )),
                 _ => unreachable!(),
             }
             l
@@ -442,7 +458,8 @@ fn emit_scan_stmts(
                         let cur = ctx.read_local(fb, *local);
                         ctx.write_local(fb, *local, bin(BinaryOp::Add, cur, c_i32(1), Type::I32));
                     } else {
-                        let v = emit_scan_f64_expr(fb, ctx, value, iv, jsval_f64, f64_accs, elem_cache);
+                        let v =
+                            emit_scan_f64_expr(fb, ctx, value, iv, jsval_f64, f64_accs, elem_cache);
                         ctx.write_local(fb, *local, conv(Type::F64, Type::I32, lget(v)));
                     }
                 }
@@ -464,8 +481,17 @@ fn emit_scan_stmts(
                 let else_lbl = fb.fresh_label();
                 let end_lbl = fb.fresh_label();
                 fb.emit(Op::JmpIf {
-                    cond: bin(BinaryOp::Eq, bin(nop, lget(l), lget(r), Type::F64), c_i32(0), Type::I32),
-                    target: if else_body.is_some() { else_lbl } else { end_lbl },
+                    cond: bin(
+                        BinaryOp::Eq,
+                        bin(nop, lget(l), lget(r), Type::F64),
+                        c_i32(0),
+                        Type::I32,
+                    ),
+                    target: if else_body.is_some() {
+                        else_lbl
+                    } else {
+                        end_lbl
+                    },
                 });
                 emit_scan_stmts(fb, ctx, then_body, iv, jsval_f64, f64_accs, elem_cache);
                 if let Some(eb) = else_body {
@@ -497,7 +523,9 @@ fn preload_scan_elems(
         restart: NLabelId,
     ) {
         match &e.kind {
-            ExprKind::ElemGet { container, index, .. } => {
+            ExprKind::ElemGet {
+                container, index, ..
+            } => {
                 if let ExprKind::Local(arr) = container.kind
                     && let Some(form) = match_idx_form(index, iv)
                     && !cache.contains_key(&(arr, form))
@@ -506,7 +534,10 @@ fn preload_scan_elems(
                     let idx_l = fb.add_local(Type::U32);
                     match form {
                         IdxForm::Local(l) => {
-                            fb.emit(lset(idx_l, conv(Type::I32, Type::U32, ctx.read_local(fb, l))));
+                            fb.emit(lset(
+                                idx_l,
+                                conv(Type::I32, Type::U32, ctx.read_local(fb, l)),
+                            ));
                         }
                         IdxForm::LocalSubOne(l) => {
                             let sub = fb.add_local(Type::I32);
@@ -543,7 +574,11 @@ fn preload_scan_elems(
         match &s.kind {
             StmtKind::AssignLocal { value, .. } => walk_expr(value, fb, ctx, iv, cache, restart),
             StmtKind::Block { body, .. } => preload_scan_elems(body, fb, ctx, iv, cache, restart),
-            StmtKind::If { cond, then_body, else_body } => {
+            StmtKind::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
                 walk_expr(cond, fb, ctx, iv, cache, restart);
                 preload_scan_elems(then_body, fb, ctx, iv, cache, restart);
                 if let Some(eb) = else_body {
@@ -574,7 +609,14 @@ impl<'a> NjvmEmitter<'a> {
         let mut used_arrs = HashSet::new();
         let mut jsval_accs = HashSet::new();
         let mut written_locals = HashSet::new();
-        if !scan_stmts_ok(body, ctx, iv, &mut used_arrs, &mut jsval_accs, &mut written_locals) {
+        if !scan_stmts_ok(
+            body,
+            ctx,
+            iv,
+            &mut used_arrs,
+            &mut jsval_accs,
+            &mut written_locals,
+        ) {
             return false;
         }
         if used_arrs.is_empty() || jsval_accs.is_empty() {
@@ -618,10 +660,18 @@ impl<'a> NjvmEmitter<'a> {
                     target: slow_entry,
                 });
                 fb.emit(Op::JmpIf {
-                    cond: bin(BinaryOp::Gt, lget(fa.len_local), c_u32(i32::MAX as u32), Type::U32),
+                    cond: bin(
+                        BinaryOp::Gt,
+                        lget(fa.len_local),
+                        c_u32(i32::MAX as u32),
+                        Type::U32,
+                    ),
                     target: slow_entry,
                 });
-                fb.emit(lset(bound_l, conv(Type::U32, Type::I32, lget(fa.len_local))));
+                fb.emit(lset(
+                    bound_l,
+                    conv(Type::U32, Type::I32, lget(fa.len_local)),
+                ));
             }
         }
 
@@ -644,13 +694,22 @@ impl<'a> NjvmEmitter<'a> {
 
         fb.emit_label(fast_head);
         fb.emit(Op::JmpIf {
-            cond: bin(BinaryOp::Ge, ctx.read_local(fb, iv), lget(bound_l), Type::I32),
+            cond: bin(
+                BinaryOp::Ge,
+                ctx.read_local(fb, iv),
+                lget(bound_l),
+                Type::I32,
+            ),
             target: fast_done,
         });
         let mut elem_cache: HashMap<(LocalId, IdxForm), u32> = HashMap::new();
         preload_scan_elems(body, fb, ctx, iv, &mut elem_cache, restart_lbl);
         emit_scan_stmts(fb, ctx, body, iv, &jsval_f64, &f64_accs, &elem_cache);
-        ctx.write_local(fb, iv, bin(BinaryOp::Add, ctx.read_local(fb, iv), c_i32(1), Type::I32));
+        ctx.write_local(
+            fb,
+            iv,
+            bin(BinaryOp::Add, ctx.read_local(fb, iv), c_i32(1), Type::I32),
+        );
         fb.emit(Op::Jmp { target: fast_head });
 
         fb.emit_label(fast_done);
@@ -737,16 +796,28 @@ fn analyze_inline_closure(
     };
     let mut uv_slots = HashSet::new();
     let kind = match body.as_slice() {
-        [Stmt { kind: StmtKind::Return { value: Some(e) }, .. }, ..] => {
+        [
+            Stmt {
+                kind: StmtKind::Return { value: Some(e) },
+                ..
+            },
+            ..,
+        ] => {
             if !check_inline_closure_expr(e, &f.params, &mut uv_slots) {
                 return None;
             }
             InlineClosureKind::PureExpr(e.clone())
         }
         [
-            Stmt { kind: StmtKind::AssignUpvalue { slot, value }, .. },
-            Stmt { kind: StmtKind::Return { value: Some(ret_e) }, .. },
-            ..
+            Stmt {
+                kind: StmtKind::AssignUpvalue { slot, value },
+                ..
+            },
+            Stmt {
+                kind: StmtKind::Return { value: Some(ret_e) },
+                ..
+            },
+            ..,
         ] if matches!(ret_e.kind, ExprKind::UpvalueGet { slot: rs } if rs == *slot) => {
             uv_slots.insert(*slot);
             if !check_inline_closure_expr(value, &f.params, &mut uv_slots) {
@@ -764,7 +835,9 @@ fn analyze_inline_closure(
     // Single-slot read-only upvalue closures can pre-unbox their f64 capture into a flat table.
     let single_readonly = matches!(kind, InlineClosureKind::PureExpr(_))
         && slots.len() == 1
-        && f.upvalues.iter().any(|u| u.slot == slots[0] && u.is_readonly);
+        && f.upvalues
+            .iter()
+            .any(|u| u.slot == slots[0] && u.is_readonly);
     Some((kind, f.params.clone(), slots, single_readonly))
 }
 
@@ -837,13 +910,18 @@ fn closure_loop_expr_ok(
             let ExprKind::Local(arr) = container.kind else {
                 return false;
             };
-            if !ctx.fast_arrays.get(&arr).is_some_and(|fa| fa.typed.is_none()) {
+            if !ctx
+                .fast_arrays
+                .get(&arr)
+                .is_some_and(|fa| fa.typed.is_none())
+            {
                 return false;
             }
             if !matches!(index.ty, ValType::I32 | ValType::U32) {
                 return false;
             }
-            let Some((_, _, uv_slots, single_readonly)) = analyze_inline_closure(module, *fid) else {
+            let Some((_, _, uv_slots, single_readonly)) = analyze_inline_closure(module, *fid)
+            else {
                 return false;
             };
             if uv_slots.is_empty() {
@@ -1007,6 +1085,7 @@ enum ClosureTableKind {
     SstartPtr(u32),
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_closure_loop_f64(
     fb: &mut FnBuilder,
     ctx: &FnCtx<'_>,
@@ -1050,18 +1129,52 @@ fn emit_closure_loop_f64(
             let l = fb.add_local(Type::F64);
             match ctx.func.locals[lid.0 as usize].ty {
                 ValType::F64 => fb.emit(lset(l, ctx.read_local(fb, *lid))),
-                ValType::I32 => fb.emit(lset(l, conv(Type::I32, Type::F64, ctx.read_local(fb, *lid)))),
-                ValType::U32 => fb.emit(lset(l, conv(Type::U32, Type::F64, ctx.read_local(fb, *lid)))),
+                ValType::I32 => fb.emit(lset(
+                    l,
+                    conv(Type::I32, Type::F64, ctx.read_local(fb, *lid)),
+                )),
+                ValType::U32 => fb.emit(lset(
+                    l,
+                    conv(Type::U32, Type::F64, ctx.read_local(fb, *lid)),
+                )),
                 _ => unreachable!(),
             }
             l
         }
-        ExprKind::Convert { arg, .. } => {
-            emit_closure_loop_f64(fb, ctx, module, arg, jsval_f64, i32_reg_map, i32_f64_cache, tables, vals_ptr)
-        }
+        ExprKind::Convert { arg, .. } => emit_closure_loop_f64(
+            fb,
+            ctx,
+            module,
+            arg,
+            jsval_f64,
+            i32_reg_map,
+            i32_f64_cache,
+            tables,
+            vals_ptr,
+        ),
         ExprKind::Binary { op, lhs, rhs, .. } => {
-            let l = emit_closure_loop_f64(fb, ctx, module, lhs, jsval_f64, i32_reg_map, i32_f64_cache, tables, vals_ptr);
-            let r = emit_closure_loop_f64(fb, ctx, module, rhs, jsval_f64, i32_reg_map, i32_f64_cache, tables, vals_ptr);
+            let l = emit_closure_loop_f64(
+                fb,
+                ctx,
+                module,
+                lhs,
+                jsval_f64,
+                i32_reg_map,
+                i32_f64_cache,
+                tables,
+                vals_ptr,
+            );
+            let r = emit_closure_loop_f64(
+                fb,
+                ctx,
+                module,
+                rhs,
+                jsval_f64,
+                i32_reg_map,
+                i32_f64_cache,
+                tables,
+                vals_ptr,
+            );
             let nop = match op {
                 BinOp::Add | BinOp::JsAdd => BinaryOp::Add,
                 BinOp::Sub => BinaryOp::Sub,
@@ -1079,7 +1192,10 @@ fn emit_closure_loop_f64(
             known_callee: Some(fid),
             ..
         } => {
-            let ExprKind::ElemGet { container, index, .. } = &callee.kind else {
+            let ExprKind::ElemGet {
+                container, index, ..
+            } = &callee.kind
+            else {
                 unreachable!()
             };
             let ExprKind::Local(arr) = container.kind else {
@@ -1093,7 +1209,17 @@ fn emit_closure_loop_f64(
             let mut param_map = HashMap::new();
             for (i, &pid) in params.iter().enumerate() {
                 let arg_f = if let Some(a) = args.get(i) {
-                    emit_closure_loop_f64(fb, ctx, module, a, jsval_f64, i32_reg_map, i32_f64_cache, tables, vals_ptr)
+                    emit_closure_loop_f64(
+                        fb,
+                        ctx,
+                        module,
+                        a,
+                        jsval_f64,
+                        i32_reg_map,
+                        i32_f64_cache,
+                        tables,
+                        vals_ptr,
+                    )
                 } else {
                     let nan_l = fb.add_local(Type::F64);
                     fb.emit(lset(nan_l, c_f64(f64::NAN)));
@@ -1106,7 +1232,12 @@ fn emit_closure_loop_f64(
                     let uv_f64 = fb.add_local(Type::F64);
                     fb.emit(lset(
                         uv_f64,
-                        load(MemType::F64, ptr_elem_u32(lget(*tbl_ptr), lget(idx_u32), 8), 0, 8),
+                        load(
+                            MemType::F64,
+                            ptr_elem_u32(lget(*tbl_ptr), lget(idx_u32), 8),
+                            0,
+                            8,
+                        ),
                     ));
                     emit_closure_inline_expr(fb, &ret_e, &param_map, &UvAccess::RoF64(uv_f64))
                 }
@@ -1116,9 +1247,17 @@ fn emit_closure_loop_f64(
                         sstart,
                         load_u32(ptr_elem_u32(lget(*tbl_ptr), lget(idx_u32), 4), 0),
                     ));
-                    emit_closure_inline_expr(fb, &ret_e, &param_map, &UvAccess::General { vals_ptr, sstart })
+                    emit_closure_inline_expr(
+                        fb,
+                        &ret_e,
+                        &param_map,
+                        &UvAccess::General { vals_ptr, sstart },
+                    )
                 }
-                (ClosureTableKind::SstartPtr(tbl_ptr), InlineClosureKind::MutateAndReturn { slot, rhs }) => {
+                (
+                    ClosureTableKind::SstartPtr(tbl_ptr),
+                    InlineClosureKind::MutateAndReturn { slot, rhs },
+                ) => {
                     let sstart = fb.add_local(Type::U32);
                     fb.emit(lset(
                         sstart,
@@ -1132,7 +1271,10 @@ fn emit_closure_loop_f64(
                     let slot_ptr = fb.add_local(Type::Ptr);
                     fb.emit(lset(slot_ptr, ptr_elem_u32(lget(vals_ptr), slot_idx, 8)));
                     let uv = if uv_slots.len() == 1 && uv_slots[0] == slot {
-                        UvAccess::DirectSlotPtr { slot, ptr_local: slot_ptr }
+                        UvAccess::DirectSlotPtr {
+                            slot,
+                            ptr_local: slot_ptr,
+                        }
                     } else {
                         UvAccess::General { vals_ptr, sstart }
                     };
@@ -1152,7 +1294,9 @@ fn emit_closure_loop_f64(
 fn collect_closure_idx_guards<'b>(e: &'b Expr, out: &mut Vec<(LocalId, &'b Expr)>) {
     match &e.kind {
         ExprKind::CallDynamic { callee, args, .. } => {
-            if let ExprKind::ElemGet { container, index, .. } = &callee.kind
+            if let ExprKind::ElemGet {
+                container, index, ..
+            } = &callee.kind
                 && let ExprKind::Local(arr) = container.kind
             {
                 out.push((arr, index));
@@ -1220,7 +1364,12 @@ impl<'a> NjvmEmitter<'a> {
             let ty = ctx.func.locals[local.0 as usize].ty;
             match ty {
                 ValType::I32 => {
-                    let ExprKind::Binary { op: BinOp::BitAnd, rhs, .. } = &value.kind else {
+                    let ExprKind::Binary {
+                        op: BinOp::BitAnd,
+                        rhs,
+                        ..
+                    } = &value.kind
+                    else {
                         return false;
                     };
                     let mask_bound = match rhs.kind {
@@ -1228,19 +1377,37 @@ impl<'a> NjvmEmitter<'a> {
                         _ => None,
                     };
                     i32_temps.insert(*local, mask_bound);
-                    if !closure_loop_expr_ok(value, ctx, self.aot_module, &mut jsval_accs, &mut cl_calls) {
+                    if !closure_loop_expr_ok(
+                        value,
+                        ctx,
+                        self.aot_module,
+                        &mut jsval_accs,
+                        &mut cl_calls,
+                    ) {
                         return false;
                     }
                 }
                 ValType::JsVal => {
                     jsval_accs.insert(*local);
                     written_jsvals.insert(*local);
-                    if !closure_loop_expr_ok(value, ctx, self.aot_module, &mut jsval_accs, &mut cl_calls) {
+                    if !closure_loop_expr_ok(
+                        value,
+                        ctx,
+                        self.aot_module,
+                        &mut jsval_accs,
+                        &mut cl_calls,
+                    ) {
                         return false;
                     }
                 }
                 ValType::F64 => {
-                    if !closure_loop_expr_ok(value, ctx, self.aot_module, &mut jsval_accs, &mut cl_calls) {
+                    if !closure_loop_expr_ok(
+                        value,
+                        ctx,
+                        self.aot_module,
+                        &mut jsval_accs,
+                        &mut cl_calls,
+                    ) {
                         return false;
                     }
                 }
@@ -1263,7 +1430,10 @@ impl<'a> NjvmEmitter<'a> {
         let hv = fb.add_local(Type::Ptr);
         fb.emit(lset(hv, load_heap_view(lget(ctx.cx_local))));
         let closures_ptr = fb.add_local(Type::Ptr);
-        fb.emit(lset(closures_ptr, load(MemType::Ptr, lget(hv), HV_CLOSURES, 8)));
+        fb.emit(lset(
+            closures_ptr,
+            load(MemType::Ptr, lget(hv), HV_CLOSURES, 8),
+        ));
         fb.emit(Op::JmpIf {
             cond: bin(
                 BinaryOp::Eq,
@@ -1274,7 +1444,10 @@ impl<'a> NjvmEmitter<'a> {
             target: slow_entry,
         });
         let vals_ptr = fb.add_local(Type::Ptr);
-        fb.emit(lset(vals_ptr, load(MemType::Ptr, lget(hv), HV_VALUES_PTR, 8)));
+        fb.emit(lset(
+            vals_ptr,
+            load(MemType::Ptr, lget(hv), HV_VALUES_PTR, 8),
+        ));
 
         let mut sorted_jsvals: Vec<LocalId> = jsval_accs.into_iter().collect();
         sorted_jsvals.sort_by_key(|l| l.0);
@@ -1302,7 +1475,12 @@ impl<'a> NjvmEmitter<'a> {
                 target: slow_entry,
             });
             fb.emit(Op::JmpIf {
-                cond: bin(BinaryOp::Gt, lget(fa.len_local), c_u32(MAX_CLOSURE_TABLE_LEN), Type::U32),
+                cond: bin(
+                    BinaryOp::Gt,
+                    lget(fa.len_local),
+                    c_u32(MAX_CLOSURE_TABLE_LEN),
+                    Type::U32,
+                ),
                 target: slow_entry,
             });
             let tbl_ptr = fb.add_local(Type::Ptr);
@@ -1327,9 +1505,17 @@ impl<'a> NjvmEmitter<'a> {
                 target: pre_done,
             });
             let el = fb.add_local(Type::U64);
-            fb.emit(lset(el, load_u64(ptr_elem_u32(lget(fa.ptr_local), lget(j), 8), 0)));
+            fb.emit(lset(
+                el,
+                load_u64(ptr_elem_u32(lget(fa.ptr_local), lget(j), 8), 0),
+            ));
             fb.emit(Op::JmpIf {
-                cond: bin(BinaryOp::Eq, is_tag_hi(lget(el), TAG_OBJECT_HI), c_i32(0), Type::I32),
+                cond: bin(
+                    BinaryOp::Eq,
+                    is_tag_hi(lget(el), TAG_OBJECT_HI),
+                    c_i32(0),
+                    Type::I32,
+                ),
                 target: slow_entry,
             });
             let oid = fb.add_local(Type::U32);
@@ -1341,7 +1527,12 @@ impl<'a> NjvmEmitter<'a> {
                 ptr_elem_u32(lget(closures_ptr), cidx, u64::from(CLOSURE_SLOT_SIZE)),
             ));
             fb.emit(Op::JmpIf {
-                cond: bin(BinaryOp::Ne, load_u32(lget(hit), CLOSURE_SLOT_ID), lget(oid), Type::U32),
+                cond: bin(
+                    BinaryOp::Ne,
+                    load_u32(lget(hit), CLOSURE_SLOT_ID),
+                    lget(oid),
+                    Type::U32,
+                ),
                 target: slow_entry,
             });
             fb.emit(Op::JmpIf {
@@ -1363,7 +1554,10 @@ impl<'a> NjvmEmitter<'a> {
                 target: slow_entry,
             });
             let sstart = fb.add_local(Type::U32);
-            fb.emit(lset(sstart, load_u32(lget(hit), CLOSURE_SLOT_ENV_SLOTS_START)));
+            fb.emit(lset(
+                sstart,
+                load_u32(lget(hit), CLOSURE_SLOT_ENV_SLOTS_START),
+            ));
             if info.single_readonly {
                 let uv_slot = info.uv_slots[0];
                 let sidx = if uv_slot == 0 {
@@ -1466,7 +1660,13 @@ impl<'a> NjvmEmitter<'a> {
                 if pre_checked_arrs.contains(&arr) {
                     continue;
                 }
-                let key = (arr, match idx_e.kind { ExprKind::Local(l) => Some(l), _ => None });
+                let key = (
+                    arr,
+                    match idx_e.kind {
+                        ExprKind::Local(l) => Some(l),
+                        _ => None,
+                    },
+                );
                 if key.1.is_some() && !checked.insert(key) {
                     continue;
                 }
@@ -1499,7 +1699,10 @@ impl<'a> NjvmEmitter<'a> {
                 ctx.write_local(fb, *local, lget(v));
             }
         }
-        fb.emit(lset(iv_reg, bin(BinaryOp::Add, lget(iv_reg), c_i32(1), Type::I32)));
+        fb.emit(lset(
+            iv_reg,
+            bin(BinaryOp::Add, lget(iv_reg), c_i32(1), Type::I32),
+        ));
         fb.emit(Op::Jmp { target: fast_head });
 
         fb.emit_label(fast_done);

@@ -66,7 +66,11 @@ fn classify_num_dep(e: &Expr) -> NumDep {
                 NumDep::NonNum
             }
         }
-        ExprKind::PropGet { object, key: PropKey::Computed(_), .. } => {
+        ExprKind::PropGet {
+            object,
+            key: PropKey::Computed(_),
+            ..
+        } => {
             if let ExprKind::Local(arr) = object.kind {
                 NumDep::ArrElem(arr)
             } else {
@@ -74,15 +78,24 @@ fn classify_num_dep(e: &Expr) -> NumDep {
             }
         }
         ExprKind::Binary { op, lhs, rhs, .. } => match op {
-            BinOp::JsAdd => NumDep::Bin(Box::new(classify_num_dep(lhs)), Box::new(classify_num_dep(rhs))),
+            BinOp::JsAdd => NumDep::Bin(
+                Box::new(classify_num_dep(lhs)),
+                Box::new(classify_num_dep(rhs)),
+            ),
             _ => NumDep::NonNum,
         },
-        ExprKind::Select { then_expr, else_expr, .. } => {
-            NumDep::Bin(Box::new(classify_num_dep(then_expr)), Box::new(classify_num_dep(else_expr)))
-        }
-        ExprKind::Logical { lhs, rhs, .. } => {
-            NumDep::Bin(Box::new(classify_num_dep(lhs)), Box::new(classify_num_dep(rhs)))
-        }
+        ExprKind::Select {
+            then_expr,
+            else_expr,
+            ..
+        } => NumDep::Bin(
+            Box::new(classify_num_dep(then_expr)),
+            Box::new(classify_num_dep(else_expr)),
+        ),
+        ExprKind::Logical { lhs, rhs, .. } => NumDep::Bin(
+            Box::new(classify_num_dep(lhs)),
+            Box::new(classify_num_dep(rhs)),
+        ),
         _ => NumDep::NonNum,
     }
 }
@@ -93,7 +106,9 @@ fn dep_is_num(dep: &NumDep, num_locals: &HashSet<LocalId>, num_arrs: &HashSet<Lo
         NumDep::NonNum => false,
         NumDep::Local(l) => num_locals.contains(l),
         NumDep::ArrElem(a) => num_arrs.contains(a),
-        NumDep::Bin(a, b) => dep_is_num(a, num_locals, num_arrs) && dep_is_num(b, num_locals, num_arrs),
+        NumDep::Bin(a, b) => {
+            dep_is_num(a, num_locals, num_arrs) && dep_is_num(b, num_locals, num_arrs)
+        }
     }
 }
 
@@ -206,7 +221,10 @@ fn collect_candidates(
     for stmt in stmts {
         match &stmt.kind {
             StmtKind::AssignLocal { local, value } => {
-                local_deps.entry(*local).or_default().push(classify_num_dep(value));
+                local_deps
+                    .entry(*local)
+                    .or_default()
+                    .push(classify_num_dep(value));
                 if let ExprKind::NewArray { elements, .. } = &value.kind
                     && elements.is_empty()
                 {
@@ -310,7 +328,9 @@ fn collect_candidates(
                 }
             }
             StmtKind::Break { .. } | StmtKind::Continue { .. } => {}
-            StmtKind::Block { body, .. } => collect_candidates(body, strings, arrs, objs, local_deps),
+            StmtKind::Block { body, .. } => {
+                collect_candidates(body, strings, arrs, objs, local_deps)
+            }
             StmtKind::If {
                 cond,
                 then_body,
@@ -483,7 +503,11 @@ fn scan_expr(
             scan_expr(then_expr, strings, arrs, objs);
             scan_expr(else_expr, strings, arrs, objs);
         }
-        ExprKind::PropGet { object, key: PropKey::Computed(k), .. } => {
+        ExprKind::PropGet {
+            object,
+            key: PropKey::Computed(k),
+            ..
+        } => {
             if let ExprKind::Local(arr_lid) = object.kind {
                 let a = arrs.entry(arr_lid).or_default();
                 a.direct_elem_reads += 1;
@@ -618,15 +642,12 @@ fn fuse_dead_temp_obj_pushes(stmts: &mut Vec<Stmt>, func_body_after_reads: &Hash
                 let mut live_after = func_body_after_reads.clone();
                 collect_reads_before_def(&stmts[i + 2..], &mut live_after);
                 if !live_after.contains(&lid) {
-                    let obj_expr = match std::mem::replace(
-                        &mut stmts[i],
-                        Stmt::expr(Expr::const_i32(0)),
-                    )
-                    .kind
-                    {
-                        StmtKind::AssignLocal { value, .. } => value,
-                        _ => unreachable!(),
-                    };
+                    let obj_expr =
+                        match std::mem::replace(&mut stmts[i], Stmt::expr(Expr::const_i32(0))).kind
+                        {
+                            StmtKind::AssignLocal { value, .. } => value,
+                            _ => unreachable!(),
+                        };
                     if let StmtKind::Expr(Expr {
                         kind: ExprKind::ArrayPush1 { value, .. },
                         ..
@@ -811,7 +832,11 @@ fn collect_reads_before_def(stmts: &[Stmt], out: &mut HashSet<LocalId>) {
                     }
                 }
             }
-            StmtKind::Suspend { value, result_local, .. } => {
+            StmtKind::Suspend {
+                value,
+                result_local,
+                ..
+            } => {
                 let mut r = HashSet::new();
                 collect_expr_locals(value, &mut r);
                 for lid in r {
@@ -977,7 +1002,10 @@ fn replace_in_function(func: &mut AotFunction, shapes: &[ShapeDescriptor], strin
 
         let mut num_arrs: HashSet<LocalId> = HashSet::new();
         for (&arr_lid, info) in &arrs {
-            let is_param = func.locals.get(arr_lid.0 as usize).is_none_or(|d| d.is_param);
+            let is_param = func
+                .locals
+                .get(arr_lid.0 as usize)
+                .is_none_or(|d| d.is_param);
             if !is_param
                 && info.init_empty_count > 0
                 && info.invalid_defs == 0
@@ -1003,7 +1031,11 @@ fn replace_in_function(func: &mut AotFunction, shapes: &[ShapeDescriptor], strin
             let drop_locals: Vec<LocalId> = num_locals
                 .iter()
                 .copied()
-                .filter(|lid| !local_deps[lid].iter().all(|d| dep_is_num(d, &num_locals, &num_arrs)))
+                .filter(|lid| {
+                    !local_deps[lid]
+                        .iter()
+                        .all(|d| dep_is_num(d, &num_locals, &num_arrs))
+                })
                 .collect();
             for lid in drop_locals {
                 num_locals.remove(&lid);
@@ -1013,8 +1045,14 @@ fn replace_in_function(func: &mut AotFunction, shapes: &[ShapeDescriptor], strin
                 .iter()
                 .copied()
                 .filter(|aid| {
-                    !arrs[aid].write_deps.iter().all(|d| dep_is_num(d, &num_locals, &num_arrs))
-                        || !arrs[aid].computed_idx_deps.iter().all(|d| dep_is_num(d, &num_locals, &num_arrs))
+                    !arrs[aid]
+                        .write_deps
+                        .iter()
+                        .all(|d| dep_is_num(d, &num_locals, &num_arrs))
+                        || !arrs[aid]
+                            .computed_idx_deps
+                            .iter()
+                            .all(|d| dep_is_num(d, &num_locals, &num_arrs))
                 })
                 .collect();
             for aid in drop_arrs {
@@ -1067,7 +1105,11 @@ fn replace_in_function(func: &mut AotFunction, shapes: &[ShapeDescriptor], strin
                 for (idx, &k) in shape_desc.keys.iter().enumerate() {
                     field_map.insert(k, idx as u32);
                 }
-                if !info.direct_read_keys.iter().all(|k| field_map.contains_key(k)) {
+                if !info
+                    .direct_read_keys
+                    .iter()
+                    .all(|k| field_map.contains_key(k))
+                {
                     continue;
                 }
                 let mut ok = true;
@@ -1110,7 +1152,8 @@ fn replace_in_function(func: &mut AotFunction, shapes: &[ShapeDescriptor], strin
                     id: soa_id,
                     field_count: shape_desc.keys.len() as u32,
                 });
-                plan.obj_arr_to_soa.insert(arr_lid, (soa_id, field_map.clone()));
+                plan.obj_arr_to_soa
+                    .insert(arr_lid, (soa_id, field_map.clone()));
                 for &el_lid in &info.elem_locals {
                     plan.elem_to_soa.insert(el_lid, (soa_id, field_map.clone()));
                     func.locals[el_lid.0 as usize].ty = ValType::I32;
@@ -1137,7 +1180,7 @@ fn replace_in_function(func: &mut AotFunction, shapes: &[ShapeDescriptor], strin
     }
 }
 
-fn rewrite_stmts(stmts: &mut Vec<Stmt>, strings: &[String], plan: &SoaPlan) {
+fn rewrite_stmts(stmts: &mut [Stmt], strings: &[String], plan: &SoaPlan) {
     for stmt in stmts.iter_mut() {
         match &mut stmt.kind {
             StmtKind::AssignLocal { local, value } => {

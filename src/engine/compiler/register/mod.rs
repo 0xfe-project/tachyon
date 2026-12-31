@@ -59,6 +59,7 @@ pub(crate) enum LowerError {
     /// instruction or constant it has no form for).
     Unsupported(String),
     /// A dropped feature that is an early `SyntaxError` (`with`).
+    #[allow(dead_code)]
     Syntax(String),
     /// The input broke an invariant the stack code guarantees.
     Internal(String),
@@ -2324,7 +2325,10 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 let at = self.call(Opcode::Call, argument_count, 1)?;
                 self.direct_eval_sites.push(at);
                 self.direct_eval_lexicals
-                    .push(Self::collect_direct_eval_lexicals(self.function, environment));
+                    .push(Self::collect_direct_eval_lexicals(
+                        self.function,
+                        environment,
+                    ));
             }
             I::ApplyEval { environment } => {
                 // `CallSpread` takes the callee, `this` and the argument array.
@@ -2338,7 +2342,10 @@ impl<'a, 'c> Lowerer<'a, 'c> {
                 let at = self.call(Opcode::CallSpread, 0, 3)?;
                 self.direct_eval_sites.push(at);
                 self.direct_eval_lexicals
-                    .push(Self::collect_direct_eval_lexicals(self.function, environment));
+                    .push(Self::collect_direct_eval_lexicals(
+                        self.function,
+                        environment,
+                    ));
             }
             I::VariableEnvironment => self.stack.push(Entry::Undefined),
             I::HasDynamicBinding { source, name } => match source {
@@ -3822,9 +3829,7 @@ impl<'a, 'c> Lowerer<'a, 'c> {
     }
 
     fn collect_direct_eval_lexicals(function: &UnlinkedFunction, env_idx: u16) -> Box<[Box<str>]> {
-        use crate::engine::code::function::metadata::{
-            EvalBindingSource, EvalVariableEnvironment,
-        };
+        use crate::engine::code::function::metadata::{EvalBindingSource, EvalVariableEnvironment};
         let Some(env) = function.eval_environments().get(env_idx as usize) else {
             return Box::new([]);
         };

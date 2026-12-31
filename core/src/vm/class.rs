@@ -424,20 +424,20 @@ fn class_op_rooted(
             let key = insn.key();
             let object = reg(cx, frame, insn.b);
             let mut found = false;
-            if let Some(obj_id) = object.as_object() {
-                if property::has(cx, obj_id, key)? {
-                    let unscopables_key = WellKnown::key(cx.realm.symbols.unscopables);
-                    let unscopables = property::get(cx, object, unscopables_key)?;
-                    if unscopables.as_object().is_some() {
-                        let mark = cx.heap.roots().mark();
-                        cx.heap.roots().push(unscopables);
-                        let blocked = property::get(cx, unscopables, key);
-                        cx.heap.roots().truncate(mark);
-                        let blocked = blocked?;
-                        found = !ops::to_boolean(cx.heap, blocked);
-                    } else {
-                        found = true;
-                    }
+            if let Some(obj_id) = object.as_object()
+                && property::has(cx, obj_id, key)?
+            {
+                let unscopables_key = WellKnown::key(cx.realm.symbols.unscopables);
+                let unscopables = property::get(cx, object, unscopables_key)?;
+                if unscopables.as_object().is_some() {
+                    let mark = cx.heap.roots().mark();
+                    cx.heap.roots().push(unscopables);
+                    let blocked = property::get(cx, unscopables, key);
+                    cx.heap.roots().truncate(mark);
+                    let blocked = blocked?;
+                    found = !ops::to_boolean(cx.heap, blocked);
+                } else {
+                    found = true;
                 }
             }
             set_reg(cx, frame, insn.a, Value::bool(found));

@@ -23,7 +23,9 @@ pub fn run(module: &mut AotModule) {
             let FunctionLowering::Compiled { body, .. } = &f.lowering else {
                 return None;
             };
-            let no_mut = body.iter().all(|s| !stmt_may_call(s) && !stmt_mutates_container(s));
+            let no_mut = body
+                .iter()
+                .all(|s| !stmt_may_call(s) && !stmt_mutates_container(s));
             no_mut.then_some(f.id)
         })
         .collect();
@@ -124,22 +126,13 @@ fn hoist_stmts(
                     safe_callees,
                 );
                 *hoisted_containers = candidates.clone();
-                *hoisted_objects = find_hoistable_objects(
-                    local_tys,
-                    cond.as_ref(),
-                    body,
-                    update.as_deref(),
-                );
+                *hoisted_objects =
+                    find_hoistable_objects(local_tys, cond.as_ref(), body, update.as_deref());
                 for c in &candidates {
                     active.insert(c.local);
                 }
-                *dense_axpy = detect_dense_axpy(
-                    local_tys,
-                    cond.as_ref(),
-                    update.as_deref(),
-                    body,
-                    active,
-                );
+                *dense_axpy =
+                    detect_dense_axpy(local_tys, cond.as_ref(), update.as_deref(), body, active);
                 hoist_stmts(local_tys, body, active, safe_callees);
                 if let Some(u) = update {
                     hoist_stmts(local_tys, u, active, safe_callees);
@@ -292,9 +285,10 @@ fn stmt_may_mutate_containers(s: &Stmt, safe_callees: &HashSet<crate::ir::FuncId
                 || then_body
                     .iter()
                     .any(|x| stmt_may_mutate_containers(x, safe_callees))
-                || else_body
-                    .as_deref()
-                    .is_some_and(|eb| eb.iter().any(|x| stmt_may_mutate_containers(x, safe_callees)))
+                || else_body.as_deref().is_some_and(|eb| {
+                    eb.iter()
+                        .any(|x| stmt_may_mutate_containers(x, safe_callees))
+                })
         }
         StmtKind::Loop {
             cond, update, body, ..
@@ -304,9 +298,10 @@ fn stmt_may_mutate_containers(s: &Stmt, safe_callees: &HashSet<crate::ir::FuncId
                 || body
                     .iter()
                     .any(|x| stmt_may_mutate_containers(x, safe_callees))
-                || update
-                    .as_deref()
-                    .is_some_and(|u| u.iter().any(|x| stmt_may_mutate_containers(x, safe_callees)))
+                || update.as_deref().is_some_and(|u| {
+                    u.iter()
+                        .any(|x| stmt_may_mutate_containers(x, safe_callees))
+                })
         }
         StmtKind::Break { .. } | StmtKind::Continue { .. } => false,
         _ => true,
@@ -325,7 +320,10 @@ fn find_hoistable_containers(
         || body
             .iter()
             .any(|s| stmt_may_mutate_containers(s, safe_callees))
-        || update.is_some_and(|u| u.iter().any(|s| stmt_may_mutate_containers(s, safe_callees)));
+        || update.is_some_and(|u| {
+            u.iter()
+                .any(|s| stmt_may_mutate_containers(s, safe_callees))
+        });
     if has_call {
         return Vec::new();
     }
@@ -407,7 +405,9 @@ pub fn expr_may_call(e: &Expr) -> bool {
             ptr, offset, value, ..
         } => expr_may_call(ptr) || expr_may_call(offset) || expr_may_call(value),
         ExprKind::NumStrLen { value, .. } => expr_may_call(value),
-        ExprKind::NumStrCharCodeAt { value, index, .. } => expr_may_call(value) || expr_may_call(index),
+        ExprKind::NumStrCharCodeAt { value, index, .. } => {
+            expr_may_call(value) || expr_may_call(index)
+        }
         ExprKind::SoaPush { fields, .. } => fields.iter().any(expr_may_call),
         ExprKind::SoaGet { index, .. } => expr_may_call(index),
         ExprKind::SoaReset { .. } | ExprKind::SoaLen { .. } => false,
@@ -458,9 +458,7 @@ pub fn stmt_may_call(s: &Stmt) -> bool {
         } => {
             cond.as_ref().is_some_and(expr_may_call)
                 || body.iter().any(stmt_may_call)
-                || update
-                    .as_ref()
-                    .is_some_and(|u| u.iter().any(stmt_may_call))
+                || update.as_ref().is_some_and(|u| u.iter().any(stmt_may_call))
         }
         StmtKind::Switch {
             subject,
@@ -498,14 +496,18 @@ fn collect_containers_stmts(
             | StmtKind::AssignGlobal { value: e, .. }
             | StmtKind::AssignUpvalue { value: e, .. }
             | StmtKind::Throw { value: e, .. } => collect_containers_expr(e, out, seen),
-            StmtKind::Suspend { value, result_local, .. } => {
+            StmtKind::Suspend {
+                value,
+                result_local,
+                ..
+            } => {
                 reassigned.insert(*result_local);
                 collect_containers_expr(value, out, seen);
             }
-        StmtKind::SoaSet { index, value, .. } => {
-            collect_containers_expr(index, out, seen);
-            collect_containers_expr(value, out, seen);
-        }
+            StmtKind::SoaSet { index, value, .. } => {
+                collect_containers_expr(index, out, seen);
+                collect_containers_expr(value, out, seen);
+            }
             StmtKind::PropSet {
                 object, key, value, ..
             } => {
@@ -742,14 +744,18 @@ fn find_hoistable_objects(
                 | StmtKind::AssignGlobal { value: e, .. }
                 | StmtKind::AssignUpvalue { value: e, .. }
                 | StmtKind::Throw { value: e, .. } => walk_expr(e, objs, conflict),
-                StmtKind::Suspend { value, result_local, .. } => {
+                StmtKind::Suspend {
+                    value,
+                    result_local,
+                    ..
+                } => {
                     reassigned.insert(*result_local);
                     walk_expr(value, objs, conflict);
                 }
-        StmtKind::SoaSet { index, value, .. } => {
-            walk_expr(index, objs, conflict);
-            walk_expr(value, objs, conflict);
-        }
+                StmtKind::SoaSet { index, value, .. } => {
+                    walk_expr(index, objs, conflict);
+                    walk_expr(value, objs, conflict);
+                }
                 StmtKind::PropSet {
                     object,
                     key,
@@ -1005,13 +1011,14 @@ fn detect_dense_axpy(
             _ => None,
         }
     };
-    let (scalar, src) = if let (ExprKind::Local(s), Some(src)) = (&mul_lhs.kind, extract_src(mul_rhs)) {
-        (*s, src)
-    } else if let (Some(src), ExprKind::Local(s)) = (extract_src(mul_lhs), &mul_rhs.kind) {
-        (*s, src)
-    } else {
-        return None;
-    };
+    let (scalar, src) =
+        if let (ExprKind::Local(s), Some(src)) = (&mul_lhs.kind, extract_src(mul_rhs)) {
+            (*s, src)
+        } else if let (Some(src), ExprKind::Local(s)) = (extract_src(mul_lhs), &mul_rhs.kind) {
+            (*s, src)
+        } else {
+            return None;
+        };
     if !active_containers.contains(&src) {
         return None;
     }

@@ -472,12 +472,12 @@ impl SumPrecise {
         let negative = self.acc[n - 1] < 0;
         if negative {
             let mut carry = 1u64;
-            for index in 0..n - 1 {
+            for limb in &mut self.acc[..n - 1] {
                 let value = (SP_LIMB_MASK as u64)
-                    .wrapping_sub(self.acc[index] as u64)
+                    .wrapping_sub(*limb as u64)
                     .wrapping_add(carry);
                 carry = value >> SP_LIMB_BITS;
-                self.acc[index] = (value & SP_LIMB_MASK as u64) as i64;
+                *limb = (value & SP_LIMB_MASK as u64) as i64;
             }
             self.acc[n - 1] = self.acc[n - 1]
                 .wrapping_neg()

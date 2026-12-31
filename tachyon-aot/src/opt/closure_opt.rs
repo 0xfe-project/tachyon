@@ -126,9 +126,7 @@ fn collect_local_closures(
         match &s.kind {
             StmtKind::AssignLocal { local, value } => {
                 *assign_count.entry(*local).or_insert(0) += 1;
-                if let ExprKind::MakeClosure {
-                    func, captures, ..
-                } = &value.kind
+                if let ExprKind::MakeClosure { func, captures, .. } = &value.kind
                     && captures.is_empty()
                 {
                     single_target.insert(*local, *func);
@@ -198,10 +196,10 @@ fn devirt_stmts(stmts: &mut [Stmt], devirt: &HashMap<LocalId, (FuncId, ValType)>
             | StmtKind::AssignUpvalue { value: e, .. }
             | StmtKind::Throw { value: e, .. }
             | StmtKind::Suspend { value: e, .. } => devirt_expr(e, devirt),
-        StmtKind::SoaSet { index, value, .. } => {
-            devirt_expr(index, devirt);
-            devirt_expr(value, devirt);
-        }
+            StmtKind::SoaSet { index, value, .. } => {
+                devirt_expr(index, devirt);
+                devirt_expr(value, devirt);
+            }
             StmtKind::PropSet {
                 object, key, value, ..
             } => {
@@ -385,7 +383,11 @@ fn devirt_expr(expr: &mut Expr, devirt: &HashMap<LocalId, (FuncId, ValType)>) {
             ..
         } => {
             devirt_expr(array, devirt);
-            for c in filter_caps.iter_mut().chain(map_caps.iter_mut()).chain(reduce_caps.iter_mut()) {
+            for c in filter_caps
+                .iter_mut()
+                .chain(map_caps.iter_mut())
+                .chain(reduce_caps.iter_mut())
+            {
                 devirt_expr(c, devirt);
             }
             devirt_expr(init, devirt);

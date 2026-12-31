@@ -109,22 +109,24 @@ pub(crate) fn compile_for_core(
         use crate::engine::code::function::metadata::{ClosureSource, ClosureVariableName};
         use crate::engine::value::PrimitiveValue;
         for variable in script.closure_variables() {
-            if variable.source == ClosureSource::GlobalDeclaration && !variable.is_lexical {
-                if let ClosureVariableName::Constant(idx) = variable.name
-                    && let Some(PrimitiveValue::String(name)) =
-                        script.constants().get(idx as usize).and_then(|c| c.as_primitive())
+            if variable.source == ClosureSource::GlobalDeclaration
+                && !variable.is_lexical
+                && let ClosureVariableName::Constant(idx) = variable.name
+                && let Some(PrimitiveValue::String(name)) = script
+                    .constants()
+                    .get(idx as usize)
+                    .and_then(|c| c.as_primitive())
+            {
+                let name_str = name.to_utf8_lossy();
+                if request
+                    .direct_eval_lexicals
+                    .iter()
+                    .any(|lex| lex.as_ref() == name_str.as_str())
                 {
-                    let name_str = name.to_utf8_lossy();
-                    if request
-                        .direct_eval_lexicals
-                        .iter()
-                        .any(|lex| lex.as_ref() == name_str.as_str())
-                    {
-                        return Err(CompileError::new(
-                            tachyon_core::ErrorKind::Syntax,
-                            format!("invalid redefinition of lexical identifier '{name_str}'"),
-                        ));
-                    }
+                    return Err(CompileError::new(
+                        tachyon_core::ErrorKind::Syntax,
+                        format!("invalid redefinition of lexical identifier '{name_str}'"),
+                    ));
                 }
             }
         }

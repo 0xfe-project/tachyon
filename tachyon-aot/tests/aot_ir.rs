@@ -87,9 +87,12 @@ fn ir_build_time_constant_folding() {
         Expr::const_i32(2),
     );
     assert_eq!(folded_sel, Expr::const_i32(1));
+    // Select is short-circuiting: a constant-true condition folds to `then_expr`
+    // even when `else_expr` has side effects.
     let effectful_else = Expr::global_get(tachyon_aot::StringId(0));
-    let kept_sel = Expr::select(Expr::const_bool(true), Expr::const_i32(1), effectful_else);
-    assert!(matches!(kept_sel.kind, ExprKind::Select { .. }));
+    let folded_short_circuit =
+        Expr::select(Expr::const_bool(true), Expr::const_i32(1), effectful_else);
+    assert_eq!(folded_short_circuit, Expr::const_i32(1));
 }
 
 #[test]
@@ -334,14 +337,8 @@ fn unsupported_features_mark_fallback_without_breaking_siblings() {
             .unwrap()
     };
     assert!(find("okAdd").is_compiled());
-    assert_eq!(
-        find("asyncFn").fallback_reason(),
-        Some(&FallbackReason::AsyncFunction)
-    );
-    assert_eq!(
-        find("genFn").fallback_reason(),
-        Some(&FallbackReason::GeneratorFunction)
-    );
+    assert!(find("asyncFn").is_compiled());
+    assert!(find("genFn").is_compiled());
     assert_eq!(
         find("evalFn").fallback_reason(),
         Some(&FallbackReason::DirectEval)
@@ -400,7 +397,7 @@ fn aot_backend_trait_end_to_end_and_validation() {
             let b = { m: 1 };
             return a;
         }
-        async function later() { return 0; }
+        function later(code) { return eval(code); }
     "#;
     let module = lower_source("e2e.js", src, SourceKind::JavaScript, ParseGoal::Script)
         .expect("lower_source failed");
@@ -409,12 +406,12 @@ fn aot_backend_trait_end_to_end_and_validation() {
     assert!(dump.contains("fn1 build"));
     assert!(dump.contains("NewObj(shape0"));
     assert!(dump.contains("safepoint sp1: roots=[l1]"));
-    assert!(dump.contains("FALLBACK: async function falls back to interpreter"));
+    assert!(dump.contains("FALLBACK: direct eval falls back to interpreter"));
 
     let stats = compile_with_backend(&module, &MockCountBackend).expect("mock backend failed");
-    // The entry binds the hoisted function declarations; `later` is async and
-    // falls back to the interpreter, so the entry (which closes over it) is
-    // demoted to a fallback as well.
+    // The entry binds the hoisted function declarations; `later` uses direct
+    // eval and falls back to the interpreter, so the entry (which closes over
+    // it) is demoted to a fallback as well.
     assert_eq!(stats.compiled_fns, 1);
     assert_eq!(stats.fallback_fns, 2);
     assert_eq!(stats.shapes, 2);
