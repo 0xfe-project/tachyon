@@ -401,7 +401,11 @@ pub(super) fn collect_referenced_globals_expr(
             ..
         } => {
             collect_referenced_globals_expr(array, strings, out);
-            for c in filter_caps.iter().chain(map_caps.iter()).chain(reduce_caps.iter()) {
+            for c in filter_caps
+                .iter()
+                .chain(map_caps.iter())
+                .chain(reduce_caps.iter())
+            {
                 collect_referenced_globals_expr(c, strings, out);
             }
             collect_referenced_globals_expr(init, strings, out);
@@ -490,4 +494,3 @@ pub(super) fn as_bool_expr(expr: Expr) -> Expr {
         _ => expr,
     }
 }
-

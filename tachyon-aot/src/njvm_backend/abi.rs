@@ -149,7 +149,13 @@ impl ModuleBuilder {
             aot_entry_sig: 0,
         };
         b.aot_entry_sig = b.intern_sig(
-            vec![AbiType::Ptr, AbiType::U64, AbiType::Ptr, AbiType::U64, AbiType::Ptr],
+            vec![
+                AbiType::Ptr,
+                AbiType::U64,
+                AbiType::Ptr,
+                AbiType::U64,
+                AbiType::Ptr,
+            ],
             AbiType::I32,
         );
         b
@@ -191,7 +197,7 @@ impl ModuleBuilder {
 
     /// Declares or retrieves a per-call stack frame reservation symbol `__wcc_frame_<size>`.
     pub(super) fn intern_frame_global(&mut self, size: u32) -> u32 {
-        debug_assert!(size > 0 && size % 16 == 0);
+        debug_assert!(size > 0 && size.is_multiple_of(16));
         let name = format!("__wcc_frame_{size}");
         if let Some(&id) = self.extern_global_map.get(&name) {
             return id;
@@ -658,11 +664,7 @@ impl ModuleBuilder {
     }
 
     pub(super) fn fn_take_exception(&mut self) -> u32 {
-        self.intern_extern_fn(
-            "tachyon_take_exception",
-            vec![AbiType::Ptr],
-            AbiType::U64,
-        )
+        self.intern_extern_fn("tachyon_take_exception", vec![AbiType::Ptr], AbiType::U64)
     }
 
     pub(super) fn fn_array_push1(&mut self) -> u32 {

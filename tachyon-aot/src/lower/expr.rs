@@ -564,7 +564,8 @@ impl FnLowerer {
             && let Some(&(fid, ret_ty)) = m.named_funcs.get(ident.name.as_str())
             && !matches!(
                 m.module.functions[fid.0 as usize].coroutine,
-                crate::module::CoroutineKind::Generator | crate::module::CoroutineKind::AsyncGenerator
+                crate::module::CoroutineKind::Generator
+                    | crate::module::CoroutineKind::AsyncGenerator
             )
         {
             return Ok(Expr::call_direct(fid, args, ret_ty));
@@ -652,5 +653,4 @@ impl FnLowerer {
             .collect();
         Ok(Expr::call_dynamic(callee, None, boxed_args, true))
     }
-
 }

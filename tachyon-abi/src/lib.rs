@@ -27,9 +27,8 @@ use tachyon::engine::api::core::{CliHelpers, EvalOptions, Runtime};
 
 pub mod image_loader;
 pub use image_loader::{
-    IMAGE_MAGIC, MappedImage, TRAILER_MAGIC, load_and_run_image_with_runtime,
-    load_embedded_image, load_embedded_image_from_path, resolve_extern_symbol, run_image,
-    run_image_with_runtime,
+    IMAGE_MAGIC, MappedImage, TRAILER_MAGIC, load_and_run_image_with_runtime, load_embedded_image,
+    load_embedded_image_from_path, resolve_extern_symbol, run_image, run_image_with_runtime,
 };
 
 /// Status returned by `tachyon_abi_v1` runtime helpers and AOT entry points.
@@ -1277,7 +1276,9 @@ pub extern "C" fn tachyon_make_coro_closure(
     } else {
         None
     };
-    let res = cx.native_mut().new_aot_coro_closure(kind, entry_fn, env_obj);
+    let res = cx
+        .native_mut()
+        .new_aot_coro_closure(kind, entry_fn, env_obj);
     cx.root_truncate(mark);
     match res {
         Ok(obj) => {
@@ -1312,10 +1313,13 @@ pub extern "C" fn tachyon_coro_create(
         &[]
     };
     let callee = cx.callee();
-    match cx
-        .native_mut()
-        .create_aot_coroutine(kind, callee, resume, slot_count as usize, init_slice)
-    {
+    match cx.native_mut().create_aot_coroutine(
+        kind,
+        callee,
+        resume,
+        slot_count as usize,
+        init_slice,
+    ) {
         Ok(val) => {
             if !out_val.is_null() {
                 unsafe { *out_val = val.bits() };
@@ -1563,17 +1567,22 @@ pub extern "C" fn tachyon_add(
     // Fast path: int32 or integral f64 + "" -> direct ASCII OneByte allocation (skips ToPrimitive + concat)
     let int_and_empty = if let Some(s) = right.as_string() {
         left.as_int32()
-            .or_else(|| left.as_f64().and_then(|d| {
-                let i = d as i32;
-                (f64::from(i) == d && !(i == 0 && d.is_sign_negative())).then_some(i)
-            }))
+            .or_else(|| {
+                left.as_f64().and_then(|d| {
+                    let i = d as i32;
+                    (f64::from(i) == d && !(i == 0 && d.is_sign_negative())).then_some(i)
+                })
+            })
             .map(|i| (i, s))
     } else if let Some(s) = left.as_string() {
-        right.as_int32()
-            .or_else(|| right.as_f64().and_then(|d| {
-                let i = d as i32;
-                (f64::from(i) == d && !(i == 0 && d.is_sign_negative())).then_some(i)
-            }))
+        right
+            .as_int32()
+            .or_else(|| {
+                right.as_f64().and_then(|d| {
+                    let i = d as i32;
+                    (f64::from(i) == d && !(i == 0 && d.is_sign_negative())).then_some(i)
+                })
+            })
             .map(|i| (i, s))
     } else {
         None
@@ -1781,19 +1790,13 @@ pub(crate) fn with_injected_host_runtime<R>(runtime: &Runtime, f: impl FnOnce() 
             });
         }
     }
-    let prev = INJECTED_HOST_RUNTIME.with(|slot| {
-        slot.borrow_mut().replace(runtime.clone())
-    });
+    let prev = INJECTED_HOST_RUNTIME.with(|slot| slot.borrow_mut().replace(runtime.clone()));
     let _guard = ResetGuard(prev);
     f()
 }
 
 fn take_injected_host_runtime() -> Option<Runtime> {
-    INJECTED_HOST_RUNTIME.with(|slot| {
-        slot.borrow()
-            .as_ref()
-            .cloned()
-    })
+    INJECTED_HOST_RUNTIME.with(|slot| slot.borrow().as_ref().cloned())
 }
 
 struct StandaloneRuntime {
@@ -1873,7 +1876,10 @@ pub extern "C" fn tachyon_gpu_register_metal(
     };
     let name_bytes = unsafe { slice::from_raw_parts(name_ptr, name_len) };
     let msl_bytes = unsafe { slice::from_raw_parts(msl_ptr, msl_len) };
-    if let (Ok(name), Ok(msl)) = (core::str::from_utf8(name_bytes), core::str::from_utf8(msl_bytes)) {
+    if let (Ok(name), Ok(msl)) = (
+        core::str::from_utf8(name_bytes),
+        core::str::from_utf8(msl_bytes),
+    ) {
         gpu.attach_precompiled_metal(name, msl.to_owned());
     }
 }
@@ -1923,6 +1929,7 @@ impl tachyon_core::host::Host for StdHost {
 /// The AOT-only runtime: `tachyon_core` with no compiler attached. A program
 /// with no fallback functions links only this runtime, so the linker drops
 /// the front end, the compiler and the interpreter support modules.
+#[allow(clippy::large_enum_variant)]
 enum SlimRuntime {
     Slim(tachyon_core::Runtime),
     Host(Runtime),
@@ -2111,7 +2118,8 @@ pub extern "C" fn tachyon_rt_run_main(
                 })
                 .collect();
             let _ = rt.with_core_mut(|core| {
-                let mut candidates: Vec<(tachyon_core::CodeUnitId, alloc::string::String)> = Vec::new();
+                let mut candidates: Vec<(tachyon_core::CodeUnitId, alloc::string::String)> =
+                    Vec::new();
                 for (unit_id, unit) in core.units().all() {
                     if (unit_id.index() as usize) < units_before {
                         continue;
@@ -2130,11 +2138,16 @@ pub extern "C" fn tachyon_rt_run_main(
                 let mut matched: Vec<(tachyon_core::CodeUnitId, AotEntry)> = Vec::new();
                 for (unit_id, unit_name) in &candidates {
                     let unit_count = candidates.iter().filter(|(_, n)| n == unit_name).count();
-                    let pair_count = pairs.iter().filter(|(n, _)| *n == unit_name.as_str()).count();
-                    if unit_count == 1 && pair_count == 1 {
-                        if let Some((_, aot_entry)) = pairs.iter().find(|(n, _)| *n == unit_name.as_str()) {
-                            matched.push((*unit_id, *aot_entry));
-                        }
+                    let pair_count = pairs
+                        .iter()
+                        .filter(|(n, _)| *n == unit_name.as_str())
+                        .count();
+                    if unit_count == 1
+                        && pair_count == 1
+                        && let Some((_, aot_entry)) =
+                            pairs.iter().find(|(n, _)| *n == unit_name.as_str())
+                    {
+                        matched.push((*unit_id, *aot_entry));
                     }
                 }
                 for (unit_id, aot_entry) in matched {
@@ -2149,17 +2162,16 @@ pub extern "C" fn tachyon_rt_run_main(
         match ctx.execute_module(compiled) {
             Ok(val) => {
                 let _ = holder.rt.run_jobs();
-                if let Some(obj) = val.as_object() {
-                    if let Ok(Some(snap)) = holder.rt.promise_snapshot(obj) {
-                        if snap.state() == tachyon::engine::api::core::PromiseState::Rejected {
-                            let msg = holder
-                                .rt
-                                .print_value(snap.result())
-                                .unwrap_or_else(|_| "<rejected>".into());
-                            eprintln!("Uncaught {msg}");
-                            return 1;
-                        }
-                    }
+                if let Some(obj) = val.as_object()
+                    && let Ok(Some(snap)) = holder.rt.promise_snapshot(obj)
+                    && snap.state() == tachyon::engine::api::core::PromiseState::Rejected
+                {
+                    let msg = holder
+                        .rt
+                        .print_value(snap.result())
+                        .unwrap_or_else(|_| "<rejected>".into());
+                    eprintln!("Uncaught {msg}");
+                    return 1;
                 }
                 if !out_val.is_null() {
                     unsafe { *out_val = api_value_to_bits(&holder.rt, &val) };
@@ -2262,7 +2274,7 @@ pub extern "C" fn tachyon_js_round(x: f64) -> f64 {
     if x.is_nan() || x.is_infinite() || x == 0.0 || x.abs() >= 4_503_599_627_370_496.0 {
         return x;
     }
-    if x < 0.0 && x >= -0.5 {
+    if (-0.5..0.0).contains(&x) {
         return -0.0;
     }
     if x > 0.0 && x < 0.5 {
@@ -2425,7 +2437,10 @@ pub extern "C" fn tachyon_import_module_raw(
             Err(_) => {
                 let err = cx
                     .native_mut()
-                    .new_error(tachyon_core::ErrorKind::Type, "invalid UTF-8 module specifier")
+                    .new_error(
+                        tachyon_core::ErrorKind::Type,
+                        "invalid UTF-8 module specifier",
+                    )
                     .unwrap_or(Value::UNDEFINED);
                 cx.set_exception(err);
                 return TachyonAbiStatus::Threw;
@@ -2491,7 +2506,11 @@ pub extern "C" fn tachyon_soa_grow(b: *mut TachyonSoaBuf) {
         return;
     }
     let b = unsafe { &mut *b };
-    let new_cap = if b.cap == 0 { 256u32 } else { b.cap.saturating_mul(2) };
+    let new_cap = if b.cap == 0 {
+        256u32
+    } else {
+        b.cap.saturating_mul(2)
+    };
     let total = (new_cap as usize) * (b.fields as usize);
     let layout = core::alloc::Layout::array::<f64>(total).expect("soa layout");
     let nd = unsafe { alloc::alloc::alloc(layout).cast::<f64>() };
@@ -2590,8 +2609,10 @@ pub extern "C" fn tachyon_i32_dec_char_code_at(
     let phdr = unsafe { &*hv.objects_ptr.add(hv.str_proto_id as usize) };
     if phdr.slots_log == 0xFF
         || hv.str_char_code_at_slot >= (1u32 << phdr.slots_log)
-        || unsafe { *hv.values_ptr.add((phdr.slots_start + hv.str_char_code_at_slot) as usize) }
-            != hv.str_char_code_at_fn
+        || unsafe {
+            *hv.values_ptr
+                .add((phdr.slots_start + hv.str_char_code_at_slot) as usize)
+        } != hv.str_char_code_at_fn
     {
         return false;
     }

@@ -117,7 +117,10 @@ fn run_native_aot(case_name: &str, source: &str, source_kind: SourceKind) -> (bo
     )
     .unwrap_or_else(|e| panic!("native build failed for {case_name}: {e}"));
 
-    assert!(!artifact.njvm_output.object_bytes.is_empty(), "expected non-empty NjvmBackendOutput");
+    assert!(
+        !artifact.njvm_output.object_bytes.is_empty(),
+        "expected non-empty NjvmBackendOutput"
+    );
 
     let run = Command::new(&artifact.executable)
         .output()
@@ -157,8 +160,12 @@ fn njvm_backend_emits_valid_object_bytes() {
         }
     "#;
     let module = lower_source("flags.ts", src, SourceKind::TypeScript, ParseGoal::Script).unwrap();
-    let out = compile_with_backend(&module, &NjvmBackend::new(NjvmBackendConfig::default())).unwrap();
-    assert!(out.object_bytes.len() > 64, "expected non-empty ELF/Mach-O/COFF object");
+    let out =
+        compile_with_backend(&module, &NjvmBackend::new(NjvmBackendConfig::default())).unwrap();
+    assert!(
+        out.object_bytes.len() > 64,
+        "expected non-empty ELF/Mach-O/COFF object"
+    );
     assert_eq!(out.compiled_functions, 2);
 }
 
@@ -645,7 +652,13 @@ fn diff_logical_short_circuit() {
         console.log(checkValue());
         console.log(checkControlFlow());
     "#;
-    let module = lower_source("logical_sc.js", src, SourceKind::JavaScript, ParseGoal::Script).unwrap();
+    let module = lower_source(
+        "logical_sc.js",
+        src,
+        SourceKind::JavaScript,
+        ParseGoal::Script,
+    )
+    .unwrap();
     assert!(
         module.functions.iter().all(|f| f.is_compiled()),
         "expected logical short-circuit functions to compile natively without fallback"

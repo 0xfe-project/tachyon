@@ -277,6 +277,7 @@ impl<'source> Parser<'source> {
         filename: JsString,
         context: RootCompileContext,
     ) -> Result<FunctionTree<'source>, Error> {
+        crate::engine::compiler::stack_guard::check_parser_stack_budget(source)?;
         let goal = match &context {
             RootCompileContext::Script => tachyon_frontend::ParseGoal::Script,
             RootCompileContext::Module => tachyon_frontend::ParseGoal::Module,

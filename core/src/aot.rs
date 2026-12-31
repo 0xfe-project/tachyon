@@ -304,12 +304,7 @@ impl AotHeapViewCell {
     }
 
     #[inline]
-    pub(crate) fn set_str_char_code_at_cache(
-        &self,
-        str_proto_id: u32,
-        slot: u32,
-        fn_bits: u64,
-    ) {
+    pub(crate) fn set_str_char_code_at_cache(&self, str_proto_id: u32, slot: u32, fn_bits: u64) {
         unsafe {
             let v = &mut *self.view.get();
             v.str_proto_id = str_proto_id;

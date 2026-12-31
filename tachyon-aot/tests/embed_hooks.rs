@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use codegen_core::OptimizationLevel;
 use tachyon::engine::api::core::{
-    CliHelpers, FunctionOptions, Host, ModuleImportAttributes, ModuleLoader, ModuleScope,
-    JsString, ModuleSource, Runtime, RuntimeOptions, Scope, Stream, Value,
+    CliHelpers, FunctionOptions, Host, JsString, ModuleImportAttributes, ModuleLoader, ModuleScope,
+    ModuleSource, Runtime, RuntimeOptions, Scope, Stream, Value,
 };
 use tachyon_aot::{ParseGoal, SourceKind, compile_source_to_image};
 
@@ -38,7 +38,9 @@ impl ModuleLoader for MapLoader {
         _attributes: &ModuleImportAttributes,
     ) -> Result<ModuleSource, Value> {
         if name == "virtual:dyn" {
-            return Ok(ModuleSource::source(b"export const answer = 42; export function mul(a, b) { return a * b; }".to_vec()));
+            return Ok(ModuleSource::source(
+                b"export const answer = 42; export function mul(a, b) { return a * b; }".to_vec(),
+            ));
         }
         Err(Value::Undefined)
     }
@@ -59,9 +61,14 @@ fn make_host_runtime() -> (Runtime, Arc<Mutex<Vec<u8>>>) {
         .expect("install_tachyon_helpers");
 
     let greet_fn = ctx
-        .new_function(FunctionOptions::new("greet"), |_scope: &mut Scope<'_>, name: String| {
-            Ok(Value::String(JsString::try_from_utf8(&format!("hello:{name}")).unwrap()))
-        })
+        .new_function(
+            FunctionOptions::new("greet"),
+            |_scope: &mut Scope<'_>, name: String| {
+                Ok(Value::String(
+                    JsString::try_from_utf8(&format!("hello:{name}")).unwrap(),
+                ))
+            },
+        )
         .expect("new_function greet");
     let greet_val = Value::Object(greet_fn.into_object());
     // Verify !Send RAII PersistentHandle keeps the value rooted across GC
@@ -104,8 +111,8 @@ run();
     .expect("compile_source_to_image");
 
     let (rt, stdout) = make_host_runtime();
-    let (rc, _mapped) = tachyon_abi::run_image_with_runtime(&image_bytes, &rt)
-        .expect("run_image_with_runtime");
+    let (rc, _mapped) =
+        tachyon_abi::run_image_with_runtime(&image_bytes, &rt).expect("run_image_with_runtime");
     rt.run_jobs().expect("run_jobs");
     assert_eq!(rc, 0);
     let out = String::from_utf8_lossy(&stdout.lock().unwrap()).into_owned();
@@ -138,11 +145,14 @@ print(fallbackWithEval());
         0,
     )
     .expect("compile_source_to_image");
-    assert!(out_info.uses_hybrid_fallback, "expected eval() to trigger hybrid fallback");
+    assert!(
+        out_info.uses_hybrid_fallback,
+        "expected eval() to trigger hybrid fallback"
+    );
 
     let (rt, stdout) = make_host_runtime();
-    let (rc, _mapped) = tachyon_abi::run_image_with_runtime(&image_bytes, &rt)
-        .expect("run_image_with_runtime");
+    let (rc, _mapped) =
+        tachyon_abi::run_image_with_runtime(&image_bytes, &rt).expect("run_image_with_runtime");
     rt.run_jobs().expect("run_jobs");
     assert_eq!(rc, 0);
     let out = String::from_utf8_lossy(&stdout.lock().unwrap()).into_owned();
@@ -169,8 +179,8 @@ print(a.length + "," + b.length + "," + c.length);
     .expect("compile_source_to_image");
 
     let (rt, stdout) = make_host_runtime();
-    let (rc, _mapped) = tachyon_abi::run_image_with_runtime(&image_bytes, &rt)
-        .expect("run_image_with_runtime");
+    let (rc, _mapped) =
+        tachyon_abi::run_image_with_runtime(&image_bytes, &rt).expect("run_image_with_runtime");
     rt.run_jobs().expect("run_jobs");
     assert_eq!(rc, 0);
     let out = String::from_utf8_lossy(&stdout.lock().unwrap()).into_owned();
@@ -197,8 +207,8 @@ export {};
     assert!(out_info.uses_hybrid_fallback);
 
     let (rt, stdout) = make_host_runtime();
-    let (rc, _mapped) = tachyon_abi::run_image_with_runtime(&image_bytes, &rt)
-        .expect("run_image_with_runtime");
+    let (rc, _mapped) =
+        tachyon_abi::run_image_with_runtime(&image_bytes, &rt).expect("run_image_with_runtime");
     rt.run_jobs().expect("run_jobs");
     assert_eq!(rc, 0);
     let out = String::from_utf8_lossy(&stdout.lock().unwrap()).into_owned();
@@ -227,8 +237,8 @@ export {};
     assert!(out_info.uses_hybrid_fallback);
 
     let (rt, stdout) = make_host_runtime();
-    let (rc, _mapped) = tachyon_abi::run_image_with_runtime(&image_bytes, &rt)
-        .expect("run_image_with_runtime");
+    let (rc, _mapped) =
+        tachyon_abi::run_image_with_runtime(&image_bytes, &rt).expect("run_image_with_runtime");
     rt.run_jobs().expect("run_jobs");
     assert_eq!(rc, 0);
     let out = String::from_utf8_lossy(&stdout.lock().unwrap()).into_owned();

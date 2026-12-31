@@ -21,9 +21,9 @@ use codegen_core::{OptimizationLevel, TargetSpec};
 use njvm_ir::{Export, ExportKind, Expr as NExpr, MemType, Op, TargetLayout, Type};
 
 use crate::backend::AotBackend;
+use crate::helpers::stmts_use_this;
 use crate::ir::{LabelId, LocalId, ShapeDescId, SoaId, StringId, ValType};
 use crate::module::{AotFunction, AotModule, FunctionLowering};
-use crate::helpers::stmts_use_this;
 
 use abi::{
     ModuleBuilder, PROP_IC_SIZE, ROOT_FRAME_COUNT, ROOT_FRAME_SIZE, SHAPE_NONE, SOA_BUF_SIZE,
@@ -31,8 +31,8 @@ use abi::{
     VAL_UNDEFINED, val_type_to_njvm,
 };
 use ir_helpers::{
-    FnBuilder, bin, box_i32_expr, box_u32_expr, c_f64, c_i32, c_null, c_u32, c_u64,
-    call_c_op, conv, lget, lset, ptr_add_const, store,
+    FnBuilder, bin, box_i32_expr, box_u32_expr, c_f64, c_i32, c_null, c_u32, c_u64, call_c_op,
+    conv, lget, lset, ptr_add_const, store,
 };
 
 /// Precompiled GPU kernel payload embedded into an AOT image's `.rodata`.
@@ -362,7 +362,10 @@ impl<'a> FnCtx<'a> {
     }
 
     #[allow(dead_code)]
-    pub(in crate::njvm_backend) fn find_break(&self, label: Option<LabelId>) -> Option<njvm_ir::LabelId> {
+    pub(in crate::njvm_backend) fn find_break(
+        &self,
+        label: Option<LabelId>,
+    ) -> Option<njvm_ir::LabelId> {
         match label {
             None => self.break_targets.last().map(|(_, l)| *l),
             Some(target) => self
@@ -375,7 +378,10 @@ impl<'a> FnCtx<'a> {
     }
 
     #[allow(dead_code)]
-    pub(in crate::njvm_backend) fn find_continue(&self, label: Option<LabelId>) -> Option<njvm_ir::LabelId> {
+    pub(in crate::njvm_backend) fn find_continue(
+        &self,
+        label: Option<LabelId>,
+    ) -> Option<njvm_ir::LabelId> {
         match label {
             None => self.continue_targets.last().map(|(_, l)| *l),
             Some(target) => self
@@ -402,7 +408,12 @@ impl<'a> FnCtx<'a> {
     }
 
     /// Writes an NJVM `Expr` into an IR local.
-    pub(in crate::njvm_backend) fn write_local(&self, fb: &mut FnBuilder, lid: LocalId, val: NExpr) {
+    pub(in crate::njvm_backend) fn write_local(
+        &self,
+        fb: &mut FnBuilder,
+        lid: LocalId,
+        val: NExpr,
+    ) {
         if let Some(&slot) = self.jsval_root_slots.get(&lid) {
             let slots_off = self.root_slots_off.expect("root_slots_off");
             fb.emit(store(
@@ -432,9 +443,15 @@ impl<'a> FnCtx<'a> {
     }
 
     /// Pushes temporary `JsVal` expressions into the shadow root frame across a safepoint.
-    pub(in crate::njvm_backend) fn push_temp_roots(&mut self, fb: &mut FnBuilder, vals: &[NExpr]) -> u32 {
+    pub(in crate::njvm_backend) fn push_temp_roots(
+        &mut self,
+        fb: &mut FnBuilder,
+        vals: &[NExpr],
+    ) -> u32 {
         let saved = self.active_temp_roots;
-        if vals.is_empty() && !(self.lazy_shadow_frame && saved == 0 && self.lazy_shadow_param.is_some()) {
+        if vals.is_empty()
+            && !(self.lazy_shadow_frame && saved == 0 && self.lazy_shadow_param.is_some())
+        {
             return saved;
         }
         let Some(slots_off) = self.root_slots_off else {
@@ -443,16 +460,17 @@ impl<'a> FnCtx<'a> {
         let Some(frame_off) = self.root_frame_off else {
             return saved;
         };
-        if self.lazy_shadow_frame && saved == 0 {
-            if let Some(p_local) = self.lazy_shadow_param {
-                fb.emit(store(
-                    MemType::I64,
-                    fb.frame_ptr(slots_off),
-                    lget(p_local),
-                    0,
-                    8,
-                ));
-            }
+        if self.lazy_shadow_frame
+            && saved == 0
+            && let Some(p_local) = self.lazy_shadow_param
+        {
+            fb.emit(store(
+                MemType::I64,
+                fb.frame_ptr(slots_off),
+                lget(p_local),
+                0,
+                8,
+            ));
         }
         for v in vals {
             let slot = self.fixed_root_slots + self.active_temp_roots;
@@ -560,8 +578,7 @@ impl<'a> NjvmEmitter<'a> {
             let off = 8 + i * 4;
             bytes[off..off + 4].copy_from_slice(&SHAPE_NONE.to_le_bytes());
         }
-        self.mb
-            .add_data(format!("__tachyon_ic_{id}"), &bytes, 8)
+        self.mb.add_data(format!("__tachyon_ic_{id}"), &bytes, 8)
     }
 
     #[allow(dead_code)]
@@ -722,9 +739,7 @@ impl<'a> NjvmEmitter<'a> {
                 &SHAPE_NONE.to_le_bytes(),
                 4,
             );
-            let shape_epoch_gid =
-                self.mb
-                    .add_bss(format!("__tachyon_shape_epoch_{i}"), 4, 4);
+            let shape_epoch_gid = self.mb.add_bss(format!("__tachyon_shape_epoch_{i}"), 4, 4);
             self.shapes.push(ShapeGlobals {
                 keys_count: shape.keys.len(),
                 shape_cache_gid,
@@ -786,7 +801,14 @@ impl<'a> NjvmEmitter<'a> {
 
     fn build_coro_resume_placeholder(&self) -> njvm_ir::Function {
         njvm_ir::Function {
-            params: vec![Type::Ptr, Type::Ptr, Type::U64, Type::U32, Type::Ptr, Type::Ptr],
+            params: vec![
+                Type::Ptr,
+                Type::Ptr,
+                Type::U64,
+                Type::U32,
+                Type::Ptr,
+                Type::Ptr,
+            ],
             results: vec![Type::I32],
             locals: Vec::new(),
             body: vec![Op::Return {
@@ -825,7 +847,13 @@ impl<'a> NjvmEmitter<'a> {
         let init_buf_off = fb.alloc_frame_slot((init_count * 8) as u32, 8);
         let scratch_out_off = fb.alloc_frame_slot(8, 8);
 
-        fb.emit(store(MemType::I64, fb.frame_ptr(init_buf_off), lget(1), 0, 8));
+        fb.emit(store(
+            MemType::I64,
+            fb.frame_ptr(init_buf_off),
+            lget(1),
+            0,
+            8,
+        ));
         for (i, &pid) in func.params.iter().enumerate() {
             let decl = &func.locals[pid.0 as usize];
             let p_idx = param_local_map[&pid];
@@ -881,7 +909,14 @@ impl<'a> NjvmEmitter<'a> {
             return Ok(self.build_coro_resume_placeholder());
         };
 
-        let params = vec![Type::Ptr, Type::Ptr, Type::U64, Type::U32, Type::Ptr, Type::Ptr];
+        let params = vec![
+            Type::Ptr,
+            Type::Ptr,
+            Type::U64,
+            Type::U32,
+            Type::Ptr,
+            Type::Ptr,
+        ];
         let mut fb = FnBuilder::new(params, vec![Type::I32]);
         let cx_local = 0u32;
         let slots_ptr_local = 1u32;
@@ -902,7 +937,8 @@ impl<'a> NjvmEmitter<'a> {
         let mut next_root_slot = 0u32;
         let input_root_slot = next_root_slot;
         next_root_slot += 1;
-        let this_root_slot = Some(next_root_slot);
+        let this_root_slot_idx = next_root_slot;
+        let this_root_slot = Some(this_root_slot_idx);
         next_root_slot += 1;
 
         for (i, decl) in func.locals.iter().enumerate() {
@@ -917,8 +953,10 @@ impl<'a> NjvmEmitter<'a> {
         }
         let fixed_root_slots = next_root_slot;
         let total_root_capacity = fixed_root_slots + 32;
-        let root_frame_off = Some(fb.alloc_frame_slot(ROOT_FRAME_SIZE, 8));
-        let root_slots_off = Some(fb.alloc_frame_slot(total_root_capacity * 8, 8));
+        let f_off = fb.alloc_frame_slot(ROOT_FRAME_SIZE, 8);
+        let s_off = fb.alloc_frame_slot(total_root_capacity * 8, 8);
+        let root_frame_off = Some(f_off);
+        let root_slots_off = Some(s_off);
 
         let scratch_u64_off = fb.alloc_frame_slot(8, 8);
         let scratch_f64_off = fb.alloc_frame_slot(8, 8);
@@ -938,11 +976,21 @@ impl<'a> NjvmEmitter<'a> {
         fb.emit(lset(ret_val_local, c_u64(VAL_UNDEFINED)));
         fb.emit(lset(out_kind_local, c_u32(0)));
 
-        let s_off = root_slots_off.unwrap();
-        let f_off = root_frame_off.unwrap();
-        fb.emit(store(MemType::I64, fb.frame_ptr(s_off + input_root_slot * 8), lget(input_val_local), 0, 8));
+        fb.emit(store(
+            MemType::I64,
+            fb.frame_ptr(s_off + input_root_slot * 8),
+            lget(input_val_local),
+            0,
+            8,
+        ));
         for slot in 1..fixed_root_slots {
-            fb.emit(store(MemType::I64, fb.frame_ptr(s_off + slot * 8), c_u64(VAL_UNDEFINED), 0, 8));
+            fb.emit(store(
+                MemType::I64,
+                fb.frame_ptr(s_off + slot * 8),
+                c_u64(VAL_UNDEFINED),
+                0,
+                8,
+            ));
         }
         fb.emit_shadow_push(cx_local, f_off, s_off, fixed_root_slots);
 
@@ -953,7 +1001,7 @@ impl<'a> NjvmEmitter<'a> {
         ));
         fb.emit(store(
             MemType::I64,
-            fb.frame_ptr(s_off + this_root_slot.unwrap() * 8),
+            fb.frame_ptr(s_off + this_root_slot_idx * 8),
             lget(this_tmp),
             0,
             8,
@@ -984,7 +1032,12 @@ impl<'a> NjvmEmitter<'a> {
                         let not_smi = fb.fresh_label();
                         let done_slot = fb.fresh_label();
                         fb.emit(Op::JmpIf {
-                            cond: bin(njvm_ir::BinaryOp::Ne, lget(raw), c_u64(VAL_UNDEFINED), Type::U64),
+                            cond: bin(
+                                njvm_ir::BinaryOp::Ne,
+                                lget(raw),
+                                c_u64(VAL_UNDEFINED),
+                                Type::U64,
+                            ),
                             target: not_undef,
                         });
                         fb.emit(lset(lidx, default_zero_expr(decl.ty)));
@@ -1000,13 +1053,25 @@ impl<'a> NjvmEmitter<'a> {
                             ),
                             target: not_smi,
                         });
-                        let target_ty = if decl.ty == ValType::I32 { Type::I32 } else { Type::U32 };
+                        let target_ty = if decl.ty == ValType::I32 {
+                            Type::I32
+                        } else {
+                            Type::U32
+                        };
                         fb.emit(lset(lidx, conv(Type::U64, target_ty, lget(raw))));
                         fb.emit(Op::Jmp { target: done_slot });
 
                         fb.emit_label(not_smi);
                         let ftmp = fb.add_local(Type::F64);
-                        this.emit_unbox_f64_helper(fb, cx_local, raw, ftmp, st_local, scratch_f64_off, err_label);
+                        this.emit_unbox_f64_helper(
+                            fb,
+                            cx_local,
+                            raw,
+                            ftmp,
+                            st_local,
+                            scratch_f64_off,
+                            err_label,
+                        );
                         let slow_fn = this.mb.fn_to_i32_slow();
                         if decl.ty == ValType::I32 {
                             fb.emit(call_c_op(slow_fn, vec![lget(ftmp)], Some(lidx)));
@@ -1021,13 +1086,26 @@ impl<'a> NjvmEmitter<'a> {
                         let not_undef = fb.fresh_label();
                         let done_slot = fb.fresh_label();
                         fb.emit(Op::JmpIf {
-                            cond: bin(njvm_ir::BinaryOp::Ne, lget(raw), c_u64(VAL_UNDEFINED), Type::U64),
+                            cond: bin(
+                                njvm_ir::BinaryOp::Ne,
+                                lget(raw),
+                                c_u64(VAL_UNDEFINED),
+                                Type::U64,
+                            ),
                             target: not_undef,
                         });
                         fb.emit(lset(lidx, default_zero_expr(ValType::F64)));
                         fb.emit(Op::Jmp { target: done_slot });
                         fb.emit_label(not_undef);
-                        this.emit_unbox_f64_helper(fb, cx_local, raw, lidx, st_local, scratch_f64_off, err_label);
+                        this.emit_unbox_f64_helper(
+                            fb,
+                            cx_local,
+                            raw,
+                            lidx,
+                            st_local,
+                            scratch_f64_off,
+                            err_label,
+                        );
                         fb.emit_label(done_slot);
                     }
                     _ => {
@@ -1049,7 +1127,12 @@ impl<'a> NjvmEmitter<'a> {
             let reload_lbl = fb.fresh_label();
             state_reload_lbls.push((sid, reload_lbl));
             fb.emit(Op::JmpIf {
-                cond: bin(njvm_ir::BinaryOp::Eq, lget(sm_state_local), c_u32(sid), Type::U32),
+                cond: bin(
+                    njvm_ir::BinaryOp::Eq,
+                    lget(sm_state_local),
+                    c_u32(sid),
+                    Type::U32,
+                ),
                 target: reload_lbl,
             });
         }
@@ -1062,7 +1145,9 @@ impl<'a> NjvmEmitter<'a> {
                     reload_one_local(self, &mut fb, lid);
                 }
             }
-            fb.emit(Op::Jmp { target: resume_labels[&sid] });
+            fb.emit(Op::Jmp {
+                target: resume_labels[&sid],
+            });
         }
 
         fb.emit_label(start_lbl);
@@ -1125,15 +1210,33 @@ impl<'a> NjvmEmitter<'a> {
 
         fb.emit_label(done_label);
         fb.emit_shadow_pop(cx_local, f_off);
-        fb.emit(store(MemType::I32, lget(out_kind_ptr_local), lget(out_kind_local), 0, 4));
-        fb.emit(store(MemType::I64, lget(out_val_ptr_local), lget(ret_val_local), 0, 8));
+        fb.emit(store(
+            MemType::I32,
+            lget(out_kind_ptr_local),
+            lget(out_kind_local),
+            0,
+            4,
+        ));
+        fb.emit(store(
+            MemType::I64,
+            lget(out_val_ptr_local),
+            lget(ret_val_local),
+            0,
+            8,
+        ));
         fb.emit(Op::Return {
             vals: vec![c_i32(STATUS_OK)],
         });
 
         fb.emit_label(err_label);
         fb.emit_shadow_pop(cx_local, f_off);
-        fb.emit(store(MemType::I32, lget(out_kind_ptr_local), c_u32(3), 0, 4));
+        fb.emit(store(
+            MemType::I32,
+            lget(out_kind_ptr_local),
+            c_u32(3),
+            0,
+            4,
+        ));
         fb.emit(Op::Return {
             vals: vec![lget(st_local)],
         });
@@ -1141,7 +1244,10 @@ impl<'a> NjvmEmitter<'a> {
         Ok(fb.finish(&mut self.mb))
     }
 
-    fn emit_direct_function(&mut self, func: &'a AotFunction) -> Result<njvm_ir::Function, NjvmBackendError> {
+    fn emit_direct_function(
+        &mut self,
+        func: &'a AotFunction,
+    ) -> Result<njvm_ir::Function, NjvmBackendError> {
         let FunctionLowering::Compiled { body, safepoints } = &func.lowering else {
             return Ok(self.build_direct_placeholder(func));
         };
@@ -1182,17 +1288,19 @@ impl<'a> NjvmEmitter<'a> {
             .filter(|d| d.ty == ValType::JsVal)
             .collect();
         let uses_this = stmts_use_this(body);
-        let lazy_candidate_param = if !uses_this && jsval_locals.len() <= 1 && func.soa_arrays.is_empty() {
-            match jsval_locals.first() {
-                None => Some(None),
-                Some(d) if d.is_param && !stmts_assign_local(body, d.id) => {
-                    param_local_map.get(&d.id).copied().map(|p_idx| Some((d.id, p_idx)))
+        let lazy_candidate_param =
+            if !uses_this && jsval_locals.len() <= 1 && func.soa_arrays.is_empty() {
+                match jsval_locals.first() {
+                    None => Some(None),
+                    Some(d) if d.is_param && !stmts_assign_local(body, d.id) => param_local_map
+                        .get(&d.id)
+                        .copied()
+                        .map(|p_idx| Some((d.id, p_idx))),
+                    _ => None,
                 }
-                _ => None,
-            }
-        } else {
-            None
-        };
+            } else {
+                None
+            };
         let lazy_shadow_frame = lazy_candidate_param.is_some() && stmts_are_cold_gc_only(body);
         let lazy_shadow_param = if lazy_shadow_frame {
             lazy_candidate_param.flatten().map(|(_, p_idx)| p_idx)
@@ -1285,18 +1393,17 @@ impl<'a> NjvmEmitter<'a> {
 
         // Initialize scalar non-param locals to zero
         for decl in &func.locals {
-            if !decl.is_param && decl.ty != ValType::JsVal {
-                if let Some(&lidx) = scalar_locals.get(&decl.id) {
-                    fb.emit(lset(lidx, default_zero_expr(decl.ty)));
-                }
+            if !decl.is_param
+                && decl.ty != ValType::JsVal
+                && let Some(&lidx) = scalar_locals.get(&decl.id)
+            {
+                fb.emit(lset(lidx, default_zero_expr(decl.ty)));
             }
         }
 
         // Initialize shadow root slots and push shadow root frame (skipped under lazy_shadow_frame)
         let shadow_push_start = fb.body.len();
-        if !lazy_shadow_frame
-            && let (Some(f_off), Some(s_off)) = (root_frame_off, root_slots_off)
-        {
+        if !lazy_shadow_frame && let (Some(f_off), Some(s_off)) = (root_frame_off, root_slots_off) {
             if let Some(ts) = this_root_slot {
                 fb.emit(store(
                     MemType::I64,
@@ -1377,10 +1484,28 @@ impl<'a> NjvmEmitter<'a> {
             let b = soa_bindings[&soa.id];
             let inline_ptr = fb.frame_ptr(b.inline_off);
             let buf_ptr = fb.frame_ptr(b.buf_off);
-            fb.emit(store(MemType::Ptr, buf_ptr.clone(), inline_ptr.clone(), SOA_DATA, 8));
+            fb.emit(store(
+                MemType::Ptr,
+                buf_ptr.clone(),
+                inline_ptr.clone(),
+                SOA_DATA,
+                8,
+            ));
             fb.emit(store(MemType::I32, buf_ptr.clone(), c_u32(0), SOA_LEN, 4));
-            fb.emit(store(MemType::I32, buf_ptr.clone(), c_u32(SOA_INLINE_CAP), SOA_CAP, 4));
-            fb.emit(store(MemType::I32, buf_ptr.clone(), c_u32(b.fields), SOA_FIELDS, 4));
+            fb.emit(store(
+                MemType::I32,
+                buf_ptr.clone(),
+                c_u32(SOA_INLINE_CAP),
+                SOA_CAP,
+                4,
+            ));
+            fb.emit(store(
+                MemType::I32,
+                buf_ptr.clone(),
+                c_u32(b.fields),
+                SOA_FIELDS,
+                4,
+            ));
             fb.emit(store(MemType::Ptr, buf_ptr, inline_ptr, SOA_INLINE_PTR, 8));
         }
 
@@ -1442,10 +1567,8 @@ impl<'a> NjvmEmitter<'a> {
                 fb.emit(call_c_op(free_fn, vec![fb.frame_ptr(b.buf_off)], None));
             }
         }
-        if emit_shadow_frame {
-            if let Some(f_off) = root_frame_off {
-                fb.emit_shadow_pop(0, f_off);
-            }
+        if emit_shadow_frame && let Some(f_off) = root_frame_off {
+            fb.emit_shadow_pop(0, f_off);
         }
         if let (Some(out_p), Some(rv)) = (out_ptr_local, ret_val_local) {
             let skip_out = fb.fresh_label();
@@ -1477,10 +1600,8 @@ impl<'a> NjvmEmitter<'a> {
                 fb.emit(call_c_op(free_fn, vec![fb.frame_ptr(b.buf_off)], None));
             }
         }
-        if emit_shadow_frame {
-            if let Some(f_off) = root_frame_off {
-                fb.emit_shadow_pop(0, f_off);
-            }
+        if emit_shadow_frame && let Some(f_off) = root_frame_off {
+            fb.emit_shadow_pop(0, f_off);
         }
         fb.emit(Op::Return {
             vals: vec![lget(st_local)],
@@ -1506,7 +1627,9 @@ impl<'a> NjvmEmitter<'a> {
                 param_local_map.insert(decl.id, p_idx);
             }
         }
-        let results = val_type_to_njvm(func.return_type).into_iter().collect::<Vec<_>>();
+        let results = val_type_to_njvm(func.return_type)
+            .into_iter()
+            .collect::<Vec<_>>();
         let mut fb = FnBuilder::new(params, results);
         // Dummy locals never referenced on pure-fast paths (kept only to satisfy FnCtx fields).
         let dummy_cx = fb.add_local(Type::Ptr);
@@ -1636,17 +1759,41 @@ impl<'a> NjvmEmitter<'a> {
                 ValType::Ptr => call_args.push(conv(Type::U64, Type::Ptr, lget(raw_local))),
                 ValType::I32 => {
                     let dst = fb.add_local(Type::I32);
-                    self.emit_unbox_i32_helper(&mut fb, 0, raw_local, dst, st_local, scratch_f64_off, err_lbl);
+                    self.emit_unbox_i32_helper(
+                        &mut fb,
+                        0,
+                        raw_local,
+                        dst,
+                        st_local,
+                        scratch_f64_off,
+                        err_lbl,
+                    );
                     call_args.push(lget(dst));
                 }
                 ValType::U32 => {
                     let dst_i = fb.add_local(Type::I32);
-                    self.emit_unbox_i32_helper(&mut fb, 0, raw_local, dst_i, st_local, scratch_f64_off, err_lbl);
+                    self.emit_unbox_i32_helper(
+                        &mut fb,
+                        0,
+                        raw_local,
+                        dst_i,
+                        st_local,
+                        scratch_f64_off,
+                        err_lbl,
+                    );
                     call_args.push(conv(Type::I32, Type::U32, lget(dst_i)));
                 }
                 ValType::F64 => {
                     let dst = fb.add_local(Type::F64);
-                    self.emit_unbox_f64_helper(&mut fb, 0, raw_local, dst, st_local, scratch_f64_off, err_lbl);
+                    self.emit_unbox_f64_helper(
+                        &mut fb,
+                        0,
+                        raw_local,
+                        dst,
+                        st_local,
+                        scratch_f64_off,
+                        err_lbl,
+                    );
                     call_args.push(lget(dst));
                 }
                 ValType::None => {}
@@ -1732,7 +1879,10 @@ impl<'a> NjvmEmitter<'a> {
                 }
                 (ValType::F64, Some(off)) => {
                     let v = fb.add_local(Type::F64);
-                    fb.emit(lset(v, ir_helpers::load(MemType::F64, fb.frame_ptr(off), 0, 8)));
+                    fb.emit(lset(
+                        v,
+                        ir_helpers::load(MemType::F64, fb.frame_ptr(off), 0, 8),
+                    ));
                     let b = fb.add_local(Type::U64);
                     fb.emit_box_f64_into(lget(v), b);
                     lget(b)
@@ -1797,16 +1947,12 @@ impl<'a> NjvmEmitter<'a> {
             // Register any precompiled GPU kernels embedded in .rodata before running JS
             let gpu_kernels = self.config.precompiled_gpu_kernels.clone();
             for (gi, gk) in gpu_kernels.iter().enumerate() {
-                let name_gid = self.mb.add_rodata(
-                    format!("__tachyon_gpu_name_{gi}"),
-                    gk.name.as_bytes(),
-                    1,
-                );
-                let spv_gid = self.mb.add_rodata(
-                    format!("__tachyon_gpu_spv_{gi}"),
-                    &gk.spirv,
-                    4,
-                );
+                let name_gid =
+                    self.mb
+                        .add_rodata(format!("__tachyon_gpu_name_{gi}"), gk.name.as_bytes(), 1);
+                let spv_gid = self
+                    .mb
+                    .add_rodata(format!("__tachyon_gpu_spv_{gi}"), &gk.spirv, 4);
                 let reg_spv = self.mb.fn_gpu_register_spirv();
                 fb.emit(call_c_op(
                     reg_spv,
@@ -1823,11 +1969,9 @@ impl<'a> NjvmEmitter<'a> {
                     None,
                 ));
                 if let Some(ref msl) = gk.metal {
-                    let msl_gid = self.mb.add_rodata(
-                        format!("__tachyon_gpu_msl_{gi}"),
-                        msl.as_bytes(),
-                        1,
-                    );
+                    let msl_gid =
+                        self.mb
+                            .add_rodata(format!("__tachyon_gpu_msl_{gi}"), msl.as_bytes(), 1);
                     let reg_msl = self.mb.fn_gpu_register_metal();
                     fb.emit(call_c_op(
                         reg_msl,
@@ -1844,9 +1988,11 @@ impl<'a> NjvmEmitter<'a> {
             }
 
             let fallback_src = self.config.fallback_js_source.as_deref().unwrap_or("");
-            let fb_gid = self
-                .mb
-                .add_rodata("__tachyon_fallback_src".to_owned(), fallback_src.as_bytes(), 1);
+            let fb_gid = self.mb.add_rodata(
+                "__tachyon_fallback_src".to_owned(),
+                fallback_src.as_bytes(),
+                1,
+            );
             let fb_len = fallback_src.len() as u64;
 
             // Collect named compiled function bindings and build them on main's stack frame
@@ -1882,13 +2028,7 @@ impl<'a> NjvmEmitter<'a> {
                         8,
                     ));
                     fb.emit(store(MemType::I64, base.clone(), c_u64(name_len), 8, 8));
-                    fb.emit(store(
-                        MemType::Ptr,
-                        base,
-                        NExpr::FuncAddr(entry_idx),
-                        16,
-                        8,
-                    ));
+                    fb.emit(store(MemType::Ptr, base, NExpr::FuncAddr(entry_idx), 16, 8));
                 }
                 fb.frame_ptr(arr_off)
             };
@@ -1938,7 +2078,11 @@ impl<'a> NjvmEmitter<'a> {
     }
 
     /// Refreshes all active loop-hoisted array & object pointers after a safepoint / mutation.
-    pub(in crate::njvm_backend) fn emit_refresh_fast_buffers(&mut self, fb: &mut FnBuilder, ctx: &FnCtx<'_>) {
+    pub(in crate::njvm_backend) fn emit_refresh_fast_buffers(
+        &mut self,
+        fb: &mut FnBuilder,
+        ctx: &FnCtx<'_>,
+    ) {
         if ctx.fast_arrays.is_empty() && ctx.fast_objects.is_empty() {
             return;
         }
@@ -1987,7 +2131,15 @@ impl<'a> NjvmEmitter<'a> {
         let fail_lbl = fb.fresh_label();
         let done_lbl = fb.fresh_label();
         fb.emit(Op::JmpIf {
-            cond: bin(njvm_ir::BinaryOp::Eq, lget(ok), njvm_ir::Expr::Const { ty: Type::U8, val: njvm_ir::ConstVal::I32(0) }, Type::U8),
+            cond: bin(
+                njvm_ir::BinaryOp::Eq,
+                lget(ok),
+                njvm_ir::Expr::Const {
+                    ty: Type::U8,
+                    val: njvm_ir::ConstVal::I32(0),
+                },
+                Type::U8,
+            ),
             target: fail_lbl,
         });
         fb.emit(lset(
@@ -2034,7 +2186,12 @@ impl<'a> NjvmEmitter<'a> {
             ir_helpers::load_u32(NExpr::ExternGlobalAddr(sg.shape_epoch_gid), 0),
         ));
         fb.emit(Op::JmpIf {
-            cond: bin(njvm_ir::BinaryOp::Eq, lget(cached_epoch), c_u32(0), Type::U32),
+            cond: bin(
+                njvm_ir::BinaryOp::Eq,
+                lget(cached_epoch),
+                c_u32(0),
+                Type::U32,
+            ),
             target: done,
         });
         let hv = fb.add_local(Type::Ptr);
@@ -2145,20 +2302,40 @@ impl<'a> NjvmEmitter<'a> {
     }
 
     /// Emits JS `ToInt32(d)`: fast inline path for `[-2^31, 2^31-1]`, slow call otherwise.
-    pub(in crate::njvm_backend) fn emit_f64_to_i32(&mut self, fb: &mut FnBuilder, d_local: u32, dst_i32: u32) {
+    pub(in crate::njvm_backend) fn emit_f64_to_i32(
+        &mut self,
+        fb: &mut FnBuilder,
+        d_local: u32,
+        dst_i32: u32,
+    ) {
         let slow = fb.fresh_label();
         let done = fb.fresh_label();
         fb.emit(Op::JmpIf {
-            cond: bin(njvm_ir::BinaryOp::Lt, lget(d_local), c_f64(-2_147_483_648.0), Type::F64),
+            cond: bin(
+                njvm_ir::BinaryOp::Lt,
+                lget(d_local),
+                c_f64(-2_147_483_648.0),
+                Type::F64,
+            ),
             target: slow,
         });
         fb.emit(Op::JmpIf {
-            cond: bin(njvm_ir::BinaryOp::Gt, lget(d_local), c_f64(2_147_483_647.0), Type::F64),
+            cond: bin(
+                njvm_ir::BinaryOp::Gt,
+                lget(d_local),
+                c_f64(2_147_483_647.0),
+                Type::F64,
+            ),
             target: slow,
         });
         // Reject NaN: (d == d) is false for NaN
         fb.emit(Op::JmpIf {
-            cond: bin(njvm_ir::BinaryOp::Ne, lget(d_local), lget(d_local), Type::F64),
+            cond: bin(
+                njvm_ir::BinaryOp::Ne,
+                lget(d_local),
+                lget(d_local),
+                Type::F64,
+            ),
             target: slow,
         });
         fb.emit(lset(dst_i32, conv(Type::F64, Type::I32, lget(d_local))));
@@ -2170,6 +2347,7 @@ impl<'a> NjvmEmitter<'a> {
     }
 
     /// Emits inline fast unboxing `JsVal -> i32` with `tachyon_to_number` slow fallback.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::njvm_backend) fn emit_unbox_i32_helper(
         &mut self,
         fb: &mut FnBuilder,
@@ -2229,6 +2407,7 @@ impl<'a> NjvmEmitter<'a> {
     }
 
     /// Emits inline fast unboxing `JsVal -> f64` with `tachyon_to_number` slow fallback.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::njvm_backend) fn emit_unbox_f64_helper(
         &mut self,
         fb: &mut FnBuilder,
@@ -2321,7 +2500,12 @@ impl<'a> NjvmEmitter<'a> {
         fb.emit(Op::Jmp { target: done });
         fb.emit_label(not_smi);
         fb.emit(Op::JmpIf {
-            cond: bin(njvm_ir::BinaryOp::Ge, lget(val_u64), c_u64(abi::BOXED_MIN), Type::U64),
+            cond: bin(
+                njvm_ir::BinaryOp::Ge,
+                lget(val_u64),
+                c_u64(abi::BOXED_MIN),
+                Type::U64,
+            ),
             target: not_f64,
         });
         let d_local = fb.add_local(Type::F64);
@@ -2333,7 +2517,11 @@ impl<'a> NjvmEmitter<'a> {
         let to_num = self.mb.fn_to_number();
         fb.emit(call_c_op(
             to_num,
-            vec![lget(ctx.cx_local), lget(val_u64), fb.frame_ptr(ctx.scratch_f64_off)],
+            vec![
+                lget(ctx.cx_local),
+                lget(val_u64),
+                fb.frame_ptr(ctx.scratch_f64_off),
+            ],
             Some(ctx.st_local),
         ));
         ctx.pop_temp_roots(fb, saved);
@@ -2372,7 +2560,12 @@ impl<'a> NjvmEmitter<'a> {
         let not_smi = fb.fresh_label();
         let done = fb.fresh_label();
         fb.emit(Op::JmpIf {
-            cond: bin(njvm_ir::BinaryOp::Ge, lget(val_u64), c_u64(abi::BOXED_MIN), Type::U64),
+            cond: bin(
+                njvm_ir::BinaryOp::Ge,
+                lget(val_u64),
+                c_u64(abi::BOXED_MIN),
+                Type::U64,
+            ),
             target: not_f64,
         });
         fb.emit(lset(dst_f64, ir_helpers::raw_double_expr(lget(val_u64))));
@@ -2395,7 +2588,11 @@ impl<'a> NjvmEmitter<'a> {
         let to_num = self.mb.fn_to_number();
         fb.emit(call_c_op(
             to_num,
-            vec![lget(ctx.cx_local), lget(val_u64), fb.frame_ptr(ctx.scratch_f64_off)],
+            vec![
+                lget(ctx.cx_local),
+                lget(val_u64),
+                fb.frame_ptr(ctx.scratch_f64_off),
+            ],
             Some(ctx.st_local),
         ));
         ctx.pop_temp_roots(fb, saved);
@@ -2424,11 +2621,26 @@ impl<'a> NjvmEmitter<'a> {
         // false / undefined / null -> 0
         let is_falsy_imm = bin(
             njvm_ir::BinaryOp::Or,
-            bin(njvm_ir::BinaryOp::Eq, lget(val_u64), c_u64(abi::VAL_FALSE), Type::U64),
+            bin(
+                njvm_ir::BinaryOp::Eq,
+                lget(val_u64),
+                c_u64(abi::VAL_FALSE),
+                Type::U64,
+            ),
             bin(
                 njvm_ir::BinaryOp::Or,
-                bin(njvm_ir::BinaryOp::Eq, lget(val_u64), c_u64(abi::VAL_UNDEFINED), Type::U64),
-                bin(njvm_ir::BinaryOp::Eq, lget(val_u64), c_u64(abi::VAL_NULL), Type::U64),
+                bin(
+                    njvm_ir::BinaryOp::Eq,
+                    lget(val_u64),
+                    c_u64(abi::VAL_UNDEFINED),
+                    Type::U64,
+                ),
+                bin(
+                    njvm_ir::BinaryOp::Eq,
+                    lget(val_u64),
+                    c_u64(abi::VAL_NULL),
+                    Type::U64,
+                ),
                 Type::I32,
             ),
             Type::I32,
@@ -2442,7 +2654,12 @@ impl<'a> NjvmEmitter<'a> {
 
         fb.emit_label(check_true);
         fb.emit(Op::JmpIf {
-            cond: bin(njvm_ir::BinaryOp::Ne, lget(val_u64), c_u64(abi::VAL_TRUE), Type::U64),
+            cond: bin(
+                njvm_ir::BinaryOp::Ne,
+                lget(val_u64),
+                c_u64(abi::VAL_TRUE),
+                Type::U64,
+            ),
             target: check_smi,
         });
         fb.emit(lset(dst_i32, c_i32(1)));
@@ -2459,7 +2676,10 @@ impl<'a> NjvmEmitter<'a> {
             target: check_f64,
         });
         let lo = conv(Type::U64, Type::U32, lget(val_u64));
-        fb.emit(lset(dst_i32, bin(njvm_ir::BinaryOp::Ne, lo, c_u32(0), Type::U32)));
+        fb.emit(lset(
+            dst_i32,
+            bin(njvm_ir::BinaryOp::Ne, lo, c_u32(0), Type::U32),
+        ));
         fb.emit(Op::Jmp { target: done });
 
         fb.emit_label(check_f64);
@@ -2477,13 +2697,20 @@ impl<'a> NjvmEmitter<'a> {
         // truthy iff d != 0.0 && d == d (not NaN)
         let nz = bin(njvm_ir::BinaryOp::Ne, lget(d), c_f64(0.0), Type::F64);
         let not_nan = bin(njvm_ir::BinaryOp::Eq, lget(d), lget(d), Type::F64);
-        fb.emit(lset(dst_i32, bin(njvm_ir::BinaryOp::And, nz, not_nan, Type::I32)));
+        fb.emit(lset(
+            dst_i32,
+            bin(njvm_ir::BinaryOp::And, nz, not_nan, Type::I32),
+        ));
         fb.emit(Op::Jmp { target: done });
 
         fb.emit_label(slow);
         let to_bool = self.mb.fn_to_boolean();
         let b8 = fb.add_local(Type::U8);
-        fb.emit(call_c_op(to_bool, vec![lget(cx_local), lget(val_u64)], Some(b8)));
+        fb.emit(call_c_op(
+            to_bool,
+            vec![lget(cx_local), lget(val_u64)],
+            Some(b8),
+        ));
         fb.emit(lset(
             dst_i32,
             bin(
@@ -2515,7 +2742,9 @@ pub(in crate::njvm_backend) fn expr_may_allocate(expr: &crate::ir::Expr) -> bool
             cond,
             then_expr,
             else_expr,
-        } => expr_may_allocate(cond) || expr_may_allocate(then_expr) || expr_may_allocate(else_expr),
+        } => {
+            expr_may_allocate(cond) || expr_may_allocate(then_expr) || expr_may_allocate(else_expr)
+        }
         crate::ir::ExprKind::Logical { lhs, rhs, .. } => {
             expr_may_allocate(lhs) || expr_may_allocate(rhs)
         }
@@ -2549,11 +2778,15 @@ fn stmts_assign_local(stmts: &[crate::ir::Stmt], target: LocalId) -> bool {
             ..
         } => {
             stmts_assign_local(then_body, target)
-                || else_body.as_deref().is_some_and(|b| stmts_assign_local(b, target))
+                || else_body
+                    .as_deref()
+                    .is_some_and(|b| stmts_assign_local(b, target))
         }
         StmtKind::Loop { body, update, .. } => {
             stmts_assign_local(body, target)
-                || update.as_deref().is_some_and(|b| stmts_assign_local(b, target))
+                || update
+                    .as_deref()
+                    .is_some_and(|b| stmts_assign_local(b, target))
         }
         StmtKind::Switch {
             cases,
@@ -2573,8 +2806,12 @@ fn stmts_assign_local(stmts: &[crate::ir::Stmt], target: LocalId) -> bool {
         } => {
             *catch_local == Some(target)
                 || stmts_assign_local(try_body, target)
-                || catch_body.as_deref().is_some_and(|b| stmts_assign_local(b, target))
-                || finally_body.as_deref().is_some_and(|b| stmts_assign_local(b, target))
+                || catch_body
+                    .as_deref()
+                    .is_some_and(|b| stmts_assign_local(b, target))
+                || finally_body
+                    .as_deref()
+                    .is_some_and(|b| stmts_assign_local(b, target))
         }
         _ => false,
     })
@@ -2590,8 +2827,7 @@ fn stmts_are_cold_gc_only(stmts: &[crate::ir::Stmt]) -> bool {
             ExprKind::Const(c) => !matches!(c, ConstLit::String(_)),
             ExprKind::Local(_) | ExprKind::UpvalueGet { .. } => true,
             ExprKind::Unary { op, arg, .. } => {
-                (!op.may_call() || matches!(op, UnOp::JsToNumber | UnOp::JsTruthy))
-                    && expr_ok(arg)
+                (!op.may_call() || matches!(op, UnOp::JsToNumber | UnOp::JsTruthy)) && expr_ok(arg)
             }
             ExprKind::Binary { op, lhs, rhs, .. } => {
                 let op_ok = !op.may_call()
@@ -2670,7 +2906,11 @@ fn collect_suspend_states(stmts: &[crate::ir::Stmt], out: &mut Vec<u32>) {
         match &s.kind {
             StmtKind::Suspend { state_id, .. } => out.push(*state_id),
             StmtKind::Block { body, .. } => collect_suspend_states(body, out),
-            StmtKind::If { then_body, else_body, .. } => {
+            StmtKind::If {
+                then_body,
+                else_body,
+                ..
+            } => {
                 collect_suspend_states(then_body, out);
                 if let Some(eb) = else_body {
                     collect_suspend_states(eb, out);
@@ -2682,7 +2922,11 @@ fn collect_suspend_states(stmts: &[crate::ir::Stmt], out: &mut Vec<u32>) {
                     collect_suspend_states(up, out);
                 }
             }
-            StmtKind::Switch { cases, default_body, .. } => {
+            StmtKind::Switch {
+                cases,
+                default_body,
+                ..
+            } => {
                 for c in cases {
                     collect_suspend_states(&c.body, out);
                 }
@@ -2690,7 +2934,12 @@ fn collect_suspend_states(stmts: &[crate::ir::Stmt], out: &mut Vec<u32>) {
                     collect_suspend_states(db, out);
                 }
             }
-            StmtKind::Try { try_body, catch_body, finally_body, .. } => {
+            StmtKind::Try {
+                try_body,
+                catch_body,
+                finally_body,
+                ..
+            } => {
                 collect_suspend_states(try_body, out);
                 if let Some(cb) = catch_body {
                     collect_suspend_states(cb, out);
@@ -2710,23 +2959,33 @@ fn compute_coro_suspend_liveness(
     func: &AotFunction,
     body: &[crate::ir::Stmt],
 ) -> HashMap<u32, Vec<LocalId>> {
-    use std::collections::BTreeSet;
     use crate::ir::{Expr, ExprKind, PropKey, Stmt, StmtKind};
+    use std::collections::BTreeSet;
 
     fn expr_uses(expr: &Expr, live: &mut BTreeSet<LocalId>) {
         match &expr.kind {
             ExprKind::Local(id) => {
                 live.insert(*id);
             }
-            ExprKind::Const(_) | ExprKind::GlobalGet { .. } | ExprKind::UpvalueGet { .. } | ExprKind::This => {}
+            ExprKind::Const(_)
+            | ExprKind::GlobalGet { .. }
+            | ExprKind::UpvalueGet { .. }
+            | ExprKind::This => {}
             ExprKind::Binary { lhs, rhs, .. } => {
                 expr_uses(rhs, live);
                 expr_uses(lhs, live);
             }
-            ExprKind::Unary { arg, .. } | ExprKind::Convert { arg, .. } | ExprKind::LenGet { container: arg } | ExprKind::NewTypedArray { arg, .. } => {
+            ExprKind::Unary { arg, .. }
+            | ExprKind::Convert { arg, .. }
+            | ExprKind::LenGet { container: arg }
+            | ExprKind::NewTypedArray { arg, .. } => {
                 expr_uses(arg, live);
             }
-            ExprKind::Select { cond, then_expr, else_expr } => {
+            ExprKind::Select {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
                 expr_uses(then_expr, live);
                 expr_uses(else_expr, live);
                 expr_uses(cond, live);
@@ -2736,33 +2995,63 @@ fn compute_coro_suspend_liveness(
                 expr_uses(lhs, live);
             }
             ExprKind::NewObj { values, .. } => {
-                for v in values.iter().rev() { expr_uses(v, live); }
+                for v in values.iter().rev() {
+                    expr_uses(v, live);
+                }
             }
             ExprKind::NewArray { elements, .. } => {
-                for e in elements.iter().rev() { expr_uses(e, live); }
+                for e in elements.iter().rev() {
+                    expr_uses(e, live);
+                }
             }
             ExprKind::PropGet { object, key, .. } => {
-                if let PropKey::Computed(k) = key { expr_uses(k, live); }
+                if let PropKey::Computed(k) = key {
+                    expr_uses(k, live);
+                }
                 expr_uses(object, live);
             }
-            ExprKind::ElemGet { container, index, .. } => {
+            ExprKind::ElemGet {
+                container, index, ..
+            } => {
                 expr_uses(index, live);
                 expr_uses(container, live);
             }
             ExprKind::CallDirect { args, .. } | ExprKind::CallAbi { args, .. } => {
-                for a in args.iter().rev() { expr_uses(a, live); }
+                for a in args.iter().rev() {
+                    expr_uses(a, live);
+                }
             }
-            ExprKind::CallDynamic { callee, this_arg, args, .. } => {
-                for a in args.iter().rev() { expr_uses(a, live); }
-                if let Some(t) = this_arg { expr_uses(t, live); }
+            ExprKind::CallDynamic {
+                callee,
+                this_arg,
+                args,
+                ..
+            } => {
+                for a in args.iter().rev() {
+                    expr_uses(a, live);
+                }
+                if let Some(t) = this_arg {
+                    expr_uses(t, live);
+                }
                 expr_uses(callee, live);
             }
             ExprKind::MakeClosure { captures, .. } => {
-                for c in captures.iter().rev() { expr_uses(c, live); }
+                for c in captures.iter().rev() {
+                    expr_uses(c, live);
+                }
             }
-            ExprKind::ArrayHoCall { array, captures, init, .. } => {
-                if let Some(i) = init { expr_uses(i, live); }
-                for c in captures.iter().rev() { expr_uses(c, live); }
+            ExprKind::ArrayHoCall {
+                array,
+                captures,
+                init,
+                ..
+            } => {
+                if let Some(i) = init {
+                    expr_uses(i, live);
+                }
+                for c in captures.iter().rev() {
+                    expr_uses(c, live);
+                }
                 expr_uses(array, live);
             }
             ExprKind::ArrayPush1 { array, value, .. } => {
@@ -2785,13 +3074,35 @@ fn compute_coro_suspend_liveness(
         }
     }
 
-    fn check_expr(expr: &Expr, live: &mut BTreeSet<LocalId>, all_locals: &BTreeSet<LocalId>, has_unhandled: &mut bool) {
+    fn check_expr(
+        expr: &Expr,
+        live: &mut BTreeSet<LocalId>,
+        all_locals: &BTreeSet<LocalId>,
+        has_unhandled: &mut bool,
+    ) {
         match &expr.kind {
-            ExprKind::Const(_) | ExprKind::Local(_) | ExprKind::GlobalGet { .. } | ExprKind::UpvalueGet { .. } | ExprKind::This
-            | ExprKind::Binary { .. } | ExprKind::Unary { .. } | ExprKind::Convert { .. } | ExprKind::LenGet { .. }
-            | ExprKind::NewTypedArray { .. } | ExprKind::Select { .. } | ExprKind::Logical { .. } | ExprKind::NewObj { .. } | ExprKind::NewArray { .. }
-            | ExprKind::PropGet { .. } | ExprKind::ElemGet { .. } | ExprKind::CallDirect { .. } | ExprKind::CallAbi { .. }
-            | ExprKind::CallDynamic { .. } | ExprKind::MakeClosure { .. } | ExprKind::ArrayHoCall { .. } | ExprKind::ArrayPush1 { .. } => {
+            ExprKind::Const(_)
+            | ExprKind::Local(_)
+            | ExprKind::GlobalGet { .. }
+            | ExprKind::UpvalueGet { .. }
+            | ExprKind::This
+            | ExprKind::Binary { .. }
+            | ExprKind::Unary { .. }
+            | ExprKind::Convert { .. }
+            | ExprKind::LenGet { .. }
+            | ExprKind::NewTypedArray { .. }
+            | ExprKind::Select { .. }
+            | ExprKind::Logical { .. }
+            | ExprKind::NewObj { .. }
+            | ExprKind::NewArray { .. }
+            | ExprKind::PropGet { .. }
+            | ExprKind::ElemGet { .. }
+            | ExprKind::CallDirect { .. }
+            | ExprKind::CallAbi { .. }
+            | ExprKind::CallDynamic { .. }
+            | ExprKind::MakeClosure { .. }
+            | ExprKind::ArrayHoCall { .. }
+            | ExprKind::ArrayPush1 { .. } => {
                 expr_uses(expr, live);
             }
             _ => {
@@ -2814,15 +3125,26 @@ fn compute_coro_suspend_liveness(
                 live.remove(local);
                 check_expr(value, live, all_locals, has_unhandled);
             }
-            StmtKind::AssignGlobal { value, .. } | StmtKind::AssignUpvalue { value, .. } | StmtKind::Throw { value, .. } => {
+            StmtKind::AssignGlobal { value, .. }
+            | StmtKind::AssignUpvalue { value, .. }
+            | StmtKind::Throw { value, .. } => {
                 check_expr(value, live, all_locals, has_unhandled);
             }
-            StmtKind::PropSet { object, key, value, .. } => {
+            StmtKind::PropSet {
+                object, key, value, ..
+            } => {
                 check_expr(value, live, all_locals, has_unhandled);
-                if let PropKey::Computed(k) = key { check_expr(k, live, all_locals, has_unhandled); }
+                if let PropKey::Computed(k) = key {
+                    check_expr(k, live, all_locals, has_unhandled);
+                }
                 check_expr(object, live, all_locals, has_unhandled);
             }
-            StmtKind::ElemSet { container, index, value, .. } => {
+            StmtKind::ElemSet {
+                container,
+                index,
+                value,
+                ..
+            } => {
                 check_expr(value, live, all_locals, has_unhandled);
                 check_expr(index, live, all_locals, has_unhandled);
                 check_expr(container, live, all_locals, has_unhandled);
@@ -2832,7 +3154,11 @@ fn compute_coro_suspend_liveness(
                 check_expr(index, live, all_locals, has_unhandled);
             }
             StmtKind::Block { body, .. } => stmts_back(body, live, out, all_locals, has_unhandled),
-            StmtKind::If { cond, then_body, else_body } => {
+            StmtKind::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
                 let mut tl = live.clone();
                 stmts_back(then_body, &mut tl, out, all_locals, has_unhandled);
                 let mut el = live.clone();
@@ -2844,7 +3170,9 @@ fn compute_coro_suspend_liveness(
                 live.extend(el);
                 check_expr(cond, live, all_locals, has_unhandled);
             }
-            StmtKind::Loop { cond, update, body, .. } => {
+            StmtKind::Loop {
+                cond, update, body, ..
+            } => {
                 let after_loop = live.clone();
                 let mut header_live = after_loop.clone();
                 loop {
@@ -2859,11 +3187,18 @@ fn compute_coro_suspend_liveness(
                         check_expr(c, &mut iter_live, all_locals, has_unhandled);
                     }
                     header_live.extend(iter_live);
-                    if header_live == prev { break; }
+                    if header_live == prev {
+                        break;
+                    }
                 }
                 *live = header_live;
             }
-            StmtKind::Switch { subject, cases, default_body, .. } => {
+            StmtKind::Switch {
+                subject,
+                cases,
+                default_body,
+                ..
+            } => {
                 let after = live.clone();
                 let mut merged = after.clone();
                 if let Some(db) = default_body {
@@ -2888,9 +3223,16 @@ fn compute_coro_suspend_liveness(
             }
             StmtKind::Return { value } => {
                 live.clear();
-                if let Some(v) = value { check_expr(v, live, all_locals, has_unhandled); }
+                if let Some(v) = value {
+                    check_expr(v, live, all_locals, has_unhandled);
+                }
             }
-            StmtKind::Try { try_body, catch_local, catch_body, finally_body } => {
+            StmtKind::Try {
+                try_body,
+                catch_local,
+                catch_body,
+                finally_body,
+            } => {
                 if let Some(fb) = finally_body {
                     stmts_back(fb, live, out, all_locals, has_unhandled);
                 }
@@ -2898,15 +3240,24 @@ fn compute_coro_suspend_liveness(
                 if let Some(cb) = catch_body {
                     stmts_back(cb, &mut catch_live, out, all_locals, has_unhandled);
                 }
-                if let Some(cl) = catch_local { catch_live.remove(cl); }
+                if let Some(cl) = catch_local {
+                    catch_live.remove(cl);
+                }
                 let mut try_live = live.clone();
                 try_live.extend(catch_live.iter().copied());
                 stmts_back(try_body, &mut try_live, out, all_locals, has_unhandled);
                 *live = try_live;
             }
-            StmtKind::Suspend { value, result_local, state_id, .. } => {
+            StmtKind::Suspend {
+                value,
+                result_local,
+                state_id,
+                ..
+            } => {
                 live.remove(result_local);
-                out.entry(*state_id).or_default().extend(live.iter().copied());
+                out.entry(*state_id)
+                    .or_default()
+                    .extend(live.iter().copied());
                 check_expr(value, live, all_locals, has_unhandled);
             }
         }
@@ -2922,9 +3273,14 @@ fn compute_coro_suspend_liveness(
         let all_vec: Vec<LocalId> = all_locals.into_iter().collect();
         let mut state_ids = Vec::new();
         collect_suspend_states(body, &mut state_ids);
-        return state_ids.into_iter().map(|sid| (sid, all_vec.clone())).collect();
+        return state_ids
+            .into_iter()
+            .map(|sid| (sid, all_vec.clone()))
+            .collect();
     }
-    out.into_iter().map(|(k, v)| (k, v.into_iter().collect())).collect()
+    out.into_iter()
+        .map(|(k, v)| (k, v.into_iter().collect()))
+        .collect()
 }
 
 struct ScalarIterPlan {
@@ -2947,11 +3303,17 @@ fn analyze_scalar_iter_results(
     let mut global_gens: HashMap<StringId, crate::ir::FuncId> = HashMap::new();
     if let Some(entry_id) = module.entry_function
         && let Some(entry_fn) = module.functions.get(entry_id.0 as usize)
-        && let FunctionLowering::Compiled { body: entry_body, .. } = &entry_fn.lowering
+        && let FunctionLowering::Compiled {
+            body: entry_body, ..
+        } = &entry_fn.lowering
     {
         for s in entry_body {
             if let StmtKind::AssignGlobal { name, value, .. } = &s.kind
-                && let ExprKind::MakeClosure { func: target_fid, captures, .. } = &value.kind
+                && let ExprKind::MakeClosure {
+                    func: target_fid,
+                    captures,
+                    ..
+                } = &value.kind
                 && captures.is_empty()
                 && let Some(tf) = module.functions.get(target_fid.0 as usize)
                 && tf.is_compiled()
@@ -2968,9 +3330,21 @@ fn analyze_scalar_iter_results(
         };
     }
 
-    let next_sid = module.strings.iter().position(|s| s == "next").map(|i| StringId(i as u32));
-    let val_sid = module.strings.iter().position(|s| s == "value").map(|i| StringId(i as u32));
-    let done_sid = module.strings.iter().position(|s| s == "done").map(|i| StringId(i as u32));
+    let next_sid = module
+        .strings
+        .iter()
+        .position(|s| s == "next")
+        .map(|i| StringId(i as u32));
+    let val_sid = module
+        .strings
+        .iter()
+        .position(|s| s == "value")
+        .map(|i| StringId(i as u32));
+    let done_sid = module
+        .strings
+        .iter()
+        .position(|s| s == "done")
+        .map(|i| StringId(i as u32));
     let Some(next_sid) = next_sid else {
         return ScalarIterPlan {
             gen_targets: HashMap::new(),
@@ -2988,7 +3362,11 @@ fn analyze_scalar_iter_results(
         for s in stmts {
             match &s.kind {
                 StmtKind::AssignLocal { local, value } => {
-                    if let ExprKind::CallDynamic { callee, is_new: false, .. } = &value.kind
+                    if let ExprKind::CallDynamic {
+                        callee,
+                        is_new: false,
+                        ..
+                    } = &value.kind
                         && let ExprKind::GlobalGet { name } = callee.kind
                         && let Some(&fid) = global_gens.get(&name)
                     {
@@ -2996,22 +3374,47 @@ fn analyze_scalar_iter_results(
                     }
                 }
                 StmtKind::Block { body, .. } => collect_gen_locals(body, global_gens, out),
-                StmtKind::If { then_body, else_body, .. } => {
+                StmtKind::If {
+                    then_body,
+                    else_body,
+                    ..
+                } => {
                     collect_gen_locals(then_body, global_gens, out);
-                    if let Some(eb) = else_body { collect_gen_locals(eb, global_gens, out); }
+                    if let Some(eb) = else_body {
+                        collect_gen_locals(eb, global_gens, out);
+                    }
                 }
                 StmtKind::Loop { body, update, .. } => {
                     collect_gen_locals(body, global_gens, out);
-                    if let Some(u) = update { collect_gen_locals(u, global_gens, out); }
+                    if let Some(u) = update {
+                        collect_gen_locals(u, global_gens, out);
+                    }
                 }
-                StmtKind::Switch { cases, default_body, .. } => {
-                    for c in cases { collect_gen_locals(&c.body, global_gens, out); }
-                    if let Some(d) = default_body { collect_gen_locals(d, global_gens, out); }
+                StmtKind::Switch {
+                    cases,
+                    default_body,
+                    ..
+                } => {
+                    for c in cases {
+                        collect_gen_locals(&c.body, global_gens, out);
+                    }
+                    if let Some(d) = default_body {
+                        collect_gen_locals(d, global_gens, out);
+                    }
                 }
-                StmtKind::Try { try_body, catch_body, finally_body, .. } => {
+                StmtKind::Try {
+                    try_body,
+                    catch_body,
+                    finally_body,
+                    ..
+                } => {
                     collect_gen_locals(try_body, global_gens, out);
-                    if let Some(cb) = catch_body { collect_gen_locals(cb, global_gens, out); }
-                    if let Some(fb) = finally_body { collect_gen_locals(fb, global_gens, out); }
+                    if let Some(cb) = catch_body {
+                        collect_gen_locals(cb, global_gens, out);
+                    }
+                    if let Some(fb) = finally_body {
+                        collect_gen_locals(fb, global_gens, out);
+                    }
                 }
                 _ => {}
             }
@@ -3035,7 +3438,11 @@ fn analyze_scalar_iter_results(
         invalid_uses: usize,
     }
 
-    fn match_gen_next(e: &Expr, next_sid: StringId, gen_targets: &HashMap<LocalId, crate::ir::FuncId>) -> Option<LocalId> {
+    fn match_gen_next(
+        e: &Expr,
+        next_sid: StringId,
+        gen_targets: &HashMap<LocalId, crate::ir::FuncId>,
+    ) -> Option<LocalId> {
         let ExprKind::CallDynamic {
             callee,
             this_arg: Some(this_e),
@@ -3089,53 +3496,132 @@ fn analyze_scalar_iter_results(
             ExprKind::Local(lid) => {
                 usage.entry(*lid).or_default().invalid_uses += 1;
             }
-            ExprKind::Const(_) | ExprKind::This | ExprKind::GlobalGet { .. } | ExprKind::UpvalueGet { .. }
-            | ExprKind::SoaReset { .. } | ExprKind::SoaLen { .. } => {}
-            ExprKind::Unary { arg, .. } | ExprKind::Convert { arg, .. } | ExprKind::LenGet { container: arg }
-            | ExprKind::NewTypedArray { arg, .. } | ExprKind::NumStrLen { value: arg, .. }
+            ExprKind::Const(_)
+            | ExprKind::This
+            | ExprKind::GlobalGet { .. }
+            | ExprKind::UpvalueGet { .. }
+            | ExprKind::SoaReset { .. }
+            | ExprKind::SoaLen { .. } => {}
+            ExprKind::Unary { arg, .. }
+            | ExprKind::Convert { arg, .. }
+            | ExprKind::LenGet { container: arg }
+            | ExprKind::NewTypedArray { arg, .. }
+            | ExprKind::NumStrLen { value: arg, .. }
             | ExprKind::SoaGet { index: arg, .. } => scan_expr(arg, val_sid, done_sid, usage),
-            ExprKind::Binary { lhs, rhs, .. } | ExprKind::ElemGet { container: lhs, index: rhs, .. }
-            | ExprKind::ArrayPush1 { array: lhs, value: rhs, .. } | ExprKind::StrCharCodeAt { string: lhs, index: rhs, .. }
-            | ExprKind::RawMemLoad { ptr: lhs, offset: rhs, .. } | ExprKind::NumStrCharCodeAt { value: lhs, index: rhs, .. }
+            ExprKind::Binary { lhs, rhs, .. }
+            | ExprKind::ElemGet {
+                container: lhs,
+                index: rhs,
+                ..
+            }
+            | ExprKind::ArrayPush1 {
+                array: lhs,
+                value: rhs,
+                ..
+            }
+            | ExprKind::StrCharCodeAt {
+                string: lhs,
+                index: rhs,
+                ..
+            }
+            | ExprKind::RawMemLoad {
+                ptr: lhs,
+                offset: rhs,
+                ..
+            }
+            | ExprKind::NumStrCharCodeAt {
+                value: lhs,
+                index: rhs,
+                ..
+            }
             | ExprKind::Logical { lhs, rhs, .. } => {
                 scan_expr(lhs, val_sid, done_sid, usage);
                 scan_expr(rhs, val_sid, done_sid, usage);
             }
-            ExprKind::Select { cond, then_expr, else_expr }
-            | ExprKind::RawMemStore { ptr: cond, offset: then_expr, value: else_expr, .. } => {
+            ExprKind::Select {
+                cond,
+                then_expr,
+                else_expr,
+            }
+            | ExprKind::RawMemStore {
+                ptr: cond,
+                offset: then_expr,
+                value: else_expr,
+                ..
+            } => {
                 scan_expr(cond, val_sid, done_sid, usage);
                 scan_expr(then_expr, val_sid, done_sid, usage);
                 scan_expr(else_expr, val_sid, done_sid, usage);
             }
             ExprKind::PropGet { object, key, .. } => {
                 scan_expr(object, val_sid, done_sid, usage);
-                if let PropKey::Computed(k) = key { scan_expr(k, val_sid, done_sid, usage); }
+                if let PropKey::Computed(k) = key {
+                    scan_expr(k, val_sid, done_sid, usage);
+                }
             }
-            ExprKind::CallDirect { args, .. } | ExprKind::CallAbi { args, .. }
-            | ExprKind::NewObj { values: args, .. } | ExprKind::NewArray { elements: args, .. }
-            | ExprKind::MakeClosure { captures: args, .. } | ExprKind::SoaPush { fields: args, .. } => {
-                for a in args { scan_expr(a, val_sid, done_sid, usage); }
+            ExprKind::CallDirect { args, .. }
+            | ExprKind::CallAbi { args, .. }
+            | ExprKind::NewObj { values: args, .. }
+            | ExprKind::NewArray { elements: args, .. }
+            | ExprKind::MakeClosure { captures: args, .. }
+            | ExprKind::SoaPush { fields: args, .. } => {
+                for a in args {
+                    scan_expr(a, val_sid, done_sid, usage);
+                }
             }
-            ExprKind::CallDynamic { callee, this_arg, args, .. } => {
+            ExprKind::CallDynamic {
+                callee,
+                this_arg,
+                args,
+                ..
+            } => {
                 scan_expr(callee, val_sid, done_sid, usage);
-                if let Some(t) = this_arg { scan_expr(t, val_sid, done_sid, usage); }
-                for a in args { scan_expr(a, val_sid, done_sid, usage); }
+                if let Some(t) = this_arg {
+                    scan_expr(t, val_sid, done_sid, usage);
+                }
+                for a in args {
+                    scan_expr(a, val_sid, done_sid, usage);
+                }
             }
-            ExprKind::ArrayHoCall { array, captures, init, .. } => {
+            ExprKind::ArrayHoCall {
+                array,
+                captures,
+                init,
+                ..
+            } => {
                 scan_expr(array, val_sid, done_sid, usage);
-                for c in captures { scan_expr(c, val_sid, done_sid, usage); }
-                if let Some(i) = init { scan_expr(i, val_sid, done_sid, usage); }
+                for c in captures {
+                    scan_expr(c, val_sid, done_sid, usage);
+                }
+                if let Some(i) = init {
+                    scan_expr(i, val_sid, done_sid, usage);
+                }
             }
-            ExprKind::ArrayFilterMapReduce { array, filter_caps, map_caps, reduce_caps, init, .. } => {
+            ExprKind::ArrayFilterMapReduce {
+                array,
+                filter_caps,
+                map_caps,
+                reduce_caps,
+                init,
+                ..
+            } => {
                 scan_expr(array, val_sid, done_sid, usage);
-                for c in filter_caps.iter().chain(map_caps.iter()).chain(reduce_caps.iter()) {
+                for c in filter_caps
+                    .iter()
+                    .chain(map_caps.iter())
+                    .chain(reduce_caps.iter())
+                {
                     scan_expr(c, val_sid, done_sid, usage);
                 }
                 scan_expr(init, val_sid, done_sid, usage);
             }
-            ExprKind::ArrayFilterLen { array, filter_caps, .. } => {
+            ExprKind::ArrayFilterLen {
+                array, filter_caps, ..
+            } => {
                 scan_expr(array, val_sid, done_sid, usage);
-                for c in filter_caps { scan_expr(c, val_sid, done_sid, usage); }
+                for c in filter_caps {
+                    scan_expr(c, val_sid, done_sid, usage);
+                }
             }
         }
     }
@@ -3154,41 +3640,71 @@ fn analyze_scalar_iter_results(
                     if let Some(glid) = match_gen_next(value, next_sid, gen_targets) {
                         let u = usage.entry(*local).or_default();
                         match u.gen_local {
-                            None => { u.gen_local = Some(glid); u.valid_defs += 1; }
-                            Some(prev) if prev == glid => { u.valid_defs += 1; }
-                            Some(_) => { u.invalid_defs += 1; }
+                            None => {
+                                u.gen_local = Some(glid);
+                                u.valid_defs += 1;
+                            }
+                            Some(prev) if prev == glid => {
+                                u.valid_defs += 1;
+                            }
+                            Some(_) => {
+                                u.invalid_defs += 1;
+                            }
                         }
                         // Still scan args of g.next(arg) for uses of other locals
                         if let ExprKind::CallDynamic { args, .. } = &value.kind {
-                            for a in args { scan_expr(a, val_sid, done_sid, usage); }
+                            for a in args {
+                                scan_expr(a, val_sid, done_sid, usage);
+                            }
                         }
                     } else {
                         usage.entry(*local).or_default().invalid_defs += 1;
                         scan_expr(value, val_sid, done_sid, usage);
                     }
                 }
-                StmtKind::Expr(e) | StmtKind::Throw { value: e, .. }
-                | StmtKind::AssignUpvalue { value: e, .. } | StmtKind::AssignGlobal { value: e, .. } => {
+                StmtKind::Expr(e)
+                | StmtKind::Throw { value: e, .. }
+                | StmtKind::AssignUpvalue { value: e, .. }
+                | StmtKind::AssignGlobal { value: e, .. } => {
                     scan_expr(e, val_sid, done_sid, usage);
                 }
                 StmtKind::Return { value } => {
-                    if let Some(e) = value { scan_expr(e, val_sid, done_sid, usage); }
+                    if let Some(e) = value {
+                        scan_expr(e, val_sid, done_sid, usage);
+                    }
                 }
                 StmtKind::Break { .. } | StmtKind::Continue { .. } => {}
-                StmtKind::Block { body, .. } => scan_stmts(body, next_sid, val_sid, done_sid, gen_targets, usage),
-                StmtKind::If { cond, then_body, else_body } => {
+                StmtKind::Block { body, .. } => {
+                    scan_stmts(body, next_sid, val_sid, done_sid, gen_targets, usage)
+                }
+                StmtKind::If {
+                    cond,
+                    then_body,
+                    else_body,
+                } => {
                     scan_expr(cond, val_sid, done_sid, usage);
                     scan_stmts(then_body, next_sid, val_sid, done_sid, gen_targets, usage);
                     if let Some(eb) = else_body {
                         scan_stmts(eb, next_sid, val_sid, done_sid, gen_targets, usage);
                     }
                 }
-                StmtKind::Loop { cond, body, update, .. } => {
-                    if let Some(c) = cond { scan_expr(c, val_sid, done_sid, usage); }
+                StmtKind::Loop {
+                    cond, body, update, ..
+                } => {
+                    if let Some(c) = cond {
+                        scan_expr(c, val_sid, done_sid, usage);
+                    }
                     scan_stmts(body, next_sid, val_sid, done_sid, gen_targets, usage);
-                    if let Some(u) = update { scan_stmts(u, next_sid, val_sid, done_sid, gen_targets, usage); }
+                    if let Some(u) = update {
+                        scan_stmts(u, next_sid, val_sid, done_sid, gen_targets, usage);
+                    }
                 }
-                StmtKind::Switch { subject, cases, default_body, .. } => {
+                StmtKind::Switch {
+                    subject,
+                    cases,
+                    default_body,
+                    ..
+                } => {
                     scan_expr(subject, val_sid, done_sid, usage);
                     for c in cases {
                         scan_expr(&c.test, val_sid, done_sid, usage);
@@ -3198,18 +3714,38 @@ fn analyze_scalar_iter_results(
                         scan_stmts(d, next_sid, val_sid, done_sid, gen_targets, usage);
                     }
                 }
-                StmtKind::Try { try_body, catch_local, catch_body, finally_body } => {
-                    if let Some(cl) = catch_local { usage.entry(*cl).or_default().invalid_defs += 1; }
+                StmtKind::Try {
+                    try_body,
+                    catch_local,
+                    catch_body,
+                    finally_body,
+                } => {
+                    if let Some(cl) = catch_local {
+                        usage.entry(*cl).or_default().invalid_defs += 1;
+                    }
                     scan_stmts(try_body, next_sid, val_sid, done_sid, gen_targets, usage);
-                    if let Some(cb) = catch_body { scan_stmts(cb, next_sid, val_sid, done_sid, gen_targets, usage); }
-                    if let Some(fb) = finally_body { scan_stmts(fb, next_sid, val_sid, done_sid, gen_targets, usage); }
+                    if let Some(cb) = catch_body {
+                        scan_stmts(cb, next_sid, val_sid, done_sid, gen_targets, usage);
+                    }
+                    if let Some(fb) = finally_body {
+                        scan_stmts(fb, next_sid, val_sid, done_sid, gen_targets, usage);
+                    }
                 }
-                StmtKind::PropSet { object, key, value, .. } => {
+                StmtKind::PropSet {
+                    object, key, value, ..
+                } => {
                     scan_expr(object, val_sid, done_sid, usage);
-                    if let PropKey::Computed(k) = key { scan_expr(k, val_sid, done_sid, usage); }
+                    if let PropKey::Computed(k) = key {
+                        scan_expr(k, val_sid, done_sid, usage);
+                    }
                     scan_expr(value, val_sid, done_sid, usage);
                 }
-                StmtKind::ElemSet { container, index, value, .. } => {
+                StmtKind::ElemSet {
+                    container,
+                    index,
+                    value,
+                    ..
+                } => {
                     scan_expr(container, val_sid, done_sid, usage);
                     scan_expr(index, val_sid, done_sid, usage);
                     scan_expr(value, val_sid, done_sid, usage);
@@ -3218,7 +3754,11 @@ fn analyze_scalar_iter_results(
                     scan_expr(index, val_sid, done_sid, usage);
                     scan_expr(value, val_sid, done_sid, usage);
                 }
-                StmtKind::Suspend { value, result_local, .. } => {
+                StmtKind::Suspend {
+                    value,
+                    result_local,
+                    ..
+                } => {
                     usage.entry(*result_local).or_default().invalid_defs += 1;
                     scan_expr(value, val_sid, done_sid, usage);
                 }
@@ -3279,7 +3819,8 @@ fn compute_pure_fast_funcs(module: &AotModule) -> HashSet<crate::ir::FuncId> {
     loop {
         let mut removed = Vec::new();
         for &fid in &candidates {
-            let FunctionLowering::Compiled { body, .. } = &module.functions[fid.0 as usize].lowering
+            let FunctionLowering::Compiled { body, .. } =
+                &module.functions[fid.0 as usize].lowering
             else {
                 removed.push(fid);
                 continue;
@@ -3358,7 +3899,10 @@ fn stmts_are_pure_fast(stmts: &[crate::ir::Stmt], pure_fns: &HashSet<crate::ir::
                 lhs.ty != ValType::JsVal && expr_ok(lhs, pure_fns) && expr_ok(rhs, pure_fns)
             }
             ExprKind::CallDirect { func, args, .. } => {
-                pure_fns.contains(func) && args.iter().all(|a| a.ty != ValType::JsVal && expr_ok(a, pure_fns))
+                pure_fns.contains(func)
+                    && args
+                        .iter()
+                        .all(|a| a.ty != ValType::JsVal && expr_ok(a, pure_fns))
             }
             _ => false,
         }
@@ -3391,7 +3935,9 @@ fn stmts_are_pure_fast(stmts: &[crate::ir::Stmt], pure_fns: &HashSet<crate::ir::
             hoisted_containers.is_empty()
                 && hoisted_objects.is_empty()
                 && dense_axpy.is_none()
-                && cond.as_ref().is_none_or(|c| c.ty != ValType::JsVal && expr_ok(c, pure_fns))
+                && cond
+                    .as_ref()
+                    .is_none_or(|c| c.ty != ValType::JsVal && expr_ok(c, pure_fns))
                 && stmts_are_pure_fast(body, pure_fns)
                 && update
                     .as_deref()

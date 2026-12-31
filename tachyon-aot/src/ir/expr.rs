@@ -4,9 +4,9 @@ use tachyon_frontend::TypedArrayKind;
 
 use super::fold::{const_truthiness, fold_binary, fold_convert, fold_unary};
 use super::types::{
-    AbiSymbolId, ArrayHoMethod, BinOp, ConstLit, ConvertOp, Effects, FuncId, LocalId, LogicalOp, PropKey,
-    RawScalarKind, SoaId,
-    SafepointId, ShapeDescId, ShapeSlotHint, StringId, UnOp, ValType,
+    AbiSymbolId, ArrayHoMethod, BinOp, ConstLit, ConvertOp, Effects, FuncId, LocalId, LogicalOp,
+    PropKey, RawScalarKind, SafepointId, ShapeDescId, ShapeSlotHint, SoaId, StringId, UnOp,
+    ValType,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -623,4 +623,3 @@ impl Expr {
         }
     }
 }
-

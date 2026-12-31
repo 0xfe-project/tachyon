@@ -417,7 +417,9 @@ impl Runtime {
     pub fn persistent(&self, value: Value) -> Result<super::value::PersistentHandle, RuntimeError> {
         let handle = super::value::PersistentHandle::new(value);
         if !handle.belongs_to(self) {
-            return Err(RuntimeError::Invariant("value belongs to a different runtime"));
+            return Err(RuntimeError::Invariant(
+                "value belongs to a different runtime",
+            ));
         }
         Ok(handle)
     }

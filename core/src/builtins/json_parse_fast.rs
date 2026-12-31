@@ -66,7 +66,10 @@ struct FastParser<'a> {
     key_cache: [KeyCacheEntry; KEY_CACHE_SIZE],
 }
 
-pub(super) fn try_parse(cx: &mut Cx<'_>, text_id: crate::value::StringId) -> Result<FastParseOutcome, Throw> {
+pub(super) fn try_parse(
+    cx: &mut Cx<'_>,
+    text_id: crate::value::StringId,
+) -> Result<FastParseOutcome, Throw> {
     let repr = cx.heap.string(text_id).repr();
     let Some(bytes) = repr.as_one_byte() else {
         return Ok(FastParseOutcome::Bail);
@@ -247,7 +250,10 @@ impl<'a> FastParser<'a> {
         // following existing shape transitions. Values are pushed to the root stack
         // so GC can run safely during nested value parsing.
         let start_epoch = cx.heap.aot_view.shape_epoch();
-        let mut cur_shape: Option<ShapeId> = Some(cx.heap.root_shape(Some(self.obj_proto), ObjectKind::Ordinary));
+        let mut cur_shape: Option<ShapeId> = Some(
+            cx.heap
+                .root_shape(Some(self.obj_proto), ObjectKind::Ordinary),
+        );
         let mark = cx.heap.roots().mark();
         let mut keys_inline = [PropertyKey::from_raw(0); 16];
         let mut vals_inline = [Value::UNDEFINED; 16];
@@ -284,12 +290,21 @@ impl<'a> FastParser<'a> {
             count += 1;
 
             cur_shape = if let Some(ns) = next_shape {
-                if cx.heap.aot_view.shape_epoch() == start_epoch { Some(ns) } else { None }
+                if cx.heap.aot_view.shape_epoch() == start_epoch {
+                    Some(ns)
+                } else {
+                    None
+                }
             } else if let Some(sid) = cur_shape {
-                if matches!(key.kind(), KeyKind::Index(_)) || cx.heap.aot_view.shape_epoch() != start_epoch {
+                if matches!(key.kind(), KeyKind::Index(_))
+                    || cx.heap.aot_view.shape_epoch() != start_epoch
+                {
                     None
                 } else {
-                    cx.heap.shape(sid).transitions.find(key, PropertyFlags::DEFAULT)
+                    cx.heap
+                        .shape(sid)
+                        .transitions
+                        .find(key, PropertyFlags::DEFAULT)
                 }
             } else {
                 None
@@ -312,15 +327,14 @@ impl<'a> FastParser<'a> {
         }
 
         if count <= 16 {
-            if let Some(final_shape) = cur_shape {
-                if let Some(obj) = cx
+            if let Some(final_shape) = cur_shape
+                && let Some(obj) = cx
                     .heap
                     .alloc_object_with_cached_shape(final_shape, start_epoch, &vals_inline[..count])
                     .map_err(|e| FastErr::Throw(error::heap_error(cx, e)))?
-                {
-                    cx.heap.roots().truncate(mark);
-                    return Ok(Value::object(obj));
-                }
+            {
+                cx.heap.roots().truncate(mark);
+                return Ok(Value::object(obj));
             }
             let obj = cx
                 .heap
@@ -350,15 +364,14 @@ impl<'a> FastParser<'a> {
         let mut vals = Vec::with_capacity(count);
         vals.extend_from_slice(&vals_inline);
         vals.extend_from_slice(&vals_overflow);
-        if let Some(final_shape) = cur_shape {
-            if let Some(obj) = cx
+        if let Some(final_shape) = cur_shape
+            && let Some(obj) = cx
                 .heap
                 .alloc_object_with_cached_shape(final_shape, start_epoch, &vals)
                 .map_err(|e| FastErr::Throw(error::heap_error(cx, e)))?
-            {
-                cx.heap.roots().truncate(mark);
-                return Ok(Value::object(obj));
-            }
+        {
+            cx.heap.roots().truncate(mark);
+            return Ok(Value::object(obj));
         }
         let obj = cx
             .heap
@@ -366,7 +379,11 @@ impl<'a> FastParser<'a> {
             .map_err(|e| FastErr::Throw(error::heap_error(cx, e)))?;
         cx.heap.roots().push(Value::object(obj));
         for i in 0..count {
-            let k = if i < 16 { keys_inline[i] } else { keys_overflow[i - 16] };
+            let k = if i < 16 {
+                keys_inline[i]
+            } else {
+                keys_overflow[i - 16]
+            };
             let v = vals[i];
             if matches!(k.kind(), KeyKind::Index(_)) {
                 internal::create_data_property(cx, obj, k, v)?;
@@ -453,8 +470,14 @@ impl<'a> FastParser<'a> {
 
         while i + 8 <= len {
             let w = u64::from_ne_bytes([
-                input[i], input[i + 1], input[i + 2], input[i + 3],
-                input[i + 4], input[i + 5], input[i + 6], input[i + 7],
+                input[i],
+                input[i + 1],
+                input[i + 2],
+                input[i + 3],
+                input[i + 4],
+                input[i + 5],
+                input[i + 6],
+                input[i + 7],
             ]);
             if word_has_str_special(w) == 0 {
                 i += 8;
@@ -493,8 +516,11 @@ impl<'a> FastParser<'a> {
             // without hashing or atom-table lookup.
             if let Some(sid) = cur_shape
                 && cx.heap.aot_view.shape_epoch() == start_epoch
-                && let Some((expected_key, next_shape)) =
-                    cx.heap.shape(sid).transitions.single_transition(PropertyFlags::DEFAULT)
+                && let Some((expected_key, next_shape)) = cx
+                    .heap
+                    .shape(sid)
+                    .transitions
+                    .single_transition(PropertyFlags::DEFAULT)
                 && let KeyKind::String(expected_str) = expected_key.kind()
                 && cx.heap.string(expected_str).repr().as_one_byte() == Some(slice)
             {

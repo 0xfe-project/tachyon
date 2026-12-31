@@ -26,9 +26,7 @@
 
 use std::collections::HashMap;
 
-use codegen_core::{
-    CompiledArtifact, RelocKind, RelocTarget, SectionId, SectionKind, TargetArch,
-};
+use codegen_core::{CompiledArtifact, RelocKind, RelocTarget, SectionId, SectionKind, TargetArch};
 
 pub const IMAGE_MAGIC: &[u8; 8] = b"TACHIMG1";
 pub const TRAILER_MAGIC: &[u8; 8] = b"TACHEND1";
@@ -121,16 +119,20 @@ pub fn emit_tachyon_image(artifact: &CompiledArtifact) -> Result<Vec<u8>, String
     let mut sym_map: HashMap<codegen_core::SymbolId, (u8, u64)> = HashMap::new();
     let mut entry_offset: Option<u32> = None;
     for sym in &obj.symbols {
-        let &(fsec, base) = sec_map
-            .get(&sym.section)
-            .ok_or_else(|| format!("symbol {} references unknown section {:?}", sym.name, sym.section))?;
+        let &(fsec, base) = sec_map.get(&sym.section).ok_or_else(|| {
+            format!(
+                "symbol {} references unknown section {:?}",
+                sym.name, sym.section
+            )
+        })?;
         let flat_off = base as u64 + sym.offset;
         sym_map.insert(sym.id, (fsec, flat_off));
         if sym.name == "main" && fsec == SEC_TEXT {
             entry_offset = Some(flat_off as u32);
         }
     }
-    let entry_offset = entry_offset.ok_or_else(|| "Tachyon Image requires exported `main` symbol".to_owned())?;
+    let entry_offset =
+        entry_offset.ok_or_else(|| "Tachyon Image requires exported `main` symbol".to_owned())?;
 
     // Collect extern symbols (strip leading underscore if any on macOS).
     let mut ext_names: Vec<String> = Vec::with_capacity(obj.extern_symbols.len());
@@ -163,7 +165,11 @@ pub fn emit_tachyon_image(artifact: &CompiledArtifact) -> Result<Vec<u8>, String
             RelocKind::X64CallRel32 => RELOC_X64_CALL_REL32,
             RelocKind::X64PcRel32 => RELOC_X64_PCREL32,
             RelocKind::X64GotPcRel32 => RELOC_X64_GOT_PCREL32,
-            other => return Err(format!("unsupported reloc kind in Tachyon Image: {other:?}")),
+            other => {
+                return Err(format!(
+                    "unsupported reloc kind in Tachyon Image: {other:?}"
+                ));
+            }
         };
 
         match r.target {
@@ -193,9 +199,9 @@ pub fn emit_tachyon_image(artifact: &CompiledArtifact) -> Result<Vec<u8>, String
                 }
             }
             RelocTarget::SectionOffset { section, offset } => {
-                let &(tsec, tbase) = sec_map
-                    .get(&section)
-                    .ok_or_else(|| format!("reloc references unknown target section {:?}", section))?;
+                let &(tsec, tbase) = sec_map.get(&section).ok_or_else(|| {
+                    format!("reloc references unknown target section {:?}", section)
+                })?;
                 let toff = tbase as u64 + offset;
                 if src_sec == SEC_TEXT
                     && tsec == SEC_TEXT
@@ -233,7 +239,8 @@ pub fn emit_tachyon_image(artifact: &CompiledArtifact) -> Result<Vec<u8>, String
         }
     }
 
-    let mut out = Vec::with_capacity(64 + text.len() + rodata.len() + data.len() + relocs.len() * 24);
+    let mut out =
+        Vec::with_capacity(64 + text.len() + rodata.len() + data.len() + relocs.len() * 24);
     out.extend_from_slice(IMAGE_MAGIC);
     push_u32(&mut out, IMAGE_VERSION);
     push_u32(&mut out, arch);

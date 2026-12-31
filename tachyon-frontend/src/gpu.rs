@@ -190,7 +190,10 @@ pub fn parse_shared_directive(trivia: &str) -> Result<Option<u32>, String> {
         };
         let align = if rest.is_empty() {
             0
-        } else if let Some(inner) = rest.strip_prefix("align(").and_then(|r| r.strip_suffix(')')) {
+        } else if let Some(inner) = rest
+            .strip_prefix("align(")
+            .and_then(|r| r.strip_suffix(')'))
+        {
             let n: u32 = inner
                 .trim()
                 .parse()
@@ -210,7 +213,10 @@ pub fn parse_shared_directive(trivia: &str) -> Result<Option<u32>, String> {
 }
 
 fn parse_workgroup_spec(rest: &str) -> Result<[u32; 3], String> {
-    let inner = if let Some(s) = rest.strip_prefix("workgroup(").and_then(|r| r.strip_suffix(')')) {
+    let inner = if let Some(s) = rest
+        .strip_prefix("workgroup(")
+        .and_then(|r| r.strip_suffix(')'))
+    {
         s
     } else if let Some(s) = rest
         .strip_prefix("workgroup_size(")
@@ -264,7 +270,9 @@ fn validate_gpu_struct(
     visiting: &mut HashSet<String>,
 ) -> Result<(), String> {
     let Some(&layout) = structs_by_name.get(name) else {
-        return Err(format!("unknown //@tachyon struct '{name}' used in GPU kernel"));
+        return Err(format!(
+            "unknown //@tachyon struct '{name}' used in GPU kernel"
+        ));
     };
     if layout.repr.packed {
         return Err(format!(
@@ -383,7 +391,7 @@ fn parse_gpu_param_type(
     ))
 }
 
-fn node_text<'a>(source: &'a str, n: P<Node>) -> &'a str {
+fn node_text(source: &str, n: P<Node>) -> &str {
     let raw = n.pos().source_offset().unwrap_or(0);
     let start = tsrs_scanner::skip_trivia(source, raw) as usize;
     let end = n.end().source_offset().unwrap_or(0) as usize;
@@ -426,7 +434,9 @@ fn walk_gpu_node(
     };
     match n.kind() {
         K::TryStatement | K::CatchClause | K::ThrowStatement => {
-            *err = Some(reject("try/catch/finally/throw is not allowed in GPU kernels"));
+            *err = Some(reject(
+                "try/catch/finally/throw is not allowed in GPU kernels",
+            ));
             return;
         }
         K::AwaitExpression | K::YieldExpression => {
@@ -438,7 +448,9 @@ fn walk_gpu_node(
             return;
         }
         K::ClassDeclaration | K::ClassExpression | K::NewExpression => {
-            *err = Some(reject("class/new heap allocation is not allowed in GPU kernels"));
+            *err = Some(reject(
+                "class/new heap allocation is not allowed in GPU kernels",
+            ));
             return;
         }
         K::ObjectLiteralExpression => {
@@ -458,7 +470,9 @@ fn walk_gpu_node(
             return;
         }
         K::ArrowFunction | K::FunctionExpression | K::FunctionDeclaration => {
-            *err = Some(reject("nested functions/closures are not allowed inside GPU kernels"));
+            *err = Some(reject(
+                "nested functions/closures are not allowed inside GPU kernels",
+            ));
             return;
         }
         K::ForInStatement | K::ForOfStatement => {
@@ -466,7 +480,9 @@ fn walk_gpu_node(
             return;
         }
         K::DeleteExpression | K::TypeOfExpression | K::VoidExpression => {
-            *err = Some(reject("delete/typeof/void operators are not allowed in GPU kernels"));
+            *err = Some(reject(
+                "delete/typeof/void operators are not allowed in GPU kernels",
+            ));
             return;
         }
         K::ThisKeyword | K::SuperKeyword => {
@@ -476,7 +492,9 @@ fn walk_gpu_node(
         K::BinaryExpression => {
             let op = n.as_binary_expression().operator_token.kind();
             if matches!(op, K::InKeyword | K::InstanceOfKeyword) {
-                *err = Some(reject("in/instanceof operators are not allowed in GPU kernels"));
+                *err = Some(reject(
+                    "in/instanceof operators are not allowed in GPU kernels",
+                ));
                 return;
             }
         }
@@ -592,7 +610,10 @@ pub fn collect_gpu_metadata_checked(
                     offset: start,
                 });
             }
-            let callee_text = init.expression().map(|e| node_text(source, e)).unwrap_or("");
+            let callee_text = init
+                .expression()
+                .map(|e| node_text(source, e))
+                .unwrap_or("");
             if callee_text != "gpu.shared" && callee_text != "shared" {
                 return Err(GpuDiagnosticError {
                     message: format!(
@@ -753,7 +774,9 @@ pub fn collect_gpu_metadata_checked(
             let pty_str = node_text(source, pty_node);
             let pty = parse_gpu_param_type(pty_str, &structs_by_name).map_err(|message| {
                 GpuDiagnosticError {
-                    message: format!("in //@tachyon kernel '{kname}' parameter '{pname}': {message}"),
+                    message: format!(
+                        "in //@tachyon kernel '{kname}' parameter '{pname}': {message}"
+                    ),
                     offset: node_start(source, pty_node),
                 }
             })?;
@@ -854,17 +877,31 @@ function reduceSum(inp: Buffer<i32>, out: BufferMut<i32>): void {
 //@tachyon kernel workgroup(64)
 function bad(x: f32): f32 { return x; }
 "#;
-        let e = lower("bad_ret.ts", bad_ret, SourceKind::TypeScript, ParseGoal::Script)
-            .expect_err("must reject non-void kernel");
+        let e = lower(
+            "bad_ret.ts",
+            bad_ret,
+            SourceKind::TypeScript,
+            ParseGoal::Script,
+        )
+        .expect_err("must reject non-void kernel");
         assert!(e.message.contains("must return void"), "got: {}", e.message);
 
         let bad_param = r#"
 //@tachyon kernel workgroup(64)
 function bad(s: string): void {}
 "#;
-        let e = lower("bad_param.ts", bad_param, SourceKind::TypeScript, ParseGoal::Script)
-            .expect_err("must reject string param");
-        assert!(e.message.contains("unsupported GPU kernel parameter"), "got: {}", e.message);
+        let e = lower(
+            "bad_param.ts",
+            bad_param,
+            SourceKind::TypeScript,
+            ParseGoal::Script,
+        )
+        .expect_err("must reject string param");
+        assert!(
+            e.message.contains("unsupported GPU kernel parameter"),
+            "got: {}",
+            e.message
+        );
 
         let bad_packed = r#"
 //@tachyon struct repr(packed)
@@ -877,8 +914,13 @@ interface Packed {
 //@tachyon kernel workgroup(64)
 function bad(p: Buffer<Packed>): void {}
 "#;
-        let e = lower("bad_packed.ts", bad_packed, SourceKind::TypeScript, ParseGoal::Script)
-            .expect_err("must reject packed struct");
+        let e = lower(
+            "bad_packed.ts",
+            bad_packed,
+            SourceKind::TypeScript,
+            ParseGoal::Script,
+        )
+        .expect_err("must reject packed struct");
         assert!(e.message.contains("repr(packed)"), "got: {}", e.message);
 
         let bad_body = r#"
@@ -888,16 +930,26 @@ function bad(out: BufferMut<i32>): void {
     out.set(0, obj.a);
 }
 "#;
-        let e = lower("bad_body.ts", bad_body, SourceKind::TypeScript, ParseGoal::Script)
-            .expect_err("must reject object literal");
+        let e = lower(
+            "bad_body.ts",
+            bad_body,
+            SourceKind::TypeScript,
+            ParseGoal::Script,
+        )
+        .expect_err("must reject object literal");
         assert!(e.message.contains("object literals"), "got: {}", e.message);
 
         let bad_wg = r#"
 //@tachyon kernel workgroup(0, 1, 1)
 function bad(): void {}
 "#;
-        let e = lower("bad_wg.ts", bad_wg, SourceKind::TypeScript, ParseGoal::Script)
-            .expect_err("must reject zero workgroup");
+        let e = lower(
+            "bad_wg.ts",
+            bad_wg,
+            SourceKind::TypeScript,
+            ParseGoal::Script,
+        )
+        .expect_err("must reject zero workgroup");
         assert!(e.message.contains("must be > 0"), "got: {}", e.message);
     }
 }

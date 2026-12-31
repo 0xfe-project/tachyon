@@ -30,7 +30,12 @@ pub fn run(module: &mut AotModule) {
             continue;
         };
         let mut local_shapes = HashMap::new();
-        collect_call_arg_shapes(body, &fn_return_shapes, &mut local_shapes, &mut param_shapes);
+        collect_call_arg_shapes(
+            body,
+            &fn_return_shapes,
+            &mut local_shapes,
+            &mut param_shapes,
+        );
     }
 
     for func in &mut module.functions {
@@ -317,7 +322,11 @@ fn collect_call_arg_shapes(
     }
 }
 
-fn find_shape_slot(shapes: &[ShapeDescriptor], shape_id: ShapeDescId, key: StringId) -> Option<u32> {
+fn find_shape_slot(
+    shapes: &[ShapeDescriptor],
+    shape_id: ShapeDescId,
+    key: StringId,
+) -> Option<u32> {
     let desc = shapes.get(shape_id.0 as usize)?;
     desc.keys.iter().position(|k| *k == key).map(|i| i as u32)
 }
@@ -404,10 +413,7 @@ fn annotate_stmt(
             known_shapes.retain(|k, v| then_map.get(k) == Some(v) && else_map.get(k) == Some(v));
         }
         StmtKind::Loop {
-            cond,
-            update,
-            body,
-            ..
+            cond, update, body, ..
         } => {
             // Conservatively drop locals that are reassigned inside the loop before analyzing body.
             let mut reassigned = Vec::new();
@@ -628,7 +634,11 @@ fn annotate_expr(
             ..
         } => {
             annotate_expr(array, shapes, known_shapes);
-            for c in filter_caps.iter_mut().chain(map_caps.iter_mut()).chain(reduce_caps.iter_mut()) {
+            for c in filter_caps
+                .iter_mut()
+                .chain(map_caps.iter_mut())
+                .chain(reduce_caps.iter_mut())
+            {
                 annotate_expr(c, shapes, known_shapes);
             }
             annotate_expr(init, shapes, known_shapes);

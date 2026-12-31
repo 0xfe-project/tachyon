@@ -3,7 +3,10 @@
 use tachyon_frontend::TypedArrayKind;
 
 use super::expr::Expr;
-use super::types::{DenseAxpyHint, Effects, HoistedContainer, HoistedObject, LabelId, LocalId, PropKey, SafepointId, ShapeSlotHint, SoaId, StringId};
+use super::types::{
+    DenseAxpyHint, Effects, HoistedContainer, HoistedObject, LabelId, LocalId, PropKey,
+    SafepointId, ShapeSlotHint, SoaId, StringId,
+};
 
 /// Kind of coroutine suspension point.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -362,4 +365,3 @@ impl Stmt {
 }
 
 // ---- Build-time constant folding ----
-

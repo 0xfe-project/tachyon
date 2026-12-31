@@ -496,17 +496,16 @@ fn parse_sig_base_type(s: &str) -> Result<SigType, String> {
         } else {
             None
         }
-    }) {
-        if rest.starts_with('*') || rest.starts_with('&') {
-            return parse_sig_base_type(rest);
-        }
+    }) && (rest.starts_with('*') || rest.starts_with('&'))
+    {
+        return parse_sig_base_type(rest);
     }
     if let Some(rest) = s.strip_prefix('*').or_else(|| s.strip_prefix('&')) {
         let mut inner = rest.trim_start();
-        if let Some(after_const) = inner.strip_prefix("const") {
-            if after_const.starts_with(|c: char| c.is_whitespace()) {
-                inner = after_const.trim_start();
-            }
+        if let Some(after_const) = inner.strip_prefix("const")
+            && after_const.starts_with(|c: char| c.is_whitespace())
+        {
+            inner = after_const.trim_start();
         }
         if inner == "void" {
             return Ok(SigType::Ptr);
@@ -721,7 +720,10 @@ fn parse_field_base_type(s: &str) -> Result<StructFieldType, String> {
     }
     // Typed pointer: `*T`, `&T`, `Ptr<T>`, `unsafe.Ptr<T>`
     if let Some(rest) = s.strip_prefix('*').or_else(|| s.strip_prefix('&')) {
-        let inner = rest.trim().strip_prefix("const").map_or(rest.trim(), |r| r.trim());
+        let inner = rest
+            .trim()
+            .strip_prefix("const")
+            .map_or(rest.trim(), |r| r.trim());
         if inner == "void" || inner.is_empty() {
             return Ok(StructFieldType::Ptr);
         }
@@ -775,7 +777,9 @@ fn parse_struct_directive(trivia: &str) -> Result<Option<StructRepr>, String> {
         } else if rest.starts_with("repr(") {
             let (r, tail) = parse_repr_clause(rest)?;
             if !tail.trim().is_empty() {
-                return Err(format!("unexpected trailing tokens in //@tachyon struct: '{tail}'"));
+                return Err(format!(
+                    "unexpected trailing tokens in //@tachyon struct: '{tail}'"
+                ));
             }
             r
         } else {
@@ -974,42 +978,44 @@ pub fn collect_struct_layouts_checked(
             };
             let fname = m_name_node.text().to_owned();
 
-            let (fty, field_align_override) =
-                if let Some(parsed) = parse_field_directive(m_trivia).map_err(|message| {
-                    StructLayoutError {
-                        message: format!("in {name}.{fname}: {message}"),
-                        offset: m_start,
-                    }
+            let (fty, field_align_override) = if let Some(parsed) = parse_field_directive(m_trivia)
+                .map_err(|message| StructLayoutError {
+                    message: format!("in {name}.{fname}: {message}"),
+                    offset: m_start,
                 })? {
-                    parsed
+                parsed
+            } else {
+                let ty_str = if let Some(tn) = member.type_node() {
+                    let ts =
+                        tsrs_scanner::skip_trivia(source, tn.pos().source_offset().unwrap_or(0))
+                            as usize;
+                    let te = tn.end().source_offset().unwrap_or(0) as usize;
+                    source.get(ts..te).unwrap_or("").trim()
                 } else {
-                    let ty_str = if let Some(tn) = member.type_node() {
-                        let ts = tsrs_scanner::skip_trivia(
-                            source,
-                            tn.pos().source_offset().unwrap_or(0),
-                        ) as usize;
-                        let te = tn.end().source_offset().unwrap_or(0) as usize;
-                        source.get(ts..te).unwrap_or("").trim()
-                    } else {
-                        let m_end = member.end().source_offset().unwrap_or(0) as usize;
-                        let member_src = source.get(m_start..m_end).unwrap_or("");
-                        member_src
-                            .split_once(':')
-                            .map(|(_, rhs)| {
-                                rhs.split('=').next().unwrap_or(rhs).trim().trim_end_matches(';').trim()
-                            })
-                            .unwrap_or("")
-                    };
-                    let Some(inferred) = infer_default_field_type(ty_str, &known_names) else {
-                        return Err(StructLayoutError {
-                            message: format!(
-                                "disallowed or unannotated field type '{ty_str}' in //@tachyon-struct {name}.{fname}; only POD types, fixed arrays, pointers, or nested //@tachyon-struct are allowed"
-                            ),
-                            offset: m_start,
-                        });
-                    };
-                    (inferred, None)
+                    let m_end = member.end().source_offset().unwrap_or(0) as usize;
+                    let member_src = source.get(m_start..m_end).unwrap_or("");
+                    member_src
+                        .split_once(':')
+                        .map(|(_, rhs)| {
+                            rhs.split('=')
+                                .next()
+                                .unwrap_or(rhs)
+                                .trim()
+                                .trim_end_matches(';')
+                                .trim()
+                        })
+                        .unwrap_or("")
                 };
+                let Some(inferred) = infer_default_field_type(ty_str, &known_names) else {
+                    return Err(StructLayoutError {
+                        message: format!(
+                            "disallowed or unannotated field type '{ty_str}' in //@tachyon-struct {name}.{fname}; only POD types, fixed arrays, pointers, or nested //@tachyon-struct are allowed"
+                        ),
+                        offset: m_start,
+                    });
+                };
+                (inferred, None)
+            };
 
             fields.push((fname, fty, field_align_override, m_start));
         }
@@ -1076,10 +1082,7 @@ pub fn collect_struct_layouts_checked(
         for (fname, fty, field_align_override, foff) in &p.fields {
             let Some((fsize, natural_align)) = fty.size_align(resolved) else {
                 return Err(StructLayoutError {
-                    message: format!(
-                        "failed to compute layout for field {}.{}",
-                        p.name, fname
-                    ),
+                    message: format!("failed to compute layout for field {}.{}", p.name, fname),
                     offset: *foff,
                 });
             };
@@ -1088,12 +1091,11 @@ pub fn collect_struct_layouts_checked(
             } else {
                 natural_align.max(field_align_override.unwrap_or(1))
             };
-            cur_offset = align_up(cur_offset, effective_align).ok_or_else(|| {
-                StructLayoutError {
+            cur_offset =
+                align_up(cur_offset, effective_align).ok_or_else(|| StructLayoutError {
                     message: format!("struct layout offset overflow in {}", p.name),
                     offset: *foff,
-                }
-            })?;
+                })?;
             max_align = max_align.max(effective_align);
             fields.push(StructFieldLayout {
                 name: fname.clone(),
@@ -1102,12 +1104,12 @@ pub fn collect_struct_layouts_checked(
                 size: fsize,
                 align: effective_align,
             });
-            cur_offset = cur_offset.checked_add(fsize).ok_or_else(|| {
-                StructLayoutError {
+            cur_offset = cur_offset
+                .checked_add(fsize)
+                .ok_or_else(|| StructLayoutError {
                     message: format!("struct layout size overflow in {}", p.name),
                     offset: *foff,
-                }
-            })?;
+                })?;
         }
 
         let struct_align = if p.repr.packed {
@@ -1284,7 +1286,8 @@ interface Bad { name: string; }
         assert_eq!(s1.ret, SigType::I32);
         assert_eq!(s1.args.len(), 3);
 
-        let s2 = parse_fn_sig("fn(repr(packed){u8, i32}, {u8, i32 align(8)}) -> {f64, f64}").unwrap();
+        let s2 =
+            parse_fn_sig("fn(repr(packed){u8, i32}, {u8, i32 align(8)}) -> {f64, f64}").unwrap();
         assert!(!s2.variadic);
         assert_eq!(s2.args.len(), 2);
         match &s2.args[0] {

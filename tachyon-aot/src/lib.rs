@@ -14,7 +14,6 @@ pub mod opt;
 pub mod rooting;
 
 pub use backend::{AotBackend, CompileError, TextDumpBackend, compile_with_backend};
-pub use njvm_backend::{NjvmBackend, NjvmBackendConfig, NjvmBackendError, NjvmBackendOutput};
 pub use driver::{
     NativeBuildArtifact, NativeBuildConfig, NativeBuildError, compile_source_to_image,
     compile_source_to_native,
@@ -29,4 +28,5 @@ pub use module::{
     AbiSymbol, AotFunction, AotModule, FallbackReason, FunctionLowering, LocalDecl,
     SafepointRootPlan, ShapeDescriptor, UpvalueDecl, ValidationError,
 };
+pub use njvm_backend::{NjvmBackend, NjvmBackendConfig, NjvmBackendError, NjvmBackendOutput};
 pub use tachyon_frontend::{ParseGoal, SourceKind, TypedArrayKind};

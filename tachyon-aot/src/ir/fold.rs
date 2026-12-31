@@ -140,4 +140,3 @@ pub(super) fn fold_convert(op: ConvertOp, arg: &Expr) -> Option<Expr> {
         _ => None,
     }
 }
-

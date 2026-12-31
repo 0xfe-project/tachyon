@@ -83,10 +83,7 @@ pub fn run(module: &mut AotModule) {
 pub fn explain_module(module: &AotModule) -> Vec<ExplainNote> {
     let mut notes = Vec::new();
     for f in &module.functions {
-        let fname = f
-            .name
-            .clone()
-            .unwrap_or_else(|| format!("<fn#{}>", f.id.0));
+        let fname = f.name.clone().unwrap_or_else(|| format!("<fn#{}>", f.id.0));
         match &f.lowering {
             FunctionLowering::Fallback { reason } => {
                 notes.push(ExplainNote {
@@ -99,7 +96,12 @@ pub fn explain_module(module: &AotModule) -> Vec<ExplainNote> {
                 let mut dyn_calls = 0usize;
                 let mut guarded_calls = 0usize;
                 let mut eval_or_globals = 0usize;
-                collect_explain_stmts(body, &mut dyn_calls, &mut guarded_calls, &mut eval_or_globals);
+                collect_explain_stmts(
+                    body,
+                    &mut dyn_calls,
+                    &mut guarded_calls,
+                    &mut eval_or_globals,
+                );
                 if dyn_calls > 0 {
                     notes.push(ExplainNote {
                         func_name: fname.clone(),
@@ -223,6 +225,7 @@ fn collect_explain_stmts(
     }
 }
 
+#[allow(clippy::only_used_in_recursion)]
 fn collect_explain_expr(
     e: &Expr,
     dyn_calls: &mut usize,
@@ -291,9 +294,10 @@ fn eval_closure_set(
 ) -> ClosureSet {
     match &e.kind {
         ExprKind::MakeClosure { func, .. } => ClosureSet::Single(*func),
-        ExprKind::CallDirect { func, .. } => {
-            fn_ret.get(func.0 as usize).copied().unwrap_or(ClosureSet::Unknown)
-        }
+        ExprKind::CallDirect { func, .. } => fn_ret
+            .get(func.0 as usize)
+            .copied()
+            .unwrap_or(ClosureSet::Unknown),
         ExprKind::Local(lid) => local_val
             .get(&(fid, *lid))
             .copied()
@@ -550,7 +554,14 @@ fn annotate_stmts(
                 value,
                 ..
             } => {
-                annotate_expr(fid, container, fn_ret, local_val, array_elem, compiled_flags);
+                annotate_expr(
+                    fid,
+                    container,
+                    fn_ret,
+                    local_val,
+                    array_elem,
+                    compiled_flags,
+                );
                 annotate_expr(fid, index, fn_ret, local_val, array_elem, compiled_flags);
                 annotate_expr(fid, value, fn_ret, local_val, array_elem, compiled_flags);
             }
@@ -563,7 +574,14 @@ fn annotate_stmts(
                 else_body,
             } => {
                 annotate_expr(fid, cond, fn_ret, local_val, array_elem, compiled_flags);
-                annotate_stmts(fid, then_body, fn_ret, local_val, array_elem, compiled_flags);
+                annotate_stmts(
+                    fid,
+                    then_body,
+                    fn_ret,
+                    local_val,
+                    array_elem,
+                    compiled_flags,
+                );
                 if let Some(eb) = else_body {
                     annotate_stmts(fid, eb, fn_ret, local_val, array_elem, compiled_flags);
                 }
@@ -587,8 +605,22 @@ fn annotate_stmts(
             } => {
                 annotate_expr(fid, subject, fn_ret, local_val, array_elem, compiled_flags);
                 for c in cases {
-                    annotate_expr(fid, &mut c.test, fn_ret, local_val, array_elem, compiled_flags);
-                    annotate_stmts(fid, &mut c.body, fn_ret, local_val, array_elem, compiled_flags);
+                    annotate_expr(
+                        fid,
+                        &mut c.test,
+                        fn_ret,
+                        local_val,
+                        array_elem,
+                        compiled_flags,
+                    );
+                    annotate_stmts(
+                        fid,
+                        &mut c.body,
+                        fn_ret,
+                        local_val,
+                        array_elem,
+                        compiled_flags,
+                    );
                 }
                 if let Some(d) = default_body {
                     annotate_stmts(fid, d, fn_ret, local_val, array_elem, compiled_flags);
@@ -637,13 +669,16 @@ fn annotate_expr(
             for a in args {
                 annotate_expr(fid, a, fn_ret, local_val, array_elem, compiled_flags);
             }
-            if !*is_new && known_callee.is_none() {
-                if let ClosureSet::Single(target) =
+            if !*is_new
+                && known_callee.is_none()
+                && let ClosureSet::Single(target) =
                     eval_closure_set(fid, callee, fn_ret, local_val, array_elem)
-                    && compiled_flags.get(target.0 as usize).copied().unwrap_or(false)
-                {
-                    *known_callee = Some(target);
-                }
+                && compiled_flags
+                    .get(target.0 as usize)
+                    .copied()
+                    .unwrap_or(false)
+            {
+                *known_callee = Some(target);
             }
         }
         ExprKind::Binary { lhs, rhs, .. } => {
@@ -659,8 +694,22 @@ fn annotate_expr(
             else_expr,
         } => {
             annotate_expr(fid, cond, fn_ret, local_val, array_elem, compiled_flags);
-            annotate_expr(fid, then_expr, fn_ret, local_val, array_elem, compiled_flags);
-            annotate_expr(fid, else_expr, fn_ret, local_val, array_elem, compiled_flags);
+            annotate_expr(
+                fid,
+                then_expr,
+                fn_ret,
+                local_val,
+                array_elem,
+                compiled_flags,
+            );
+            annotate_expr(
+                fid,
+                else_expr,
+                fn_ret,
+                local_val,
+                array_elem,
+                compiled_flags,
+            );
         }
         ExprKind::Logical { lhs, rhs, .. } => {
             annotate_expr(fid, lhs, fn_ret, local_val, array_elem, compiled_flags);

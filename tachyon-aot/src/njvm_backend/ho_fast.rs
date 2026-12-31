@@ -22,7 +22,7 @@ use super::abi::{
 };
 use super::ir_helpers::{
     FnBuilder, bin, c_f64, c_i32, c_u32, c_u64, call_c_op, conv, is_tag_hi, lget, load,
-    load_heap_view, load_u32, load_u64, load_u8_u32, lset, ptr_elem_u32, store,
+    load_heap_view, load_u8_u32, load_u32, load_u64, lset, ptr_elem_u32, store,
 };
 use super::loop_versioning::emit_unbox_num_or_fail;
 use super::{FnCtx, NjvmEmitter};
@@ -69,7 +69,10 @@ fn check_shape_expr(
             ..
         } => check_shape_expr(arg, param, shape, slots, allow_cmp),
         ExprKind::Binary { op, lhs, rhs, .. } => {
-            let arith = matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::JsAdd);
+            let arith = matches!(
+                op,
+                BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::JsAdd
+            );
             let cmp = allow_cmp
                 && matches!(
                     op,
@@ -104,7 +107,13 @@ fn extract_single_return(module: &AotModule, fid: FuncId) -> Option<(LocalId, Ex
         return None;
     };
     match body.as_slice() {
-        [Stmt { kind: StmtKind::Return { value: Some(e) }, .. }, ..] => Some((f.params[0], e.clone())),
+        [
+            Stmt {
+                kind: StmtKind::Return { value: Some(e) },
+                ..
+            },
+            ..,
+        ] => Some((f.params[0], e.clone())),
         _ => None,
     }
 }
@@ -118,7 +127,14 @@ fn match_binary_reducer(module: &AotModule, fid: FuncId) -> Option<BinaryOp> {
     let FunctionLowering::Compiled { body, .. } = &f.lowering else {
         return None;
     };
-    let [Stmt { kind: StmtKind::Return { value: Some(e) }, .. }, ..] = body.as_slice() else {
+    let [
+        Stmt {
+            kind: StmtKind::Return { value: Some(e) },
+            ..
+        },
+        ..,
+    ] = body.as_slice()
+    else {
         return None;
     };
     fn strip_conv(e: &Expr) -> &Expr {
@@ -127,7 +143,11 @@ fn match_binary_reducer(module: &AotModule, fid: FuncId) -> Option<BinaryOp> {
                 op: ConvertOp::BoxF64 | ConvertOp::UnboxF64,
                 arg,
             } => strip_conv(arg),
-            ExprKind::Unary { op: UnOp::JsToNumber, arg, .. } => strip_conv(arg),
+            ExprKind::Unary {
+                op: UnOp::JsToNumber,
+                arg,
+                ..
+            } => strip_conv(arg),
             _ => e,
         }
     }
@@ -165,7 +185,10 @@ fn emit_shape_f64_expr(fb: &mut FnBuilder, e: &Expr, slot_f64: &HashMap<u32, u32
             fb.emit(lset(l, c_f64(*v)));
             l
         }
-        ExprKind::PropGet { shape_hint: Some(hint), .. } => slot_f64[&hint.slot],
+        ExprKind::PropGet {
+            shape_hint: Some(hint),
+            ..
+        } => slot_f64[&hint.slot],
         ExprKind::Convert { arg, .. } => emit_shape_f64_expr(fb, arg, slot_f64),
         ExprKind::Unary { op, arg, .. } => {
             let a = emit_shape_f64_expr(fb, arg, slot_f64);
@@ -261,24 +284,45 @@ impl<'a> NjvmEmitter<'a> {
         let hv = fb.add_local(Type::Ptr);
         fb.emit(lset(hv, load_heap_view(lget(cx_local))));
         let cached_ep = fb.add_local(Type::U32);
-        fb.emit(lset(cached_ep, load_u32(NExpr::ExternGlobalAddr(sg.shape_epoch_gid), 0)));
+        fb.emit(lset(
+            cached_ep,
+            load_u32(NExpr::ExternGlobalAddr(sg.shape_epoch_gid), 0),
+        ));
         fb.emit(Op::JmpIf {
             cond: bin(BinaryOp::Eq, lget(cached_ep), c_u32(0), Type::U32),
             target: fail,
         });
         fb.emit(Op::JmpIf {
-            cond: bin(BinaryOp::Ne, lget(cached_ep), load_u32(lget(hv), HV_SHAPE_EPOCH), Type::U32),
+            cond: bin(
+                BinaryOp::Ne,
+                lget(cached_ep),
+                load_u32(lget(hv), HV_SHAPE_EPOCH),
+                Type::U32,
+            ),
             target: fail,
         });
         let cached_sh = fb.add_local(Type::U32);
-        fb.emit(lset(cached_sh, load_u32(NExpr::ExternGlobalAddr(sg.shape_cache_gid), 0)));
+        fb.emit(lset(
+            cached_sh,
+            load_u32(NExpr::ExternGlobalAddr(sg.shape_cache_gid), 0),
+        ));
         let objs_ptr = fb.add_local(Type::Ptr);
-        fb.emit(lset(objs_ptr, load(MemType::Ptr, lget(hv), HV_OBJECTS_PTR, 8)));
+        fb.emit(lset(
+            objs_ptr,
+            load(MemType::Ptr, lget(hv), HV_OBJECTS_PTR, 8),
+        ));
         let objs_len = fb.add_local(Type::U32);
         fb.emit(lset(objs_len, load_u32(lget(hv), HV_OBJECTS_LEN)));
         let vals_ptr = fb.add_local(Type::Ptr);
-        fb.emit(lset(vals_ptr, load(MemType::Ptr, lget(hv), HV_VALUES_PTR, 8)));
-        let min_log = if max_slot == 0 { 0 } else { 32 - max_slot.leading_zeros() };
+        fb.emit(lset(
+            vals_ptr,
+            load(MemType::Ptr, lget(hv), HV_VALUES_PTR, 8),
+        ));
+        let min_log = if max_slot == 0 {
+            0
+        } else {
+            32 - max_slot.leading_zeros()
+        };
         HoistedShapeEnv {
             objs_ptr,
             objs_len,
@@ -299,7 +343,12 @@ impl<'a> NjvmEmitter<'a> {
         fail: NLabelId,
     ) -> HashMap<u32, u32> {
         fb.emit(Op::JmpIf {
-            cond: bin(BinaryOp::Eq, is_tag_hi(lget(mel), TAG_OBJECT_HI), c_i32(0), Type::I32),
+            cond: bin(
+                BinaryOp::Eq,
+                is_tag_hi(lget(mel), TAG_OBJECT_HI),
+                c_i32(0),
+                Type::I32,
+            ),
             target: fail,
         });
         let oid = fb.add_local(Type::U32);
@@ -314,7 +363,12 @@ impl<'a> NjvmEmitter<'a> {
             ptr_elem_u32(lget(senv.objs_ptr), lget(oid), u64::from(OBJ_HDR_SIZE)),
         ));
         fb.emit(Op::JmpIf {
-            cond: bin(BinaryOp::Ne, load_u32(lget(hdr), OBJ_HDR_SHAPE), lget(senv.cached_sh), Type::U32),
+            cond: bin(
+                BinaryOp::Ne,
+                load_u32(lget(hdr), OBJ_HDR_SHAPE),
+                lget(senv.cached_sh),
+                Type::U32,
+            ),
             target: fail,
         });
         let slog = fb.add_local(Type::U32);
@@ -332,7 +386,10 @@ impl<'a> NjvmEmitter<'a> {
         let sstart = fb.add_local(Type::U32);
         fb.emit(lset(sstart, load_u32(lget(hdr), OBJ_HDR_SLOTS_START)));
         let slot_base = fb.add_local(Type::Ptr);
-        fb.emit(lset(slot_base, ptr_elem_u32(lget(senv.vals_ptr), lget(sstart), 8)));
+        fb.emit(lset(
+            slot_base,
+            ptr_elem_u32(lget(senv.vals_ptr), lget(sstart), 8),
+        ));
         let mut out = HashMap::with_capacity(sorted_slots.len());
         for &slot in sorted_slots {
             let fl = fb.add_local(Type::F64);
@@ -394,7 +451,12 @@ impl<'a> NjvmEmitter<'a> {
         let mbuf = fb.add_local(Type::Ptr);
         fb.emit(lset(mbuf, load(MemType::Ptr, fb.frame_ptr(mbuf_off), 0, 8)));
         fb.emit(Op::JmpIf {
-            cond: bin(BinaryOp::Eq, conv(Type::Ptr, Type::U64, lget(mbuf)), c_u64(0), Type::U64),
+            cond: bin(
+                BinaryOp::Eq,
+                conv(Type::Ptr, Type::U64, lget(mbuf)),
+                c_u64(0),
+                Type::U64,
+            ),
             target: fallback_entry,
         });
         let senv = self.emit_hoist_shape_env(fb, ctx.cx_local, shape, max_slot, fallback_entry);
@@ -405,15 +467,22 @@ impl<'a> NjvmEmitter<'a> {
             target: fast_done,
         });
         let mel = fb.add_local(Type::U64);
-        fb.emit(lset(mel, load_u64(ptr_elem_u32(lget(mbuf), lget(mi), 8), 0)));
-        let slot_f64 = self.emit_load_elem_shape_slots(fb, mel, &senv, &sorted_slots, fallback_sync);
+        fb.emit(lset(
+            mel,
+            load_u64(ptr_elem_u32(lget(mbuf), lget(mi), 8), 0),
+        ));
+        let slot_f64 =
+            self.emit_load_elem_shape_slots(fb, mel, &senv, &sorted_slots, fallback_sync);
         let cond_i32 = emit_shape_cond_i32(fb, &fe, &slot_f64);
         fb.emit(Op::JmpIf {
             cond: bin(BinaryOp::Eq, lget(cond_i32), c_i32(0), Type::I32),
             target: fast_next,
         });
         let mapped_f = emit_shape_f64_expr(fb, &me, &slot_f64);
-        fb.emit(lset(acc_f, bin(red_op, lget(acc_f), lget(mapped_f), Type::F64)));
+        fb.emit(lset(
+            acc_f,
+            bin(red_op, lget(acc_f), lget(mapped_f), Type::F64),
+        ));
         fb.emit_label(fast_next);
         fb.emit(lset(mi, bin(BinaryOp::Add, lget(mi), c_u32(1), Type::U32)));
         fb.emit(Op::Jmp { target: fast_head });
@@ -421,13 +490,25 @@ impl<'a> NjvmEmitter<'a> {
         fb.emit_label(fast_done);
         let boxed_done = fb.add_local(Type::U64);
         fb.emit_box_f64_into(lget(acc_f), boxed_done);
-        fb.emit(store(MemType::I64, fb.frame_ptr(acc_slot_off), lget(boxed_done), 0, 8));
+        fb.emit(store(
+            MemType::I64,
+            fb.frame_ptr(acc_slot_off),
+            lget(boxed_done),
+            0,
+            8,
+        ));
         fb.emit(Op::Jmp { target: loop_exit });
 
         fb.emit_label(fallback_sync);
         let boxed_fb = fb.add_local(Type::U64);
         fb.emit_box_f64_into(lget(acc_f), boxed_fb);
-        fb.emit(store(MemType::I64, fb.frame_ptr(acc_slot_off), lget(boxed_fb), 0, 8));
+        fb.emit(store(
+            MemType::I64,
+            fb.frame_ptr(acc_slot_off),
+            lget(boxed_fb),
+            0,
+            8,
+        ));
         if let Some(slots_off) = ctx.root_slots_off {
             fb.emit(store(
                 MemType::I64,
@@ -477,7 +558,12 @@ impl<'a> NjvmEmitter<'a> {
         let mbuf = fb.add_local(Type::Ptr);
         fb.emit(lset(mbuf, load(MemType::Ptr, fb.frame_ptr(mbuf_off), 0, 8)));
         fb.emit(Op::JmpIf {
-            cond: bin(BinaryOp::Eq, conv(Type::Ptr, Type::U64, lget(mbuf)), c_u64(0), Type::U64),
+            cond: bin(
+                BinaryOp::Eq,
+                conv(Type::Ptr, Type::U64, lget(mbuf)),
+                c_u64(0),
+                Type::U64,
+            ),
             target: fallback_entry,
         });
         let senv = self.emit_hoist_shape_env(fb, ctx.cx_local, shape, max_slot, fallback_entry);
@@ -488,14 +574,21 @@ impl<'a> NjvmEmitter<'a> {
             target: loop_exit,
         });
         let mel = fb.add_local(Type::U64);
-        fb.emit(lset(mel, load_u64(ptr_elem_u32(lget(mbuf), lget(mi), 8), 0)));
-        let slot_f64 = self.emit_load_elem_shape_slots(fb, mel, &senv, &sorted_slots, fallback_entry);
+        fb.emit(lset(
+            mel,
+            load_u64(ptr_elem_u32(lget(mbuf), lget(mi), 8), 0),
+        ));
+        let slot_f64 =
+            self.emit_load_elem_shape_slots(fb, mel, &senv, &sorted_slots, fallback_entry);
         let cond_i32 = emit_shape_cond_i32(fb, &fe, &slot_f64);
         fb.emit(Op::JmpIf {
             cond: bin(BinaryOp::Eq, lget(cond_i32), c_i32(0), Type::I32),
             target: fast_next,
         });
-        fb.emit(lset(dst_count, bin(BinaryOp::Add, lget(dst_count), c_i32(1), Type::I32)));
+        fb.emit(lset(
+            dst_count,
+            bin(BinaryOp::Add, lget(dst_count), c_i32(1), Type::I32),
+        ));
         fb.emit_label(fast_next);
         fb.emit(lset(mi, bin(BinaryOp::Add, lget(mi), c_u32(1), Type::U32)));
         fb.emit(Op::Jmp { target: fast_head });
@@ -552,13 +645,23 @@ impl<'a> NjvmEmitter<'a> {
             Some(rok),
         ));
         fb.emit(Op::JmpIf {
-            cond: bin(BinaryOp::Eq, conv(Type::U8, Type::I32, lget(rok)), c_i32(0), Type::I32),
+            cond: bin(
+                BinaryOp::Eq,
+                conv(Type::U8, Type::I32, lget(rok)),
+                c_i32(0),
+                Type::I32,
+            ),
             target: fallback_entry,
         });
         let mbuf = fb.add_local(Type::Ptr);
         fb.emit(lset(mbuf, load(MemType::Ptr, fb.frame_ptr(rbuf_off), 0, 8)));
         fb.emit(Op::JmpIf {
-            cond: bin(BinaryOp::Lt, load_u32(fb.frame_ptr(rlen_off), 0), lget(mlen), Type::U32),
+            cond: bin(
+                BinaryOp::Lt,
+                load_u32(fb.frame_ptr(rlen_off), 0),
+                lget(mlen),
+                Type::U32,
+            ),
             target: fallback_entry,
         });
         let dbuf_off = fb.alloc_frame_slot(8, 8);
@@ -575,13 +678,23 @@ impl<'a> NjvmEmitter<'a> {
             Some(dok),
         ));
         fb.emit(Op::JmpIf {
-            cond: bin(BinaryOp::Eq, conv(Type::U8, Type::I32, lget(dok)), c_i32(0), Type::I32),
+            cond: bin(
+                BinaryOp::Eq,
+                conv(Type::U8, Type::I32, lget(dok)),
+                c_i32(0),
+                Type::I32,
+            ),
             target: fallback_entry,
         });
         let dbuf = fb.add_local(Type::Ptr);
         fb.emit(lset(dbuf, load(MemType::Ptr, fb.frame_ptr(dbuf_off), 0, 8)));
         fb.emit(Op::JmpIf {
-            cond: bin(BinaryOp::Lt, load_u32(fb.frame_ptr(dlen_off), 0), lget(mlen), Type::U32),
+            cond: bin(
+                BinaryOp::Lt,
+                load_u32(fb.frame_ptr(dlen_off), 0),
+                lget(mlen),
+                Type::U32,
+            ),
             target: fallback_entry,
         });
         let senv = self.emit_hoist_shape_env(fb, ctx.cx_local, shape, max_slot, fallback_entry);
@@ -592,8 +705,12 @@ impl<'a> NjvmEmitter<'a> {
             target: loop_exit,
         });
         let mel = fb.add_local(Type::U64);
-        fb.emit(lset(mel, load_u64(ptr_elem_u32(lget(mbuf), lget(mi), 8), 0)));
-        let slot_f64 = self.emit_load_elem_shape_slots(fb, mel, &senv, &sorted_slots, fallback_entry);
+        fb.emit(lset(
+            mel,
+            load_u64(ptr_elem_u32(lget(mbuf), lget(mi), 8), 0),
+        ));
+        let slot_f64 =
+            self.emit_load_elem_shape_slots(fb, mel, &senv, &sorted_slots, fallback_entry);
         let res_f = emit_shape_f64_expr(fb, &me, &slot_f64);
         let boxed = fb.add_local(Type::U64);
         fb.emit_box_f64_into(lget(res_f), boxed);
@@ -639,13 +756,28 @@ impl<'a> NjvmEmitter<'a> {
         };
         // Unwrap a single unlabeled block if present, ignoring trailing void Return.
         let mut stmts: &[Stmt] = body;
-        if let [Stmt { kind: StmtKind::Block { label: None, body: inner }, .. }, ..] = stmts {
+        if let [
+            Stmt {
+                kind:
+                    StmtKind::Block {
+                        label: None,
+                        body: inner,
+                    },
+                ..
+            },
+            ..,
+        ] = stmts
+        {
             stmts = inner;
         }
-        let Some(first) = stmts.first() else { return false };
+        let Some(first) = stmts.first() else {
+            return false;
+        };
         // Ensure no other observable statements after the first.
         if stmts.len() > 1
-            && !stmts[1..].iter().all(|s| matches!(s.kind, StmtKind::Return { value: None }))
+            && !stmts[1..]
+                .iter()
+                .all(|s| matches!(s.kind, StmtKind::Return { value: None }))
         {
             return false;
         }
@@ -678,8 +810,15 @@ impl<'a> NjvmEmitter<'a> {
         };
         fn strip_num(e: &Expr) -> &Expr {
             match &e.kind {
-                ExprKind::Convert { op: ConvertOp::UnboxF64 | ConvertOp::BoxF64, arg } => strip_num(arg),
-                ExprKind::Unary { op: UnOp::JsToNumber, arg, .. } => strip_num(arg),
+                ExprKind::Convert {
+                    op: ConvertOp::UnboxF64 | ConvertOp::BoxF64,
+                    arg,
+                } => strip_num(arg),
+                ExprKind::Unary {
+                    op: UnOp::JsToNumber,
+                    arg,
+                    ..
+                } => strip_num(arg),
                 _ => e,
             }
         }
@@ -689,16 +828,24 @@ impl<'a> NjvmEmitter<'a> {
                 key: PropKey::Computed(k),
                 ..
             } if matches!(object.kind, ExprKind::UpvalueGet { slot: 0 }) => k.as_ref(),
-            ExprKind::ElemGet { container, index, .. }
-                if matches!(container.kind, ExprKind::UpvalueGet { slot: 0 }) =>
-            {
-                index.as_ref()
-            }
+            ExprKind::ElemGet {
+                container, index, ..
+            } if matches!(container.kind, ExprKind::UpvalueGet { slot: 0 }) => index.as_ref(),
             _ => return false,
         };
         // Require both index expressions to be the exact same `PropGet(param, shape_hint)`
-        let (ExprKind::PropGet { object: o1, shape_hint: Some(h1), .. }, ExprKind::PropGet { object: o2, shape_hint: Some(h2), .. }) =
-            (&strip_num(idx_e).kind, &strip_num(lhs_idx).kind)
+        let (
+            ExprKind::PropGet {
+                object: o1,
+                shape_hint: Some(h1),
+                ..
+            },
+            ExprKind::PropGet {
+                object: o2,
+                shape_hint: Some(h2),
+                ..
+            },
+        ) = (&strip_num(idx_e).kind, &strip_num(lhs_idx).kind)
         else {
             return false;
         };
@@ -748,13 +895,23 @@ impl<'a> NjvmEmitter<'a> {
             Some(rok),
         ));
         fb.emit(Op::JmpIf {
-            cond: bin(BinaryOp::Eq, conv(Type::U8, Type::I32, lget(rok)), c_i32(0), Type::I32),
+            cond: bin(
+                BinaryOp::Eq,
+                conv(Type::U8, Type::I32, lget(rok)),
+                c_i32(0),
+                Type::I32,
+            ),
             target: fallback_entry,
         });
         let mbuf = fb.add_local(Type::Ptr);
         fb.emit(lset(mbuf, load(MemType::Ptr, fb.frame_ptr(rbuf_off), 0, 8)));
         fb.emit(Op::JmpIf {
-            cond: bin(BinaryOp::Lt, load_u32(fb.frame_ptr(rlen_off), 0), lget(mlen), Type::U32),
+            cond: bin(
+                BinaryOp::Lt,
+                load_u32(fb.frame_ptr(rlen_off), 0),
+                lget(mlen),
+                Type::U32,
+            ),
             target: fallback_entry,
         });
         let bbuf_off = fb.alloc_frame_slot(8, 8);
@@ -771,7 +928,12 @@ impl<'a> NjvmEmitter<'a> {
             Some(bok),
         ));
         fb.emit(Op::JmpIf {
-            cond: bin(BinaryOp::Eq, conv(Type::U8, Type::I32, lget(bok)), c_i32(0), Type::I32),
+            cond: bin(
+                BinaryOp::Eq,
+                conv(Type::U8, Type::I32, lget(bok)),
+                c_i32(0),
+                Type::I32,
+            ),
             target: fallback_entry,
         });
         let bbuf = fb.add_local(Type::Ptr);
@@ -786,14 +948,23 @@ impl<'a> NjvmEmitter<'a> {
             target: loop_exit,
         });
         let mel = fb.add_local(Type::U64);
-        fb.emit(lset(mel, load_u64(ptr_elem_u32(lget(mbuf), lget(mi), 8), 0)));
-        let slot_f64 = self.emit_load_elem_shape_slots(fb, mel, &senv, &sorted_slots, fallback_entry);
+        fb.emit(lset(
+            mel,
+            load_u64(ptr_elem_u32(lget(mbuf), lget(mi), 8), 0),
+        ));
+        let slot_f64 =
+            self.emit_load_elem_shape_slots(fb, mel, &senv, &sorted_slots, fallback_entry);
         // Extract non-negative integer index from `idx_slot` and verify exact integer < blen
         let idx_f = slot_f64[&idx_slot];
         let idx_i = fb.add_local(Type::I32);
         fb.emit(lset(idx_i, conv(Type::F64, Type::I32, lget(idx_f))));
         fb.emit(Op::JmpIf {
-            cond: bin(BinaryOp::Ne, conv(Type::I32, Type::F64, lget(idx_i)), lget(idx_f), Type::F64),
+            cond: bin(
+                BinaryOp::Ne,
+                conv(Type::I32, Type::F64, lget(idx_i)),
+                lget(idx_f),
+                Type::F64,
+            ),
             target: fallback_entry,
         });
         let idx_u = fb.add_local(Type::U32);
@@ -808,7 +979,10 @@ impl<'a> NjvmEmitter<'a> {
         emit_unbox_num_or_fail(fb, load_u64(lget(elem_ptr), 0), cur_f, fallback_entry);
         let add_f = emit_shape_f64_expr(fb, &val_expr, &slot_f64);
         let sum_f = fb.add_local(Type::F64);
-        fb.emit(lset(sum_f, bin(BinaryOp::Add, lget(cur_f), lget(add_f), Type::F64)));
+        fb.emit(lset(
+            sum_f,
+            bin(BinaryOp::Add, lget(cur_f), lget(add_f), Type::F64),
+        ));
         let boxed = fb.add_local(Type::U64);
         fb.emit_box_f64_into(lget(sum_f), boxed);
         fb.emit(store(MemType::I64, lget(elem_ptr), lget(boxed), 0, 8));

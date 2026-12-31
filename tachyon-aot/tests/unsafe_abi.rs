@@ -89,13 +89,7 @@ fn compile_c_abi_fixture_so() -> PathBuf {
             };
             let status = Command::new(cc)
                 .args([
-                    "-std=c11",
-                    "-O2",
-                    "-Wall",
-                    "-Wextra",
-                    "-Werror",
-                    "-shared",
-                    "-fPIC",
+                    "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-shared", "-fPIC",
                 ])
                 .arg(&src)
                 .arg("-o")
@@ -153,8 +147,10 @@ fn interp_abi_preamble(so_path: &Path) -> String {
         assert!(addr != 0, "dlsym({sym}) returned NULL");
         entries.push_str(&format!("{sym}: {addr}"));
     }
-    format!("const ABI = {{{entries}}};
-")
+    format!(
+        "const ABI = {{{entries}}};
+"
+    )
 }
 
 fn aot_abi_preamble(so_path: &Path) -> String {
@@ -256,7 +252,11 @@ fn run_case_dual_mode(case_name: &str) {
     let out_dir = std::env::temp_dir().join("tachyon_unsafe_abi_tests");
     let exe = out_dir.join(format!(
         "{case_name}_{}",
-        if cfg!(feature = "gc-stress") { "stress" } else { "norm" }
+        if cfg!(feature = "gc-stress") {
+            "stress"
+        } else {
+            "norm"
+        }
     ));
     compile_source_to_native(
         &format!("{case_name}.ts"),
@@ -282,12 +282,39 @@ fn run_case_dual_mode(case_name: &str) {
     );
 }
 
-#[test] fn unsafe_abi_01_layouts() { run_case_dual_mode("01_layouts"); }
-#[test] fn unsafe_abi_02_nested_arrays() { run_case_dual_mode("02_nested_arrays"); }
-#[test] fn unsafe_abi_03_class_object_js() { run_case_dual_mode("03_class_object_js"); }
-#[test] fn unsafe_abi_04_struct_array() { run_case_dual_mode("04_struct_array"); }
-#[test] fn unsafe_abi_05_refs_and_addrof() { run_case_dual_mode("05_refs_and_addrof"); }
-#[test] fn unsafe_abi_06_fn_call_scalars() { run_case_dual_mode("06_fn_call_scalars"); }
-#[test] fn unsafe_abi_07_fn_ptr_fields() { run_case_dual_mode("07_fn_ptr_fields"); }
-#[test] fn unsafe_abi_08_byval_structs() { run_case_dual_mode("08_byval_structs"); }
-#[test] fn unsafe_abi_09_gc_stress() { run_case_dual_mode("09_gc_stress"); }
+#[test]
+fn unsafe_abi_01_layouts() {
+    run_case_dual_mode("01_layouts");
+}
+#[test]
+fn unsafe_abi_02_nested_arrays() {
+    run_case_dual_mode("02_nested_arrays");
+}
+#[test]
+fn unsafe_abi_03_class_object_js() {
+    run_case_dual_mode("03_class_object_js");
+}
+#[test]
+fn unsafe_abi_04_struct_array() {
+    run_case_dual_mode("04_struct_array");
+}
+#[test]
+fn unsafe_abi_05_refs_and_addrof() {
+    run_case_dual_mode("05_refs_and_addrof");
+}
+#[test]
+fn unsafe_abi_06_fn_call_scalars() {
+    run_case_dual_mode("06_fn_call_scalars");
+}
+#[test]
+fn unsafe_abi_07_fn_ptr_fields() {
+    run_case_dual_mode("07_fn_ptr_fields");
+}
+#[test]
+fn unsafe_abi_08_byval_structs() {
+    run_case_dual_mode("08_byval_structs");
+}
+#[test]
+fn unsafe_abi_09_gc_stress() {
+    run_case_dual_mode("09_gc_stress");
+}

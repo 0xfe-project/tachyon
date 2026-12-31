@@ -11,9 +11,7 @@ mod stmt;
 
 use std::collections::HashMap;
 
-use tachyon_frontend::syntax::{
-    BindingPattern, BindingPatternKind, Function, Program, Statement,
-};
+use tachyon_frontend::syntax::{BindingPattern, BindingPatternKind, Function, Program, Statement};
 use tachyon_frontend::{
     BindingMetadata, ConstValue, Diagnostic, ParseGoal, SourceKind, TachyonMetadata, TsTypeHint,
     TypedArrayKind,
@@ -338,7 +336,11 @@ fn collect_closure_targets_expr(expr: &Expr, out: &mut Vec<FuncId>) {
             out.push(*map_cb);
             out.push(*reduce_cb);
             collect_closure_targets_expr(array, out);
-            for c in filter_caps.iter().chain(map_caps.iter()).chain(reduce_caps.iter()) {
+            for c in filter_caps
+                .iter()
+                .chain(map_caps.iter())
+                .chain(reduce_caps.iter())
+            {
                 collect_closure_targets_expr(c, out);
             }
             collect_closure_targets_expr(init, out);
@@ -737,7 +739,6 @@ impl<'a> ModuleLowerer<'a> {
     }
 }
 
-
 pub(super) struct FnLowerer {
     pub(super) _func_id: FuncId,
     pub(super) return_type: ValType,
@@ -905,5 +906,4 @@ impl FnLowerer {
         scopes.push(OuterScope { locals: cur });
         scopes
     }
-
 }

@@ -17,7 +17,9 @@
 
 use std::collections::HashSet;
 
-use crate::ir::{BinOp, ConvertOp, Expr, ExprKind, LocalId, PropKey, Stmt, StmtKind, UnOp, ValType};
+use crate::ir::{
+    BinOp, ConvertOp, Expr, ExprKind, LocalId, PropKey, Stmt, StmtKind, UnOp, ValType,
+};
 use crate::module::{AotFunction, AotModule, FunctionLowering};
 
 pub fn run(module: &mut AotModule) {
@@ -58,7 +60,8 @@ fn promote_numeric_return_types(module: &mut AotModule) {
     loop {
         let mut removed = Vec::new();
         for &fid in &candidates {
-            let FunctionLowering::Compiled { body, .. } = &module.functions[fid.0 as usize].lowering
+            let FunctionLowering::Compiled { body, .. } =
+                &module.functions[fid.0 as usize].lowering
             else {
                 removed.push(fid);
                 continue;
@@ -133,7 +136,10 @@ fn expr_is_numeric_with_calls(e: &Expr, candidates: &HashSet<crate::ir::FuncId>)
             lhs,
             rhs,
             ..
-        } => expr_is_numeric_with_calls(lhs, candidates) && expr_is_numeric_with_calls(rhs, candidates),
+        } => {
+            expr_is_numeric_with_calls(lhs, candidates)
+                && expr_is_numeric_with_calls(rhs, candidates)
+        }
         ExprKind::Select {
             then_expr,
             else_expr,
@@ -617,7 +623,9 @@ fn is_guaranteed_numeric(e: &Expr, promoted: &HashSet<LocalId>) -> bool {
             then_expr,
             else_expr,
             ..
-        } => is_guaranteed_numeric(then_expr, promoted) && is_guaranteed_numeric(else_expr, promoted),
+        } => {
+            is_guaranteed_numeric(then_expr, promoted) && is_guaranteed_numeric(else_expr, promoted)
+        }
         ExprKind::Logical { lhs, rhs, .. } => {
             is_guaranteed_numeric(lhs, promoted) && is_guaranteed_numeric(rhs, promoted)
         }
@@ -813,7 +821,9 @@ fn rewrite_stmt(stmt: &mut Stmt, promoted: &HashSet<LocalId>) {
                 rewrite_expr(v, promoted);
             }
         }
-        StmtKind::Throw { value, .. } | StmtKind::Suspend { value, .. } => rewrite_expr(value, promoted),
+        StmtKind::Throw { value, .. } | StmtKind::Suspend { value, .. } => {
+            rewrite_expr(value, promoted)
+        }
         StmtKind::SoaSet { index, value, .. } => {
             rewrite_expr(index, promoted);
             rewrite_expr(value, promoted);
@@ -943,7 +953,11 @@ fn rewrite_expr(expr: &mut Expr, promoted: &HashSet<LocalId>) {
             ..
         } => {
             rewrite_expr(array, promoted);
-            for c in filter_caps.iter_mut().chain(map_caps.iter_mut()).chain(reduce_caps.iter_mut()) {
+            for c in filter_caps
+                .iter_mut()
+                .chain(map_caps.iter_mut())
+                .chain(reduce_caps.iter_mut())
+            {
                 rewrite_expr(c, promoted);
             }
             rewrite_expr(init, promoted);
@@ -1038,17 +1052,16 @@ fn simplify_expr_node(expr: &mut Expr) {
 
     // JsAdd / JsLt / JsLe / JsGt / JsGe / JsStrictEq on two guaranteed-numeric operands -> direct F64 op.
     let replace_bin = match &expr.kind {
-        ExprKind::Binary { op, lhs, rhs, .. } if is_boxed_num(lhs) && is_boxed_num(rhs) => {
-            match op {
-                BinOp::JsAdd => Some((BinOp::Add, ValType::F64)),
-                BinOp::JsLt => Some((BinOp::Lt, ValType::F64)),
-                BinOp::JsLe => Some((BinOp::Le, ValType::F64)),
-                BinOp::JsGt => Some((BinOp::Gt, ValType::F64)),
-                BinOp::JsGe => Some((BinOp::Ge, ValType::F64)),
-                BinOp::JsStrictEq | BinOp::JsEq => Some((BinOp::Eq, ValType::F64)),
-                _ => None,
-            }
-        }
+        ExprKind::Binary { op, lhs, rhs, .. } if is_boxed_num(lhs) && is_boxed_num(rhs) => match op
+        {
+            BinOp::JsAdd => Some((BinOp::Add, ValType::F64)),
+            BinOp::JsLt => Some((BinOp::Lt, ValType::F64)),
+            BinOp::JsLe => Some((BinOp::Le, ValType::F64)),
+            BinOp::JsGt => Some((BinOp::Gt, ValType::F64)),
+            BinOp::JsGe => Some((BinOp::Ge, ValType::F64)),
+            BinOp::JsStrictEq | BinOp::JsEq => Some((BinOp::Eq, ValType::F64)),
+            _ => None,
+        },
         _ => None,
     };
     if let Some((new_op, op_ty)) = replace_bin

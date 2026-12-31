@@ -63,7 +63,9 @@ pub fn resolve_extern_symbol(name: &str) -> Option<usize> {
         "tachyon_get_global" => crate::tachyon_get_global as *const c_void as usize,
         "tachyon_set_global" => crate::tachyon_set_global as *const c_void as usize,
         "tachyon_new_object_lit" => crate::tachyon_new_object_lit as *const c_void as usize,
-        "tachyon_new_object_lit_cached" => crate::tachyon_new_object_lit_cached as *const c_void as usize,
+        "tachyon_new_object_lit_cached" => {
+            crate::tachyon_new_object_lit_cached as *const c_void as usize
+        }
         "tachyon_get_prop" => crate::tachyon_get_prop as *const c_void as usize,
         "tachyon_set_prop" => crate::tachyon_set_prop as *const c_void as usize,
         "tachyon_prop_ic_get" => crate::tachyon_prop_ic_get as *const c_void as usize,
@@ -95,8 +97,12 @@ pub fn resolve_extern_symbol(name: &str) -> Option<usize> {
         "tachyon_coro_set_slot" => crate::tachyon_coro_set_slot as *const c_void as usize,
         "tachyon_gen_next_prepare" => crate::tachyon_gen_next_prepare as *const c_void as usize,
         "tachyon_coro_complete" => crate::tachyon_coro_complete as *const c_void as usize,
-        "tachyon_is_pristine_promise_resolve" => crate::tachyon_is_pristine_promise_resolve as *const c_void as usize,
-        "tachyon_gen_next_unboxed_slow" => crate::tachyon_gen_next_unboxed_slow as *const c_void as usize,
+        "tachyon_is_pristine_promise_resolve" => {
+            crate::tachyon_is_pristine_promise_resolve as *const c_void as usize
+        }
+        "tachyon_gen_next_unboxed_slow" => {
+            crate::tachyon_gen_next_unboxed_slow as *const c_void as usize
+        }
         "tachyon_call" => crate::tachyon_call as *const c_void as usize,
         "tachyon_construct" => crate::tachyon_construct as *const c_void as usize,
         "tachyon_add" => crate::tachyon_add as *const c_void as usize,
@@ -129,7 +135,9 @@ pub fn resolve_extern_symbol(name: &str) -> Option<usize> {
         "tachyon_soa_grow" => crate::tachyon_soa_grow as *const c_void as usize,
         "tachyon_soa_free" => crate::tachyon_soa_free as *const c_void as usize,
         "tachyon_i32_dec_len" => crate::tachyon_i32_dec_len as *const c_void as usize,
-        "tachyon_i32_dec_char_code_at" => crate::tachyon_i32_dec_char_code_at as *const c_void as usize,
+        "tachyon_i32_dec_char_code_at" => {
+            crate::tachyon_i32_dec_char_code_at as *const c_void as usize
+        }
         "memset" => memset as *const c_void as usize,
         "memmove" => memmove as *const c_void as usize,
         "memcpy" => memcpy as *const c_void as usize,
@@ -173,7 +181,10 @@ fn align_up(v: usize, align: usize) -> usize {
 /// Reads an embedded `Tachyon Image v1` from the EOF trailer of `exe_path`.
 pub fn load_embedded_image_from_path(exe_path: &Path) -> Result<Vec<u8>, String> {
     let mut f = File::open(exe_path).map_err(|e| format!("open exe failed: {e}"))?;
-    let len = f.metadata().map_err(|e| format!("stat exe failed: {e}"))?.len();
+    let len = f
+        .metadata()
+        .map_err(|e| format!("stat exe failed: {e}"))?
+        .len();
     if len < 16 {
         return Err("no Tachyon Image embedded in executable".to_owned());
     }
@@ -238,8 +249,8 @@ pub fn run_image(img: &[u8]) -> Result<i32, String> {
         if cur + nlen > img.len() {
             return Err("truncated extern name".to_owned());
         }
-        let name = std::str::from_utf8(&img[cur..cur + nlen])
-            .map_err(|_| "invalid utf8 extern name")?;
+        let name =
+            std::str::from_utf8(&img[cur..cur + nlen]).map_err(|_| "invalid utf8 extern name")?;
         cur += nlen;
         let addr = resolve_extern_symbol(name)
             .ok_or_else(|| format!("unresolved runtime ABI symbol: {name}"))?;
@@ -422,8 +433,8 @@ pub fn run_image_with_runtime(img: &[u8], runtime: &Runtime) -> Result<(i32, Map
         if cur + nlen > img.len() {
             return Err("truncated extern name".to_owned());
         }
-        let name = std::str::from_utf8(&img[cur..cur + nlen])
-            .map_err(|_| "invalid utf8 extern name")?;
+        let name =
+            std::str::from_utf8(&img[cur..cur + nlen]).map_err(|_| "invalid utf8 extern name")?;
         cur += nlen;
         let addr = resolve_extern_symbol(name)
             .ok_or_else(|| format!("unresolved runtime ABI symbol: {name}"))?;

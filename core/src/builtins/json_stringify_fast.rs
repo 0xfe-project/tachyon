@@ -116,7 +116,7 @@ fn push_f64(out: &mut Vec<u8>, n: f64) {
             let v = s100 as u64;
             let frac = (v % 100) as usize;
             let r10 = crate::float::trunc(s10 + 0.5);
-            if frac % 10 != 0 && (r10 / 10.0) != abs {
+            if !frac.is_multiple_of(10) && (r10 / 10.0) != abs {
                 if n < 0.0 {
                     out.push(b'-');
                 }
@@ -129,8 +129,11 @@ fn push_f64(out: &mut Vec<u8>, n: f64) {
             }
         }
     }
-    if abs >= 1e-6 && abs < 1e21 {
-        let mut fbuf = StackFmtBuf { buf: [0u8; 48], len: 0 };
+    if (1e-6..1e21).contains(&abs) {
+        let mut fbuf = StackFmtBuf {
+            buf: [0u8; 48],
+            len: 0,
+        };
         if fmt::write(&mut fbuf, format_args!("{n}")).is_ok() {
             let bytes = &fbuf.buf[..fbuf.len];
             if !bytes.contains(&b'e') && !bytes.contains(&b'E') {
@@ -169,8 +172,14 @@ fn quote_latin1_into(out: &mut Vec<u8>, bytes: &[u8]) {
 
     while i + 8 <= len {
         let w = u64::from_ne_bytes([
-            bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3],
-            bytes[i + 4], bytes[i + 5], bytes[i + 6], bytes[i + 7],
+            bytes[i],
+            bytes[i + 1],
+            bytes[i + 2],
+            bytes[i + 3],
+            bytes[i + 4],
+            bytes[i + 5],
+            bytes[i + 6],
+            bytes[i + 7],
         ]);
         if word_needs_escape(w) == 0 {
             i += 8;
@@ -254,10 +263,8 @@ impl CycleStack {
 
     #[inline(always)]
     fn contains(&self, obj: ObjectId) -> bool {
-        for i in 0..self.len {
-            if self.inline[i] == obj {
-                return true;
-            }
+        if self.inline[..self.len].contains(&obj) {
+            return true;
         }
         !self.overflow.is_empty() && self.overflow.contains(&obj)
     }
@@ -307,25 +314,42 @@ pub(super) fn try_stringify(cx: &mut Cx<'_>, value: Value) -> Result<FastOutcome
     match value.kind() {
         Kind::Undefined | Kind::Symbol => return Ok(FastOutcome::Done(Value::UNDEFINED)),
         Kind::Null => {
-            let s = cx.heap.alloc_latin1(b"null").map_err(|e| error::heap_error(cx, e))?;
+            let s = cx
+                .heap
+                .alloc_latin1(b"null")
+                .map_err(|e| error::heap_error(cx, e))?;
             return Ok(FastOutcome::Done(Value::string(s)));
         }
         Kind::Bool => {
-            let bytes: &[u8] = if value == Value::TRUE { b"true" } else { b"false" };
-            let s = cx.heap.alloc_latin1(bytes).map_err(|e| error::heap_error(cx, e))?;
+            let bytes: &[u8] = if value == Value::TRUE {
+                b"true"
+            } else {
+                b"false"
+            };
+            let s = cx
+                .heap
+                .alloc_latin1(bytes)
+                .map_err(|e| error::heap_error(cx, e))?;
             return Ok(FastOutcome::Done(Value::string(s)));
         }
         Kind::Int32 => {
             let mut tmp = [0u8; 16];
             let slice = format_i64_buf(i64::from(value.as_int32().unwrap()), &mut tmp);
-            let s = cx.heap.alloc_latin1(slice).map_err(|e| error::heap_error(cx, e))?;
+            let s = cx
+                .heap
+                .alloc_latin1(slice)
+                .map_err(|e| error::heap_error(cx, e))?;
             return Ok(FastOutcome::Done(Value::string(s)));
         }
         Kind::Number => {
             let mut out = core::mem::take(&mut cx.heap.json_stringify_buf);
             out.clear();
             push_f64(&mut out, value.as_f64().unwrap());
-            let res = cx.heap.alloc_latin1(&out).map(Value::string).map_err(|e| error::heap_error(cx, e));
+            let res = cx
+                .heap
+                .alloc_latin1(&out)
+                .map(Value::string)
+                .map_err(|e| error::heap_error(cx, e));
             if out.capacity() <= 65_536 {
                 out.clear();
                 cx.heap.json_stringify_buf = out;
@@ -341,7 +365,11 @@ pub(super) fn try_stringify(cx: &mut Cx<'_>, value: Value) -> Result<FastOutcome
             out.clear();
             let bytes = cx.heap.string(sid).repr().as_one_byte().unwrap();
             quote_latin1_into(&mut out, bytes);
-            let res = cx.heap.alloc_latin1(&out).map(Value::string).map_err(|e| error::heap_error(cx, e));
+            let res = cx
+                .heap
+                .alloc_latin1(&out)
+                .map(Value::string)
+                .map_err(|e| error::heap_error(cx, e));
             if out.capacity() <= 65_536 {
                 out.clear();
                 cx.heap.json_stringify_buf = out;
@@ -423,8 +451,11 @@ impl FastStringifier {
                 SerializeResult::Written
             }
             Kind::Bool => {
-                self.out
-                    .extend_from_slice(if value == Value::TRUE { b"true" } else { b"false" });
+                self.out.extend_from_slice(if value == Value::TRUE {
+                    b"true"
+                } else {
+                    b"false"
+                });
                 SerializeResult::Written
             }
             Kind::Int32 => {
@@ -454,7 +485,9 @@ impl FastStringifier {
                     return SerializeResult::Bail;
                 }
                 match header.kind {
-                    ObjectKind::Ordinary => self.serialize_object(heap, obj, header.shape, header, depth),
+                    ObjectKind::Ordinary => {
+                        self.serialize_object(heap, obj, header.shape, header, depth)
+                    }
                     ObjectKind::Array => self.serialize_array(heap, obj, header.shape, depth),
                     _ => SerializeResult::Bail,
                 }
@@ -543,9 +576,7 @@ impl FastStringifier {
                     if !pflags.has(PropertyFlags::ENUMERABLE) {
                         continue;
                     }
-                    let Some(bytes) = rec.repr().as_one_byte() else {
-                        return None;
-                    };
+                    let bytes = rec.repr().as_one_byte()?;
                     let mut quoted = Vec::with_capacity(bytes.len() + 3);
                     quote_latin1_into(&mut quoted, bytes);
                     quoted.push(b':');
@@ -597,7 +628,8 @@ impl FastStringifier {
             if any {
                 self.out.push(b',');
             }
-            self.out.extend_from_slice(&self.shape_cache[cache_idx].2[i].0);
+            self.out
+                .extend_from_slice(&self.shape_cache[cache_idx].2[i].0);
             match self.serialize_value(heap, val, depth + 1) {
                 SerializeResult::Written => {
                     any = true;

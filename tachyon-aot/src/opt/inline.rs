@@ -71,9 +71,9 @@ fn expr_inlineable(e: &Expr, self_id: FuncId, params: &[LocalId]) -> bool {
         ExprKind::Logical { lhs, rhs, .. } => {
             expr_inlineable(lhs, self_id, params) && expr_inlineable(rhs, self_id, params)
         }
-        ExprKind::NewObj { values, .. } => values
-            .iter()
-            .all(|v| expr_inlineable(v, self_id, params)),
+        ExprKind::NewObj { values, .. } => {
+            values.iter().all(|v| expr_inlineable(v, self_id, params))
+        }
         ExprKind::NewArray { elements, .. } => elements
             .iter()
             .all(|el| expr_inlineable(el, self_id, params)),
@@ -88,8 +88,7 @@ fn expr_inlineable(e: &Expr, self_id: FuncId, params: &[LocalId]) -> bool {
             container, index, ..
         } => expr_inlineable(container, self_id, params) && expr_inlineable(index, self_id, params),
         ExprKind::CallDirect { func, args, .. } => {
-            *func != self_id
-                && args.iter().all(|a| expr_inlineable(a, self_id, params))
+            *func != self_id && args.iter().all(|a| expr_inlineable(a, self_id, params))
         }
         _ => false,
     }
@@ -107,7 +106,7 @@ fn subst_expr(e: &Expr, map: &HashMap<LocalId, Expr>) -> Expr {
             }
             ExprKind::Local(*lid)
         }
-        ExprKind::Const(c) => ExprKind::Const(c.clone()),
+        ExprKind::Const(c) => ExprKind::Const(*c),
         ExprKind::Binary {
             op,
             lhs,
@@ -252,9 +251,7 @@ fn inline_in_stmts(
                     inline_in_stmts(eb, caller_id, candidates, locals);
                 }
             }
-            StmtKind::Loop {
-                update, body, ..
-            } => {
+            StmtKind::Loop { update, body, .. } => {
                 inline_in_stmts(body, caller_id, candidates, locals);
                 if let Some(u) = update {
                     inline_in_stmts(u, caller_id, candidates, locals);
@@ -319,30 +316,25 @@ fn inline_in_expr(
         ExprKind::ArrayPush1 { array, value, .. } => {
             inline_in_expr(array, caller_id, candidates, locals, pre);
             inline_in_expr(value, caller_id, candidates, locals, pre);
-            return;
         }
         ExprKind::Binary { lhs, rhs, .. } => {
             inline_in_expr(lhs, caller_id, candidates, locals, pre);
             inline_in_expr(rhs, caller_id, candidates, locals, pre);
-            return;
         }
         ExprKind::Unary { arg, .. }
         | ExprKind::Convert { arg, .. }
         | ExprKind::LenGet { container: arg } => {
             inline_in_expr(arg, caller_id, candidates, locals, pre);
-            return;
         }
         ExprKind::NewObj { values, .. } => {
             for v in values {
                 inline_in_expr(v, caller_id, candidates, locals, pre);
             }
-            return;
         }
         ExprKind::NewArray { elements, .. } => {
             for el in elements {
                 inline_in_expr(el, caller_id, candidates, locals, pre);
             }
-            return;
         }
         ExprKind::CallDirect { func, args, .. } => {
             for a in args.iter_mut() {

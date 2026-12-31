@@ -13,4 +13,6 @@ pub mod runtime;
 #[cfg(feature = "jit")]
 pub use lower::{CompiledGpuModule, CompiledKernel, compile_ts_gpu_kernel, compile_ts_gpu_module};
 #[cfg(feature = "runtime")]
-pub use runtime::{CachedKernel, GpuRuntime, install_gpu_module, locate_or_build_vk_runner, query_gpu_info};
+pub use runtime::{
+    CachedKernel, GpuRuntime, install_gpu_module, locate_or_build_vk_runner, query_gpu_info,
+};

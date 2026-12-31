@@ -15,7 +15,10 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::ptr;
 
-use super::{Native, define, methods, native_closure, native_data, plain_object, symbol_method, to_string_tag};
+use super::{
+    Native, define, methods, native_closure, native_data, plain_object, symbol_method,
+    to_string_tag,
+};
 use crate::heap::HeapError;
 use crate::heap::atom::PropertyKey;
 use crate::heap::object::{InternalData, InternalTag, ObjectKind};
@@ -179,14 +182,16 @@ fn get_prop_str(cx: &mut Cx<'_>, obj: ObjectId, name: &str) -> Result<Value, Thr
 /// `InternalTag::UnsafeLayout` object) into an `Rc<CStructLayout>`.
 pub(crate) fn decode_layout(cx: &mut Cx<'_>, val: Value) -> Result<Rc<CStructLayout>, Throw> {
     let Some(obj) = val.as_object() else {
-        return Err(error::type_error(cx, "unsafe: expected struct layout descriptor"));
+        return Err(error::type_error(
+            cx,
+            "unsafe: expected struct layout descriptor",
+        ));
     };
     if cx.heap.object_kind(obj) == ObjectKind::Builtin
         && cx.heap.internal_tag(obj) == InternalTag::UnsafeLayout
+        && let InternalData::UnsafeLayout(l) = &cx.heap.internal(obj).data
     {
-        if let InternalData::UnsafeLayout(l) = &cx.heap.internal(obj).data {
-            return Ok(Rc::clone(l));
-        }
+        return Ok(Rc::clone(l));
     }
     // Also accept a class constructor with `.__layout`
     let maybe_ctor_layout = get_prop_str(cx, obj, "__layout")?;
@@ -311,8 +316,7 @@ fn make_layout_object(cx: &mut Cx<'_>, layout: Rc<CStructLayout>) -> Result<Valu
             .heap
             .intern(&layout.name)
             .map_err(|e| error::heap_error(cx, e))?;
-        define(cx, obj, "name", Value::string(name_s), ro)
-            .map_err(|e| error::heap_error(cx, e))?;
+        define(cx, obj, "name", Value::string(name_s), ro).map_err(|e| error::heap_error(cx, e))?;
         define(cx, obj, "size", Value::number(f64::from(layout.size)), ro)
             .map_err(|e| error::heap_error(cx, e))?;
         define(cx, obj, "align", Value::number(f64::from(layout.align)), ro)
@@ -329,7 +333,10 @@ fn make_layout_object(cx: &mut Cx<'_>, layout: Rc<CStructLayout>) -> Result<Valu
         for (i, f) in layout.fields.iter().enumerate() {
             let fobj = plain_object(cx, Some(proto), 5).map_err(|e| error::heap_error(cx, e))?;
             root(cx, Value::object(fobj));
-            let fn_s = cx.heap.intern(&f.name).map_err(|e| error::heap_error(cx, e))?;
+            let fn_s = cx
+                .heap
+                .intern(&f.name)
+                .map_err(|e| error::heap_error(cx, e))?;
             let ft_s = cx
                 .heap
                 .intern(&f.ty.type_name())
@@ -348,8 +355,7 @@ fn make_layout_object(cx: &mut Cx<'_>, layout: Rc<CStructLayout>) -> Result<Valu
                 .set_element(arr, i as u32, Value::object(fobj))
                 .map_err(|e| error::heap_error(cx, e))?;
         }
-        define(cx, obj, "fields", Value::object(arr), ro)
-            .map_err(|e| error::heap_error(cx, e))?;
+        define(cx, obj, "fields", Value::object(arr), ro).map_err(|e| error::heap_error(cx, e))?;
         Ok(Value::object(obj))
     })();
     cx.heap.roots().truncate(mark);
@@ -361,10 +367,16 @@ fn make_layout_object(cx: &mut Cx<'_>, layout: Rc<CStructLayout>) -> Result<Valu
 pub(super) fn struct_array_at(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let this = site.this(cx);
     let Some(obj) = this.as_object() else {
-        return Err(error::type_error(cx, "StructArray.prototype.at requires a StructArray"));
+        return Err(error::type_error(
+            cx,
+            "StructArray.prototype.at requires a StructArray",
+        ));
     };
     if cx.heap.object_kind(obj) != ObjectKind::StructArray {
-        return Err(error::type_error(cx, "StructArray.prototype.at requires a StructArray"));
+        return Err(error::type_error(
+            cx,
+            "StructArray.prototype.at requires a StructArray",
+        ));
     }
     let len = {
         let InternalData::StructArray(sa) = &cx.heap.internal(obj).data else {
@@ -431,7 +443,13 @@ pub(super) fn cast_array(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw
     if !len_f.is_finite() || len_f < 0.0 {
         return Err(error::range_error(cx, "unsafe.castArray: invalid length"));
     }
-    let obj = alloc_struct_array_view(cx, CFieldType::Struct(l), len_f as usize, ptr_val as *mut u8, None)?;
+    let obj = alloc_struct_array_view(
+        cx,
+        CFieldType::Struct(l),
+        len_f as usize,
+        ptr_val as *mut u8,
+        None,
+    )?;
     Ok(Value::object(obj))
 }
 
@@ -480,7 +498,10 @@ pub(super) fn addr_of(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
             return Err(error::type_error(cx, "invalid struct"));
         };
         let Some(f) = sd.layout.field(&fname) else {
-            return Err(error::range_error(cx, "unsafe.addrOf: unknown struct field"));
+            return Err(error::range_error(
+                cx,
+                "unsafe.addrOf: unknown struct field",
+            ));
         };
         let addr = unsafe { sd.ptr.add(f.offset as usize) } as usize;
         return Ok(Value::number(addr as u64 as f64));
@@ -513,7 +534,10 @@ pub(super) fn ptr_of(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     root(cx, Value::object(obj));
     let res = (|| -> Result<Value, Throw> {
         let ro = PropertyFlags::data(false, true, false);
-        let ptr_s = cx.heap.intern("ptr").map_err(|e| error::heap_error(cx, e))?;
+        let ptr_s = cx
+            .heap
+            .intern("ptr")
+            .map_err(|e| error::heap_error(cx, e))?;
         define(cx, obj, "kind", Value::string(ptr_s), ro).map_err(|e| error::heap_error(cx, e))?;
         let lobj = make_layout_object(cx, l)?;
         define(cx, obj, "target", lobj, ro).map_err(|e| error::heap_error(cx, e))?;
@@ -525,8 +549,15 @@ pub(super) fn ptr_of(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
 
 // ---- Dynamic FFI stubs (implemented fully in Step t38) ----
 
-pub(crate) fn make_bound_fn(cx: &mut Cx<'_>, fn_addr: usize, sig_dsl: &str) -> Result<Value, Throw> {
-    let sig_s = cx.heap.intern(sig_dsl).map_err(|e| error::heap_error(cx, e))?;
+pub(crate) fn make_bound_fn(
+    cx: &mut Cx<'_>,
+    fn_addr: usize,
+    sig_dsl: &str,
+) -> Result<Value, Throw> {
+    let sig_s = cx
+        .heap
+        .intern(sig_dsl)
+        .map_err(|e| error::heap_error(cx, e))?;
     let data = native_data(
         cx,
         &[Value::number(fn_addr as u64 as f64), Value::string(sig_s)],
@@ -548,7 +579,10 @@ pub(crate) fn extract_bound_fn_ptr(cx: &Cx<'_>, obj: ObjectId) -> Option<usize> 
     Some(addr as u64 as usize)
 }
 
-fn decode_abi_type_val(cx: &mut Cx<'_>, val: Value) -> Result<crate::vm::unsafe_ffi::AbiType, Throw> {
+fn decode_abi_type_val(
+    cx: &mut Cx<'_>,
+    val: Value,
+) -> Result<crate::vm::unsafe_ffi::AbiType, Throw> {
     use crate::vm::unsafe_ffi::{AbiType, parse_abi_type};
     if val.as_string().is_some() {
         let s = val_to_utf8(cx, val)?;
@@ -574,7 +608,10 @@ fn decode_abi_type_val(cx: &mut Cx<'_>, val: Value) -> Result<crate::vm::unsafe_
         let l = decode_layout(cx, val)?;
         return Ok(AbiType::Struct(l));
     }
-    Err(error::range_error(cx, "unsafe.sig: invalid type descriptor"))
+    Err(error::range_error(
+        cx,
+        "unsafe.sig: invalid type descriptor",
+    ))
 }
 
 fn compile_sig_descriptor(
@@ -588,7 +625,10 @@ fn compile_sig_descriptor(
         return Ok(Rc::new(parsed));
     }
     let Some(obj) = val.as_object() else {
-        return Err(error::range_error(cx, "unsafe.sig: expected signature string, FnSig, or descriptor object"));
+        return Err(error::range_error(
+            cx,
+            "unsafe.sig: expected signature string, FnSig, or descriptor object",
+        ));
     };
     if cx.heap.object_kind(obj) == ObjectKind::Builtin
         && cx.heap.internal_tag(obj) == InternalTag::UnsafeSig
@@ -714,14 +754,17 @@ pub(super) fn call(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
 
 pub(super) fn bind(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let fn_addr = arg_ptr(cx, &site, 0)?;
-    let sig_obj = sig(cx, CallSite {
-        this: site.this,
-        args: site.args + 1,
-        argc: site.argc.saturating_sub(1),
-        construct: false,
-        function: site.function,
-        new_target: Value::UNDEFINED,
-    })?;
+    let sig_obj = sig(
+        cx,
+        CallSite {
+            this: site.this,
+            args: site.args + 1,
+            argc: site.argc.saturating_sub(1),
+            construct: false,
+            function: site.function,
+            new_target: Value::UNDEFINED,
+        },
+    )?;
     let data = native_data(cx, &[Value::number(fn_addr as u64 as f64), sig_obj])?;
     let func = native_closure(cx, Native::UnsafeBoundCall, data)?;
     Ok(Value::object(func))
@@ -729,8 +772,14 @@ pub(super) fn bind(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
 
 #[cfg(unix)]
 unsafe extern "C" {
-    fn dlopen(filename: *const core::ffi::c_char, flags: core::ffi::c_int) -> *mut core::ffi::c_void;
-    fn dlsym(handle: *mut core::ffi::c_void, symbol: *const core::ffi::c_char) -> *mut core::ffi::c_void;
+    fn dlopen(
+        filename: *const core::ffi::c_char,
+        flags: core::ffi::c_int,
+    ) -> *mut core::ffi::c_void;
+    fn dlsym(
+        handle: *mut core::ffi::c_void,
+        symbol: *const core::ffi::c_char,
+    ) -> *mut core::ffi::c_void;
 }
 
 pub(super) fn resolve_symbol(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
@@ -752,22 +801,32 @@ pub(super) fn resolve_symbol(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, T
             }
             h
         };
-        let addr = unsafe { dlsym(handle, sym_bytes.as_ptr() as *const core::ffi::c_char) } as usize;
+        let addr =
+            unsafe { dlsym(handle, sym_bytes.as_ptr() as *const core::ffi::c_char) } as usize;
         Ok(Value::number(addr as u64 as f64))
     }
     #[cfg(not(unix))]
     {
         let _ = site;
-        Err(error::range_error(cx, "unsafe._dlsym: unsupported platform"))
+        Err(error::range_error(
+            cx,
+            "unsafe._dlsym: unsupported platform",
+        ))
     }
 }
 
 pub(super) fn fn_ptr_of(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let Some(obj) = site.arg(cx, 0).as_object() else {
-        return Err(error::type_error(cx, "unsafe.fnPtrOf: expected bound unsafe function"));
+        return Err(error::type_error(
+            cx,
+            "unsafe.fnPtrOf: expected bound unsafe function",
+        ));
     };
     let Some(addr) = extract_bound_fn_ptr(cx, obj) else {
-        return Err(error::type_error(cx, "unsafe.fnPtrOf: function is not a bound unsafe function"));
+        return Err(error::type_error(
+            cx,
+            "unsafe.fnPtrOf: function is not a bound unsafe function",
+        ));
     };
     Ok(Value::number(addr as u64 as f64))
 }
@@ -782,7 +841,10 @@ pub(super) fn alloc(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         8
     };
     if size == 0 || !align.is_power_of_two() {
-        return Err(error::range_error(cx, "unsafe.alloc: invalid size or alignment"));
+        return Err(error::range_error(
+            cx,
+            "unsafe.alloc: invalid size or alignment",
+        ));
     }
     let layout = Layout::from_size_align(size, align)
         .map_err(|_| error::range_error(cx, "unsafe.alloc: layout overflow"))?;
@@ -805,7 +867,10 @@ pub(super) fn free(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         8
     };
     if size == 0 || !align.is_power_of_two() {
-        return Err(error::range_error(cx, "unsafe.free: invalid size or alignment"));
+        return Err(error::range_error(
+            cx,
+            "unsafe.free: invalid size or alignment",
+        ));
     }
     let layout = Layout::from_size_align(size, align)
         .map_err(|_| error::range_error(cx, "unsafe.free: layout overflow"))?;
@@ -890,7 +955,9 @@ pub(super) fn read_bool(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
 }
 pub(super) fn read_ptr(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
     let p = ptr_at(cx, &site)? as *const usize;
-    Ok(Value::number(unsafe { ptr::read_unaligned(p) } as u64 as f64))
+    Ok(Value::number(
+        unsafe { ptr::read_unaligned(p) } as u64 as f64
+    ))
 }
 
 pub(super) fn write_i8(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
@@ -900,7 +967,7 @@ pub(super) fn write_i8(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> 
     Ok(Value::UNDEFINED)
 }
 pub(super) fn write_u8(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
-    let p = ptr_at(cx, &site)? as *mut u8;
+    let p = ptr_at(cx, &site)?;
     let v = arg_num(cx, &site, 2)? as u32 as u8;
     unsafe { ptr::write_unaligned(p, v) };
     Ok(Value::UNDEFINED)
@@ -954,7 +1021,7 @@ pub(super) fn write_f64(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw>
     Ok(Value::UNDEFINED)
 }
 pub(super) fn write_bool(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
-    let p = ptr_at(cx, &site)? as *mut u8;
+    let p = ptr_at(cx, &site)?;
     let v = u8::from(ops::to_boolean(cx.heap, site.arg(cx, 2)));
     unsafe { ptr::write_unaligned(p, v) };
     Ok(Value::UNDEFINED)

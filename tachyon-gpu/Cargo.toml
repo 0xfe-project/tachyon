@@ -38,7 +38,7 @@ njvm-gpu-lower = { git = "https://github.com/0xfe-project/NJVM.git", rev = "502a
 njvm-spirv = { git = "https://github.com/0xfe-project/NJVM.git", rev = "502a60cd0330279bdb0190257c98870461b75a26", optional = true }
 njvm-metal = { git = "https://github.com/0xfe-project/NJVM.git", rev = "502a60cd0330279bdb0190257c98870461b75a26", optional = true }
 
-tsrs_ast = { git = "https://github.com/oxc-project/tsrs", rev = "d21941b72c79618cb334bf415e1ea96dcbde72e4", optional = true }
-tsrs_core = { git = "https://github.com/oxc-project/tsrs", rev = "d21941b72c79618cb334bf415e1ea96dcbde72e4", optional = true }
-tsrs_parser = { git = "https://github.com/oxc-project/tsrs", rev = "d21941b72c79618cb334bf415e1ea96dcbde72e4", optional = true }
-tsrs_scanner = { git = "https://github.com/oxc-project/tsrs", rev = "d21941b72c79618cb334bf415e1ea96dcbde72e4", optional = true }
+tsrs_ast = { version = "=7.1.0-rc.5", optional = true }
+tsrs_core = { version = "=7.1.0-rc.5", optional = true }
+tsrs_parser = { version = "=7.1.0-rc.5", optional = true }
+tsrs_scanner = { version = "=7.1.0-rc.5", optional = true }

@@ -5,15 +5,17 @@
 use std::collections::{HashMap, HashSet};
 
 use njvm_ir::{
-    AbiType, AtomicOp, BinaryOp, CallCSig, ConstVal, Expr, Function, FunctionType,
-    GpuBarrierKind, GpuBuiltin, GpuKernel, GpuScope, GpuSharedVar, MemType, Module, Op,
-    TargetLayout, Type, UnaryOp,
+    AbiType, AtomicOp, BinaryOp, CallCSig, ConstVal, Expr, Function, FunctionType, GpuBarrierKind,
+    GpuBuiltin, GpuKernel, GpuScope, GpuSharedVar, MemType, Module, Op, TargetLayout, Type,
+    UnaryOp,
 };
 use tachyon_frontend::gpu::{
     GpuElementType, GpuKernelSpec, GpuParamType, GpuScalarType, GpuSharedSpec,
     collect_gpu_metadata_checked,
 };
-use tachyon_frontend::struct_layout::{StructFieldType, StructLayout, collect_struct_layouts_checked};
+use tachyon_frontend::struct_layout::{
+    StructFieldType, StructLayout, collect_struct_layouts_checked,
+};
 use tsrs_ast::{Kind as K, ModifierFlags as M, Node, SourceFile, SourceFileParseOptions};
 use tsrs_core::{P, ScriptKind};
 
@@ -59,7 +61,9 @@ pub fn compile_ts_gpu_module(filename: &str, source: &str) -> Result<CompiledGpu
     let (kernels, shared_vars) = collect_gpu_metadata_checked(source, file, &structs)
         .map_err(|e| format!("{filename}: {}", e.message))?;
     if kernels.is_empty() {
-        return Err(format!("no //@tachyon kernel declarations found in {filename}"));
+        return Err(format!(
+            "no //@tachyon kernel declarations found in {filename}"
+        ));
     }
 
     let njvm_module = lower_file_to_njvm(source, file, &structs, &kernels, &shared_vars)?;
@@ -70,13 +74,11 @@ pub fn compile_ts_gpu_module(filename: &str, source: &str) -> Result<CompiledGpu
     for k in kernels {
         let spirv = njvm_spirv::compile_module_to_spirv(&njvm_module, Some(&k.name))
             .map_err(|e| format!("SPIR-V compilation failed for '{}': {e}", k.name))?;
-        let (metal, metal_error) = match njvm_metal::compile_module_to_metal(
-            &njvm_module,
-            Some(&k.name),
-        ) {
-            Ok(msl) => (Some(msl), None),
-            Err(e) => (None, Some(e)),
-        };
+        let (metal, metal_error) =
+            match njvm_metal::compile_module_to_metal(&njvm_module, Some(&k.name)) {
+                Ok(msl) => (Some(msl), None),
+                Err(e) => (None, Some(e)),
+            };
         compiled.push(CompiledKernel {
             spec: k,
             spirv,
@@ -249,7 +251,7 @@ fn unify_numeric(a: Type, b: Type) -> Type {
     Type::I32
 }
 
-fn node_text<'a>(source: &'a str, n: N) -> &'a str {
+fn node_text(source: &str, n: N) -> &str {
     let raw = n.pos().source_offset().unwrap_or(0);
     let start = tsrs_scanner::skip_trivia(source, raw) as usize;
     let end = n.end().source_offset().unwrap_or(0) as usize;
@@ -269,8 +271,14 @@ struct HelperSig {
 #[derive(Clone, Debug)]
 enum HelperParamTy {
     Scalar(Type),
-    Buffer { elem: GpuElementType, mutable: bool },
-    FnPtr { param_tys: Vec<Type>, ret: Option<Type> },
+    Buffer {
+        elem: GpuElementType,
+        mutable: bool,
+    },
+    FnPtr {
+        param_tys: Vec<Type>,
+        ret: Option<Type>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -347,7 +355,7 @@ struct LowerCtx<'a> {
     scopes: Vec<HashMap<String, VarBinding>>,
     next_label: u32,
     loop_stack: Vec<(u32, u32)>, // (break_label, continue_label)
-    break_only_stack: Vec<u32>, // for switch
+    break_only_stack: Vec<u32>,  // for switch
 }
 
 impl<'a> LowerCtx<'a> {
@@ -450,8 +458,11 @@ fn lower_file_to_njvm(
     shared_vars: &[GpuSharedSpec],
 ) -> Result<Module, String> {
     let mut module = Module::with_target_layout(TargetLayout::gpu64());
-    let structs_map: HashMap<String, StructLayout> =
-        structs.iter().cloned().map(|s| (s.name.clone(), s)).collect();
+    let structs_map: HashMap<String, StructLayout> = structs
+        .iter()
+        .cloned()
+        .map(|s| (s.name.clone(), s))
+        .collect();
     let kernel_names: HashSet<&str> = kernels.iter().map(|k| k.name.as_str()).collect();
     let shared_names: HashSet<&str> = shared_vars.iter().map(|s| s.name.as_str()).collect();
 
@@ -508,7 +519,9 @@ fn lower_file_to_njvm(
             if shared_names.contains(name) {
                 continue;
             }
-            let Some(init) = d.initializer() else { continue };
+            let Some(init) = d.initializer() else {
+                continue;
+            };
             if let Some(c) = eval_const_node(source, init) {
                 top_consts.insert(name.to_owned(), c);
             }
@@ -522,7 +535,9 @@ fn lower_file_to_njvm(
         if stmt.kind() != K::FunctionDeclaration {
             continue;
         }
-        let Some(name_node) = stmt.name() else { continue };
+        let Some(name_node) = stmt.name() else {
+            continue;
+        };
         let name = name_node.text().to_owned();
         if stmt.body().is_none() {
             continue;
@@ -642,6 +657,7 @@ fn eval_const_node(source: &str, n: N) -> Option<ConstBinding> {
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn parse_helper_sig(
     source: &str,
     node: N,
@@ -667,7 +683,13 @@ fn parse_helper_sig(
             .and_then(|r| r.strip_suffix('>'))
         {
             let elem = parse_elem_quick(inner, structs)?;
-            params.push((pname, HelperParamTy::Buffer { elem, mutable: false }));
+            params.push((
+                pname,
+                HelperParamTy::Buffer {
+                    elem,
+                    mutable: false,
+                },
+            ));
             ir_params.push(Type::Ptr);
             ir_params.push(Type::U32);
         } else if let Some(inner) = pty_str
@@ -676,7 +698,13 @@ fn parse_helper_sig(
             .and_then(|r| r.strip_suffix('>'))
         {
             let elem = parse_elem_quick(inner, structs)?;
-            params.push((pname, HelperParamTy::Buffer { elem, mutable: true }));
+            params.push((
+                pname,
+                HelperParamTy::Buffer {
+                    elem,
+                    mutable: true,
+                },
+            ));
             ir_params.push(Type::Ptr);
             ir_params.push(Type::U32);
         } else if let Some((lhs, rhs)) = pty_str.split_once("=>") {
@@ -696,7 +724,13 @@ fn parse_helper_sig(
             } else {
                 Some(gpu_work_type(GpuScalarType::parse_tag(rtrim)?))
             };
-            params.push((pname, HelperParamTy::FnPtr { param_tys: ptys, ret }));
+            params.push((
+                pname,
+                HelperParamTy::FnPtr {
+                    param_tys: ptys,
+                    ret,
+                },
+            ));
             ir_params.push(Type::Ptr);
         } else {
             return None;
@@ -709,10 +743,7 @@ fn parse_helper_sig(
     Some((params, ir_params, ret_ty))
 }
 
-fn parse_elem_quick(
-    text: &str,
-    structs: &HashMap<String, StructLayout>,
-) -> Option<GpuElementType> {
+fn parse_elem_quick(text: &str, structs: &HashMap<String, StructLayout>) -> Option<GpuElementType> {
     let t = text.trim();
     if let Some(s) = GpuScalarType::parse_tag(t) {
         return Some(GpuElementType::Scalar(s));
@@ -806,12 +837,12 @@ fn lower_helper_function(
     let body_node = node.body().ok_or("helper missing body")?;
     let mut ops = Vec::new();
     lower_block_stmts(&mut ctx, body_node.statements(), &mut ops)?;
-    if let Some(rt) = sig.ret {
-        if !matches!(ops.last(), Some(Op::Return { .. })) {
-            ops.push(Op::Return {
-                vals: vec![const_zero(rt)],
-            });
-        }
+    if let Some(rt) = sig.ret
+        && !matches!(ops.last(), Some(Op::Return { .. }))
+    {
+        ops.push(Op::Return {
+            vals: vec![const_zero(rt)],
+        });
     }
     Ok(Function {
         params: ctx.params,
@@ -1104,7 +1135,9 @@ fn lower_stmt(ctx: &mut LowerCtx<'_>, n: N, out: &mut Vec<Op>) -> Result<(), Str
                     default_lbl = clause_lbls[i];
                 }
             }
-            out.push(Op::Jmp { target: default_lbl });
+            out.push(Op::Jmp {
+                target: default_lbl,
+            });
             ctx.break_only_stack.push(exit_lbl);
             for (i, &c) in clauses.iter().enumerate() {
                 out.push(Op::Label {
@@ -1145,11 +1178,7 @@ fn lower_stmt(ctx: &mut LowerCtx<'_>, n: N, out: &mut Vec<Op>) -> Result<(), Str
 
 fn lower_var_decl_list(ctx: &mut LowerCtx<'_>, list: N, out: &mut Vec<Op>) -> Result<(), String> {
     for &d in list.as_variable_declaration_list().declarations.nodes() {
-        let name = d
-            .name()
-            .ok_or("missing variable name")?
-            .text()
-            .to_owned();
+        let name = d.name().ok_or("missing variable name")?.text().to_owned();
         let init = d.initializer();
 
         // Check for struct reference binding: `const p = particles.at(i);` or `const p = particles[i];`
@@ -1259,7 +1288,8 @@ fn try_lower_struct_ref_expr(
                             return Err("buffer.at(i) expects 1 argument".to_owned());
                         }
                         let (idx_e, idx_ty) = lower_expr(ctx, args[0], Some(Type::U32), out)?;
-                        let ptr = ptr_add_indexed(Expr::LocalGet(ptr_local), idx_e, idx_ty, elem_size);
+                        let ptr =
+                            ptr_add_indexed(Expr::LocalGet(ptr_local), idx_e, idx_ty, elem_size);
                         return Ok(Some((ptr, sname, mutable)));
                     }
                 }
@@ -1321,6 +1351,7 @@ fn try_lower_struct_ref_expr(
     }
 }
 
+#[allow(clippy::type_complexity)]
 fn try_lower_inferred_fnptr(
     ctx: &mut LowerCtx<'_>,
     n: N,
@@ -1454,9 +1485,8 @@ fn resolve_lvalue_mem(
             let field = layout
                 .field(fname)
                 .ok_or_else(|| format!("struct '{sname}' has no field '{fname}'"))?;
-            let st = struct_field_to_scalar(&field.ty).ok_or_else(|| {
-                format!("field '{sname}.{fname}' is not a scalar GPU field")
-            })?;
+            let st = struct_field_to_scalar(&field.ty)
+                .ok_or_else(|| format!("field '{sname}.{fname}' is not a scalar GPU field"))?;
             let addr = ptr_add_const(base_ptr, field.offset);
             return Ok(Some((addr, st, mutable)));
         }
@@ -1636,7 +1666,15 @@ fn lower_assignment(
             } else {
                 rhs_e
             };
-            let val = coerce(val, if op == K::EqualsToken { rhs_ty } else { unify_numeric(ty, rhs_ty) }, ty);
+            let val = coerce(
+                val,
+                if op == K::EqualsToken {
+                    rhs_ty
+                } else {
+                    unify_numeric(ty, rhs_ty)
+                },
+                ty,
+            );
             out.push(Op::LocalSet { idx: local, val });
             return Ok((Expr::LocalGet(local), ty));
         }
@@ -1645,7 +1683,9 @@ fn lower_assignment(
             out.push(Op::LocalSet { idx: local, val });
             return Ok((Expr::LocalGet(local), Type::Ptr));
         }
-        return Err(format!("cannot assign to unknown or immutable GPU variable '{name}'"));
+        return Err(format!(
+            "cannot assign to unknown or immutable GPU variable '{name}'"
+        ));
     }
 
     // 2. Buffer or shared element assignment: `out[i] = v` / `sdata[lid] = v`
@@ -1665,15 +1705,25 @@ fn lower_assignment(
                     return Err(format!("cannot write to read-only Buffer '{bname}'"));
                 }
                 let work_ty = gpu_work_type(s);
-                let (idx_e, idx_ty) = lower_expr(ctx, ea.argument_expression, Some(Type::U32), out)?;
+                let (idx_e, idx_ty) =
+                    lower_expr(ctx, ea.argument_expression, Some(Type::U32), out)?;
                 let idx_u32 = coerce(idx_e, idx_ty, Type::U32);
                 let idx_local = ctx.alloc_local(Type::U32);
-                out.push(Op::LocalSet { idx: idx_local, val: idx_u32 });
+                out.push(Op::LocalSet {
+                    idx: idx_local,
+                    val: idx_u32,
+                });
                 let (rhs_e, rhs_ty) = lower_expr(ctx, right, Some(work_ty), out)?;
-                let addr = ptr_add_indexed(Expr::LocalGet(ptr_local), Expr::LocalGet(idx_local), Type::U32, elem_size);
+                let addr = ptr_add_indexed(
+                    Expr::LocalGet(ptr_local),
+                    Expr::LocalGet(idx_local),
+                    Type::U32,
+                    elem_size,
+                );
                 let final_val = if let Some((bop, unsigned_shr)) = compound_binop(op) {
                     let (cur_e, cur_ty) = emit_scalar_load(addr.clone(), s);
-                    let (res_e, res_ty) = build_binary(bop, unsigned_shr, cur_e, cur_ty, rhs_e, rhs_ty);
+                    let (res_e, res_ty) =
+                        build_binary(bop, unsigned_shr, cur_e, cur_ty, rhs_e, rhs_ty);
                     coerce(res_e, res_ty, work_ty)
                 } else {
                     coerce(rhs_e, rhs_ty, work_ty)
@@ -1696,15 +1746,25 @@ fn lower_assignment(
                 && let GpuElementType::Scalar(s) = sv.elem
             {
                 let work_ty = gpu_work_type(s);
-                let (idx_e, idx_ty) = lower_expr(ctx, ea.argument_expression, Some(Type::U32), out)?;
+                let (idx_e, idx_ty) =
+                    lower_expr(ctx, ea.argument_expression, Some(Type::U32), out)?;
                 let idx_u32 = coerce(idx_e, idx_ty, Type::U32);
                 let idx_local = ctx.alloc_local(Type::U32);
-                out.push(Op::LocalSet { idx: idx_local, val: idx_u32 });
+                out.push(Op::LocalSet {
+                    idx: idx_local,
+                    val: idx_u32,
+                });
                 let (rhs_e, rhs_ty) = lower_expr(ctx, right, Some(work_ty), out)?;
-                let addr = ptr_add_indexed(Expr::GpuSharedAddr(sv.var_idx), Expr::LocalGet(idx_local), Type::U32, sv.elem_size);
+                let addr = ptr_add_indexed(
+                    Expr::GpuSharedAddr(sv.var_idx),
+                    Expr::LocalGet(idx_local),
+                    Type::U32,
+                    sv.elem_size,
+                );
                 let final_val = if let Some((bop, unsigned_shr)) = compound_binop(op) {
                     let (cur_e, cur_ty) = emit_scalar_load(addr.clone(), s);
-                    let (res_e, res_ty) = build_binary(bop, unsigned_shr, cur_e, cur_ty, rhs_e, rhs_ty);
+                    let (res_e, res_ty) =
+                        build_binary(bop, unsigned_shr, cur_e, cur_ty, rhs_e, rhs_ty);
                     coerce(res_e, res_ty, work_ty)
                 } else {
                     coerce(rhs_e, rhs_ty, work_ty)
@@ -1764,10 +1824,19 @@ fn lower_update_expr(
     let one = match ty {
         Type::I32 => const_i32(1),
         Type::U32 => const_u32(1),
-        Type::I64 => Expr::Const { ty: Type::I64, val: ConstVal::I64(1) },
+        Type::I64 => Expr::Const {
+            ty: Type::I64,
+            val: ConstVal::I64(1),
+        },
         Type::U64 => const_u64(1),
-        Type::F32 => Expr::Const { ty: Type::F32, val: ConstVal::f32(1.0) },
-        Type::F64 => Expr::Const { ty: Type::F64, val: ConstVal::f64(1.0) },
+        Type::F32 => Expr::Const {
+            ty: Type::F32,
+            val: ConstVal::f32(1.0),
+        },
+        Type::F64 => Expr::Const {
+            ty: Type::F64,
+            val: ConstVal::f64(1.0),
+        },
         _ => const_i32(1),
     };
     let op = if is_inc { BinaryOp::Add } else { BinaryOp::Sub };
@@ -1778,7 +1847,10 @@ fn lower_update_expr(
             rhs: Box::new(one),
             ty,
         };
-        out.push(Op::LocalSet { idx: local, val: next });
+        out.push(Op::LocalSet {
+            idx: local,
+            val: next,
+        });
         Ok((Expr::LocalGet(local), ty))
     } else {
         let old_tmp = ctx.alloc_local(ty);
@@ -1792,7 +1864,10 @@ fn lower_update_expr(
             rhs: Box::new(one),
             ty,
         };
-        out.push(Op::LocalSet { idx: local, val: next });
+        out.push(Op::LocalSet {
+            idx: local,
+            val: next,
+        });
         Ok((Expr::LocalGet(old_tmp), ty))
     }
 }
@@ -1823,49 +1898,48 @@ fn try_lower_void_call(ctx: &mut LowerCtx<'_>, n: N, out: &mut Vec<Op>) -> Resul
         // buf.set(idx, val)
         if pa.expression.kind() == K::Identifier {
             let recv = pa.expression.text();
-            if method == "set" {
-                if let Some(VarBinding::Buffer {
+            if method == "set"
+                && let Some(VarBinding::Buffer {
                     ptr_local,
                     len_local,
                     elem: GpuElementType::Scalar(s),
                     elem_size,
                     mutable,
                 }) = ctx.lookup(recv).cloned()
-                {
-                    if !mutable {
-                        return Err(format!("cannot call .set() on read-only Buffer '{recv}'"));
-                    }
-                    if args.len() != 2 {
-                        return Err(format!("{recv}.set(idx, val) expects 2 arguments"));
-                    }
-                    let work_ty = gpu_work_type(s);
-                    let (idx_e, idx_ty) = lower_expr(ctx, args[0], Some(Type::U32), out)?;
-                    let idx_local = ctx.alloc_local(Type::U32);
-                    out.push(Op::LocalSet {
-                        idx: idx_local,
-                        val: coerce(idx_e, idx_ty, Type::U32),
-                    });
-                    let (val_e, val_ty) = lower_expr(ctx, args[1], Some(work_ty), out)?;
-                    let addr = ptr_add_indexed(
-                        Expr::LocalGet(ptr_local),
-                        Expr::LocalGet(idx_local),
-                        Type::U32,
-                        elem_size,
-                    );
-                    let cond = Expr::Binary {
-                        op: BinaryOp::Lt,
-                        lhs: Box::new(Expr::LocalGet(idx_local)),
-                        rhs: Box::new(Expr::LocalGet(len_local)),
-                        ty: Type::U32,
-                    };
-                    let store_op = emit_scalar_store(addr, s, val_e, val_ty);
-                    out.push(Op::If {
-                        cond,
-                        then_body: vec![store_op],
-                        else_body: Vec::new(),
-                    });
-                    return Ok(true);
+            {
+                if !mutable {
+                    return Err(format!("cannot call .set() on read-only Buffer '{recv}'"));
                 }
+                if args.len() != 2 {
+                    return Err(format!("{recv}.set(idx, val) expects 2 arguments"));
+                }
+                let work_ty = gpu_work_type(s);
+                let (idx_e, idx_ty) = lower_expr(ctx, args[0], Some(Type::U32), out)?;
+                let idx_local = ctx.alloc_local(Type::U32);
+                out.push(Op::LocalSet {
+                    idx: idx_local,
+                    val: coerce(idx_e, idx_ty, Type::U32),
+                });
+                let (val_e, val_ty) = lower_expr(ctx, args[1], Some(work_ty), out)?;
+                let addr = ptr_add_indexed(
+                    Expr::LocalGet(ptr_local),
+                    Expr::LocalGet(idx_local),
+                    Type::U32,
+                    elem_size,
+                );
+                let cond = Expr::Binary {
+                    op: BinaryOp::Lt,
+                    lhs: Box::new(Expr::LocalGet(idx_local)),
+                    rhs: Box::new(Expr::LocalGet(len_local)),
+                    ty: Type::U32,
+                };
+                let store_op = emit_scalar_store(addr, s, val_e, val_ty);
+                out.push(Op::If {
+                    cond,
+                    then_body: vec![store_op],
+                    else_body: Vec::new(),
+                });
+                return Ok(true);
             }
             // sdata.store(idx, val) / sdata.set(idx, val)
             if matches!(method, "store" | "set")
@@ -2032,7 +2106,9 @@ fn lower_atomic_call(
     }) = ctx.lookup(tname).cloned()
     {
         if !mutable && aop != AtomicOp::Load {
-            return Err(format!("cannot perform atomic.{method} on read-only Buffer '{tname}'"));
+            return Err(format!(
+                "cannot perform atomic.{method} on read-only Buffer '{tname}'"
+            ));
         }
         (Expr::LocalGet(ptr_local), s, elem_size)
     } else if let Some(sv) = ctx.shared_vars.get(tname).cloned()
@@ -2040,11 +2116,15 @@ fn lower_atomic_call(
     {
         (Expr::GpuSharedAddr(sv.var_idx), s, sv.elem_size)
     } else {
-        return Err(format!("atomic target '{tname}' must be a scalar BufferMut or Shared"));
+        return Err(format!(
+            "atomic target '{tname}' must be a scalar BufferMut or Shared"
+        ));
     };
     let width = elem_s.byte_size() as u8;
     if width != 4 && width != 8 {
-        return Err(format!("GPU atomics require 32-bit or 64-bit integer elements, got {width} bytes"));
+        return Err(format!(
+            "GPU atomics require 32-bit or 64-bit integer elements, got {width} bytes"
+        ));
     }
     let work_ty = gpu_work_type(elem_s);
     let (idx_e, idx_ty) = lower_expr(ctx, args[1], Some(Type::U32), out)?;
@@ -2057,7 +2137,9 @@ fn lower_atomic_call(
         None
     };
     let replacement = if aop == AtomicOp::Cmpxchg {
-        let rnode = args.get(3).ok_or("atomic.cmpxchg expects 4 args (buf, idx, expected, replacement)")?;
+        let rnode = args
+            .get(3)
+            .ok_or("atomic.cmpxchg expects 4 args (buf, idx, expected, replacement)")?;
         let (r, rt) = lower_expr(ctx, *rnode, Some(work_ty), out)?;
         Some(coerce(r, rt, work_ty))
     } else {
@@ -2108,7 +2190,10 @@ fn build_binary(
     rhs: Expr,
     rty: Type,
 ) -> (Expr, Type) {
-    if matches!(op, BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge) {
+    if matches!(
+        op,
+        BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+    ) {
         let cmp_ty = unify_numeric(lty, rty);
         let e = Expr::Binary {
             op,
@@ -2119,7 +2204,11 @@ fn build_binary(
         return (e, Type::I32);
     }
     if unsigned_shr {
-        let ty = if is_64_type(lty) { Type::U64 } else { Type::U32 };
+        let ty = if is_64_type(lty) {
+            Type::U64
+        } else {
+            Type::U32
+        };
         let e = Expr::Binary {
             op: BinaryOp::Shr,
             lhs: Box::new(coerce(lhs, lty, ty)),
@@ -2128,7 +2217,10 @@ fn build_binary(
         };
         return (e, ty);
     }
-    let ty = if matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::Xor | BinaryOp::Shl | BinaryOp::Shr) {
+    let ty = if matches!(
+        op,
+        BinaryOp::And | BinaryOp::Or | BinaryOp::Xor | BinaryOp::Shl | BinaryOp::Shr
+    ) {
         let u = unify_numeric(lty, rty);
         if is_float_type(u) { Type::I32 } else { u }
     } else {
@@ -2169,7 +2261,9 @@ fn lower_expr(
             let txt = node_text(ctx.source, n).replace('_', "");
             let is_fp = txt.contains('.') || txt.contains('e') || txt.contains('E');
             if is_fp {
-                let v: f64 = txt.parse().map_err(|_| format!("invalid float literal '{txt}'"))?;
+                let v: f64 = txt
+                    .parse()
+                    .map_err(|_| format!("invalid float literal '{txt}'"))?;
                 let ty = match hint {
                     Some(Type::F64) => Type::F64,
                     _ => Type::F32,
@@ -2181,22 +2275,40 @@ fn lower_expr(
                 };
                 Ok((Expr::Const { ty, val: c }, ty))
             } else {
-                let v: i64 = if let Some(hex) =
-                    txt.strip_prefix("0x").or_else(|| txt.strip_prefix("0X"))
-                {
-                    i64::from_str_radix(hex, 16)
-                        .map_err(|_| format!("invalid hex literal '{txt}'"))?
-                } else {
-                    txt.parse().map_err(|_| format!("invalid int literal '{txt}'"))?
-                };
+                let v: i64 =
+                    if let Some(hex) = txt.strip_prefix("0x").or_else(|| txt.strip_prefix("0X")) {
+                        i64::from_str_radix(hex, 16)
+                            .map_err(|_| format!("invalid hex literal '{txt}'"))?
+                    } else {
+                        txt.parse()
+                            .map_err(|_| format!("invalid int literal '{txt}'"))?
+                    };
                 let ty = hint.unwrap_or(Type::I32);
                 match ty {
                     Type::I32 => Ok((const_i32(v as i32), Type::I32)),
                     Type::U32 => Ok((const_u32(v as u32), Type::U32)),
-                    Type::I64 => Ok((Expr::Const { ty: Type::I64, val: ConstVal::I64(v) }, Type::I64)),
+                    Type::I64 => Ok((
+                        Expr::Const {
+                            ty: Type::I64,
+                            val: ConstVal::I64(v),
+                        },
+                        Type::I64,
+                    )),
                     Type::U64 => Ok((const_u64(v as u64), Type::U64)),
-                    Type::F32 => Ok((Expr::Const { ty: Type::F32, val: ConstVal::f32(v as f32) }, Type::F32)),
-                    Type::F64 => Ok((Expr::Const { ty: Type::F64, val: ConstVal::f64(v as f64) }, Type::F64)),
+                    Type::F32 => Ok((
+                        Expr::Const {
+                            ty: Type::F32,
+                            val: ConstVal::f32(v as f32),
+                        },
+                        Type::F32,
+                    )),
+                    Type::F64 => Ok((
+                        Expr::Const {
+                            ty: Type::F64,
+                            val: ConstVal::f64(v as f64),
+                        },
+                        Type::F64,
+                    )),
                     _ => Ok((const_i32(v as i32), Type::I32)),
                 }
             }
@@ -2212,16 +2324,42 @@ fn lower_expr(
                         let ty = hint.unwrap_or(Type::I32);
                         match ty {
                             Type::U32 => Ok((const_u32(*v as u32), Type::U32)),
-                            Type::I64 => Ok((Expr::Const { ty: Type::I64, val: ConstVal::I64(*v) }, Type::I64)),
+                            Type::I64 => Ok((
+                                Expr::Const {
+                                    ty: Type::I64,
+                                    val: ConstVal::I64(*v),
+                                },
+                                Type::I64,
+                            )),
                             Type::U64 => Ok((const_u64(*v as u64), Type::U64)),
-                            Type::F32 => Ok((Expr::Const { ty: Type::F32, val: ConstVal::f32(*v as f32) }, Type::F32)),
-                            Type::F64 => Ok((Expr::Const { ty: Type::F64, val: ConstVal::f64(*v as f64) }, Type::F64)),
+                            Type::F32 => Ok((
+                                Expr::Const {
+                                    ty: Type::F32,
+                                    val: ConstVal::f32(*v as f32),
+                                },
+                                Type::F32,
+                            )),
+                            Type::F64 => Ok((
+                                Expr::Const {
+                                    ty: Type::F64,
+                                    val: ConstVal::f64(*v as f64),
+                                },
+                                Type::F64,
+                            )),
                             _ => Ok((const_i32(*v as i32), Type::I32)),
                         }
                     }
                     ConstBinding::Float(v) => {
-                        let ty = if hint == Some(Type::F64) { Type::F64 } else { Type::F32 };
-                        let val = if ty == Type::F64 { ConstVal::f64(*v) } else { ConstVal::f32(*v as f32) };
+                        let ty = if hint == Some(Type::F64) {
+                            Type::F64
+                        } else {
+                            Type::F32
+                        };
+                        let val = if ty == Type::F64 {
+                            ConstVal::f64(*v)
+                        } else {
+                            ConstVal::f32(*v as f32)
+                        };
                         Ok((Expr::Const { ty, val }, ty))
                     }
                     ConstBinding::Bool(b) => Ok((const_u32(u32::from(*b)), Type::U32)),
@@ -2256,7 +2394,9 @@ fn lower_expr(
                 return Ok(emit_scalar_load(addr, s));
             }
 
-            Err(format!("unsupported property access '.{prop}' in GPU kernel"))
+            Err(format!(
+                "unsupported property access '.{prop}' in GPU kernel"
+            ))
         }
         K::ElementAccessExpression => {
             let ea = n.as_element_access_expression();
@@ -2313,9 +2453,22 @@ fn lower_expr(
                 K::MinusToken => {
                     let (v, ty) = lower_expr(ctx, u.operand, hint, out)?;
                     if is_float_type(ty) {
-                        Ok((Expr::Unary { op: UnaryOp::Neg, val: Box::new(v), ty }, ty))
+                        Ok((
+                            Expr::Unary {
+                                op: UnaryOp::Neg,
+                                val: Box::new(v),
+                                ty,
+                            },
+                            ty,
+                        ))
                     } else {
-                        let sty = if ty == Type::U32 { Type::I32 } else if ty == Type::U64 { Type::I64 } else { ty };
+                        let sty = if ty == Type::U32 {
+                            Type::I32
+                        } else if ty == Type::U64 {
+                            Type::I64
+                        } else {
+                            ty
+                        };
                         let cv = coerce(v, ty, sty);
                         Ok((
                             Expr::Binary {
@@ -2345,9 +2498,15 @@ fn lower_expr(
                     let ity = if is_float_type(ty) { Type::I32 } else { ty };
                     let cv = coerce(v, ty, ity);
                     let all_ones = if is_64_type(ity) {
-                        Expr::Const { ty: ity, val: ConstVal::I64(-1) }
+                        Expr::Const {
+                            ty: ity,
+                            val: ConstVal::I64(-1),
+                        }
                     } else {
-                        Expr::Const { ty: ity, val: ConstVal::I32(-1) }
+                        Expr::Const {
+                            ty: ity,
+                            val: ConstVal::I32(-1),
+                        }
                     };
                     Ok((
                         Expr::Binary {
@@ -2359,7 +2518,9 @@ fn lower_expr(
                         ity,
                     ))
                 }
-                other => Err(format!("unsupported prefix operator {other:?} in GPU kernel")),
+                other => Err(format!(
+                    "unsupported prefix operator {other:?} in GPU kernel"
+                )),
             }
         }
         K::PostfixUnaryExpression => {
@@ -2367,7 +2528,9 @@ fn lower_expr(
             match u.operator {
                 K::PlusPlusToken => lower_update_expr(ctx, u.operand, true, false, out),
                 K::MinusMinusToken => lower_update_expr(ctx, u.operand, false, false, out),
-                other => Err(format!("unsupported postfix operator {other:?} in GPU kernel")),
+                other => Err(format!(
+                    "unsupported postfix operator {other:?} in GPU kernel"
+                )),
             }
         }
         K::ConditionalExpression => {
@@ -2406,7 +2569,10 @@ fn lower_expr(
                 let l = lower_cond(ctx, b.left, out)?;
                 let mut then_body = Vec::new();
                 let r = lower_cond(ctx, b.right(), &mut then_body)?;
-                then_body.push(Op::LocalSet { idx: res_local, val: r });
+                then_body.push(Op::LocalSet {
+                    idx: res_local,
+                    val: r,
+                });
                 out.push(Op::If {
                     cond: l,
                     then_body,
@@ -2422,7 +2588,10 @@ fn lower_expr(
                 let l = lower_cond(ctx, b.left, out)?;
                 let mut else_body = Vec::new();
                 let r = lower_cond(ctx, b.right(), &mut else_body)?;
-                else_body.push(Op::LocalSet { idx: res_local, val: r });
+                else_body.push(Op::LocalSet {
+                    idx: res_local,
+                    val: r,
+                });
                 out.push(Op::If {
                     cond: l,
                     then_body: vec![Op::LocalSet {
@@ -2446,12 +2615,18 @@ fn lower_expr(
                 K::GreaterThanGreaterThanToken => (BinaryOp::Shr, false),
                 K::GreaterThanGreaterThanGreaterThanToken => (BinaryOp::Shr, true),
                 K::EqualsEqualsToken | K::EqualsEqualsEqualsToken => (BinaryOp::Eq, false),
-                K::ExclamationEqualsToken | K::ExclamationEqualsEqualsToken => (BinaryOp::Ne, false),
+                K::ExclamationEqualsToken | K::ExclamationEqualsEqualsToken => {
+                    (BinaryOp::Ne, false)
+                }
                 K::LessThanToken => (BinaryOp::Lt, false),
                 K::LessThanEqualsToken => (BinaryOp::Le, false),
                 K::GreaterThanToken => (BinaryOp::Gt, false),
                 K::GreaterThanEqualsToken => (BinaryOp::Ge, false),
-                other => return Err(format!("unsupported binary operator {other:?} in GPU kernel")),
+                other => {
+                    return Err(format!(
+                        "unsupported binary operator {other:?} in GPU kernel"
+                    ));
+                }
             };
             let (l_e, l_ty) = lower_expr(ctx, b.left, hint, out)?;
             let r_hint = if is_float_type(l_ty) || is_64_type(l_ty) || l_ty == Type::U32 {
@@ -2661,26 +2836,26 @@ fn lower_call_expr(
         // buf.get(i) / sdata.load(i) / sdata.get(i)
         if pa.expression.kind() == K::Identifier {
             let recv = pa.expression.text();
-            if matches!(method, "get" | "at") && args.len() == 1 {
-                if let Some(VarBinding::Buffer {
+            if matches!(method, "get" | "at")
+                && args.len() == 1
+                && let Some(VarBinding::Buffer {
                     ptr_local,
                     len_local,
                     elem: GpuElementType::Scalar(s),
                     elem_size,
                     ..
                 }) = ctx.lookup(recv).cloned()
-                {
-                    return lower_buffer_checked_load(
-                        ctx,
-                        Expr::LocalGet(ptr_local),
-                        Expr::LocalGet(len_local),
-                        s,
-                        elem_size,
-                        args[0],
-                        None,
-                        out,
-                    );
-                }
+            {
+                return lower_buffer_checked_load(
+                    ctx,
+                    Expr::LocalGet(ptr_local),
+                    Expr::LocalGet(len_local),
+                    s,
+                    elem_size,
+                    args[0],
+                    None,
+                    out,
+                );
             }
             if matches!(method, "load" | "get")
                 && args.len() == 1
@@ -2714,7 +2889,9 @@ fn lower_call_expr(
         // Direct helper function call (including recursion!)
         if let Some(h) = ctx.helpers.get(fname).cloned() {
             let lowered_args = lower_helper_args(ctx, &h.params, args, out)?;
-            let ret_ty = h.ret.ok_or_else(|| format!("void helper '{fname}' used as value"))?;
+            let ret_ty = h
+                .ret
+                .ok_or_else(|| format!("void helper '{fname}' used as value"))?;
             return Ok((
                 Expr::Call {
                     func_idx: h.func_idx,

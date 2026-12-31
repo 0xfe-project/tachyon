@@ -121,11 +121,10 @@ fn compile_precompiled_gpu_kernels(
     if lowered.metadata.gpu_kernels.is_empty() {
         return Ok(Vec::new());
     }
-    let compiled = tachyon_gpu::compile_ts_gpu_module(filename, source).map_err(|e| {
-        NativeBuildError {
+    let compiled =
+        tachyon_gpu::compile_ts_gpu_module(filename, source).map_err(|e| NativeBuildError {
             message: format!("GPU kernel compilation failed: {e}"),
-        }
-    })?;
+        })?;
     Ok(compiled
         .kernels
         .into_iter()
@@ -160,10 +159,11 @@ pub fn compile_source_to_image(
         target: host_target_spec(),
         opt_level,
     };
-    let njvm_output =
-        compile_with_backend(&module, &NjvmBackend::new(njvm_cfg)).map_err(|e| NativeBuildError {
+    let njvm_output = compile_with_backend(&module, &NjvmBackend::new(njvm_cfg)).map_err(|e| {
+        NativeBuildError {
             message: format!("NjvmBackend emission failed: {e}"),
-        })?;
+        }
+    })?;
     let image_bytes = njvm_output
         .image_bytes
         .clone()
@@ -195,12 +195,17 @@ pub fn compile_source_to_native(
         target: host_target_spec(),
         opt_level: config.opt_level,
     };
-    let njvm_output =
-        compile_with_backend(&module, &NjvmBackend::new(njvm_cfg)).map_err(|e| NativeBuildError {
+    let njvm_output = compile_with_backend(&module, &NjvmBackend::new(njvm_cfg)).map_err(|e| {
+        NativeBuildError {
             message: format!("NjvmBackend emission failed: {e}"),
-        })?;
+        }
+    })?;
 
-    let default_ext = if cfg!(target_os = "windows") { "obj" } else { "o" };
+    let default_ext = if cfg!(target_os = "windows") {
+        "obj"
+    } else {
+        "o"
+    };
     let obj_path = config
         .keep_obj_path
         .clone()

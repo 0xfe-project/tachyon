@@ -195,6 +195,7 @@ pub struct Heap {
     pub(crate) json_stringify_buf: Vec<u8>,
     /// Cached shape layouts for fast JSON.stringify: (ShapeId, proto, [(pre_quoted_key_with_colon, slot)]).
     /// Cleared on every GC collection since ShapeIds are weak.
+    #[allow(clippy::type_complexity)]
     pub(crate) json_shape_cache: Vec<(ShapeId, Option<ObjectId>, Vec<(Vec<u8>, u32)>)>,
 }
 
@@ -321,7 +322,8 @@ impl Heap {
 
     #[inline]
     pub(crate) fn set_str_char_code_at_cache(&self, str_proto_id: u32, slot: u32, fn_bits: u64) {
-        self.aot_view.set_str_char_code_at_cache(str_proto_id, slot, fn_bits);
+        self.aot_view
+            .set_str_char_code_at_cache(str_proto_id, slot, fn_bits);
     }
 
     #[inline]
@@ -656,14 +658,10 @@ impl Heap {
         }
         let shape = self.root_shape(prototype, kind);
         let range = self.values.alloc_slots(slot_capacity, &mut self.gc.room);
-        let payload = self.payloads.internals.alloc(
-            Internal {
-                tag,
-                slots,
-                data,
-            },
-            &mut self.gc.room,
-        );
+        let payload = self
+            .payloads
+            .internals
+            .alloc(Internal { tag, slots, data }, &mut self.gc.room);
         let header = ObjectHeader::new(
             kind,
             shape,
@@ -1558,8 +1556,10 @@ impl Heap {
             while let Some(id) = stack.pop() {
                 let part = self.strings.get(id.0);
                 match (part.flat(), halves(id)) {
-                    (Some(StringRepr::Inline(buf, len)), _) => bytes.extend_from_slice(&buf[..usize::from(*len)]),
-                (Some(StringRepr::OneByte(flat)), _) => bytes.extend_from_slice(flat),
+                    (Some(StringRepr::Inline(buf, len)), _) => {
+                        bytes.extend_from_slice(&buf[..usize::from(*len)])
+                    }
+                    (Some(StringRepr::OneByte(flat)), _) => bytes.extend_from_slice(flat),
                     (Some(StringRepr::TwoByte(_)), _) => unreachable!("a one-byte rope"),
                     (None, Some((left, right))) => {
                         stack.push(right);
@@ -1600,7 +1600,8 @@ impl Heap {
         self.safepoint(&need, &[Value::string(left), Value::string(right)])?;
         let record = StringRecord::rope(len as u32, one_byte);
         let id = self.strings.alloc(record, &mut self.gc.room);
-        self.aot_view.set_string_entry(id, len as u32, core::ptr::null(), None);
+        self.aot_view
+            .set_string_entry(id, len as u32, core::ptr::null(), None);
         self.ropes.insert(id, (left, right));
         Ok(StringId(id))
     }

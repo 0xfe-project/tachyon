@@ -14,9 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use tachyon::engine::api::core::{
-    CliHelpers, EvalOptions, Host, Runtime, RuntimeOptions, Stream,
-};
+use tachyon::engine::api::core::{CliHelpers, EvalOptions, Host, Runtime, RuntimeOptions, Stream};
 use tachyon_aot::{NativeBuildConfig, ParseGoal, SourceKind, compile_source_to_native};
 
 struct CaptureHost {
@@ -49,11 +47,11 @@ fn ensure_tachyon_stub() {
         if cfg!(feature = "gc-stress") {
             cmd.args(["--features", "gc-stress"]);
         }
-        let status = cmd
-            .current_dir(&root)
-            .status()
-            .expect("build tachyon-stub");
-        assert!(status.success(), "cargo build -p tachyon-abi --bin tachyon-stub failed");
+        let status = cmd.current_dir(&root).status().expect("build tachyon-stub");
+        assert!(
+            status.success(),
+            "cargo build -p tachyon-abi --bin tachyon-stub failed"
+        );
     });
 }
 
@@ -70,7 +68,8 @@ fn validate_spirv_if_available(name: &str, spv: &[u8]) {
         None
     };
     if let Some(bin) = spirv_val {
-        let tmp = std::env::temp_dir().join(format!("tachyon_gpu_val_{name}_{}.spv", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("tachyon_gpu_val_{name}_{}.spv", std::process::id()));
         std::fs::write(&tmp, spv).expect("write spv for spirv-val");
         let out = Command::new(bin)
             .args(["--target-env", "vulkan1.2"])

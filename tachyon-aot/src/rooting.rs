@@ -368,7 +368,11 @@ fn assign_safepoints_expr(expr: &mut Expr, abi_may_gc: &[bool], next_id: &mut u3
             ..
         } => {
             assign_safepoints_expr(array, abi_may_gc, next_id);
-            for c in filter_caps.iter_mut().chain(map_caps.iter_mut()).chain(reduce_caps.iter_mut()) {
+            for c in filter_caps
+                .iter_mut()
+                .chain(map_caps.iter_mut())
+                .chain(reduce_caps.iter_mut())
+            {
                 assign_safepoints_expr(c, abi_may_gc, next_id);
             }
             assign_safepoints_expr(init, abi_may_gc, next_id);
@@ -401,7 +405,11 @@ fn assign_safepoints_expr(expr: &mut Expr, abi_may_gc: &[bool], next_id: &mut u3
             assign_safepoints_expr(value, abi_may_gc, next_id);
             *safepoint = Some(alloc_sp(next_id));
         }
-        ExprKind::NumStrCharCodeAt { value, index, safepoint } => {
+        ExprKind::NumStrCharCodeAt {
+            value,
+            index,
+            safepoint,
+        } => {
             assign_safepoints_expr(value, abi_may_gc, next_id);
             assign_safepoints_expr(index, abi_may_gc, next_id);
             *safepoint = Some(alloc_sp(next_id));
@@ -592,7 +600,11 @@ fn analyze_stmt_backward(
             analyze_expr_backward(value, locals_jsval, live, live_at_sp);
             analyze_expr_backward(index, locals_jsval, live, live_at_sp);
         }
-        StmtKind::Suspend { value, result_local, .. } => {
+        StmtKind::Suspend {
+            value,
+            result_local,
+            ..
+        } => {
             live.remove(result_local);
             analyze_expr_backward(value, locals_jsval, live, live_at_sp);
         }
@@ -782,7 +794,12 @@ fn analyze_expr_backward(
         } => {
             record_sp(*safepoint, live, live_at_sp);
             analyze_expr_backward(init, locals_jsval, live, live_at_sp);
-            for c in reduce_caps.iter().rev().chain(map_caps.iter().rev()).chain(filter_caps.iter().rev()) {
+            for c in reduce_caps
+                .iter()
+                .rev()
+                .chain(map_caps.iter().rev())
+                .chain(filter_caps.iter().rev())
+            {
                 analyze_expr_backward(c, locals_jsval, live, live_at_sp);
             }
             analyze_expr_backward(array, locals_jsval, live, live_at_sp);
@@ -814,7 +831,11 @@ fn analyze_expr_backward(
             record_sp(*safepoint, live, live_at_sp);
             analyze_expr_backward(value, locals_jsval, live, live_at_sp);
         }
-        ExprKind::NumStrCharCodeAt { value, index, safepoint } => {
+        ExprKind::NumStrCharCodeAt {
+            value,
+            index,
+            safepoint,
+        } => {
             record_sp(*safepoint, live, live_at_sp);
             analyze_expr_backward(index, locals_jsval, live, live_at_sp);
             analyze_expr_backward(value, locals_jsval, live, live_at_sp);
@@ -824,7 +845,9 @@ fn analyze_expr_backward(
                 analyze_expr_backward(f, locals_jsval, live, live_at_sp);
             }
         }
-        ExprKind::SoaGet { index, .. } => analyze_expr_backward(index, locals_jsval, live, live_at_sp),
+        ExprKind::SoaGet { index, .. } => {
+            analyze_expr_backward(index, locals_jsval, live, live_at_sp)
+        }
         ExprKind::SoaReset { .. } | ExprKind::SoaLen { .. } => {}
     }
 }

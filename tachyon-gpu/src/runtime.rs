@@ -85,11 +85,7 @@ impl GpuRuntime {
     }
 
     /// Ensures `kernel_name` from `source` is compiled (or found in precompiled cache).
-    fn get_or_compile(
-        &self,
-        source: &str,
-        kernel_name: &str,
-    ) -> Result<CachedKernel, String> {
+    fn get_or_compile(&self, source: &str, kernel_name: &str) -> Result<CachedKernel, String> {
         let key = (source.to_owned(), kernel_name.to_owned());
         if let Some(k) = self.state.borrow().compiled.get(&key) {
             return Ok(k.clone());
@@ -128,10 +124,10 @@ impl GpuRuntime {
     }
 
     fn resolve_vk_runner(&self) -> Result<PathBuf, String> {
-        if let Some(p) = self.state.borrow().vk_runner.clone() {
-            if p.exists() {
-                return Ok(p);
-            }
+        if let Some(p) = self.state.borrow().vk_runner.clone()
+            && p.exists()
+        {
+            return Ok(p);
         }
         let runner = locate_or_build_vk_runner()?;
         self.state.borrow_mut().vk_runner = Some(runner.clone());
@@ -283,8 +279,7 @@ fn dispatch_spirv(
 
     let res = (|| -> Result<(), String> {
         let spv_path = work_dir.join("kernel.spv");
-        std::fs::write(&spv_path, spv)
-            .map_err(|e| format!("failed to write kernel.spv: {e}"))?;
+        std::fs::write(&spv_path, spv).map_err(|e| format!("failed to write kernel.spv: {e}"))?;
 
         let mut cmd = Command::new(runner);
         cmd.arg(runner_path_arg(runner, &spv_path)?)
@@ -422,8 +417,13 @@ fn parse_grid(scope: &mut Scope<'_>, val: &Value) -> Result<[u32; 3], RuntimeErr
     ))
 }
 
-fn parse_params_meta(scope: &mut Scope<'_>, arr: &ObjectRef) -> Result<Vec<ParamMeta>, RuntimeError> {
-    let len = get_prop_str(scope, arr, "length")?.as_number().unwrap_or(0.0) as usize;
+fn parse_params_meta(
+    scope: &mut Scope<'_>,
+    arr: &ObjectRef,
+) -> Result<Vec<ParamMeta>, RuntimeError> {
+    let len = get_prop_str(scope, arr, "length")?
+        .as_number()
+        .unwrap_or(0.0) as usize;
     let mut out = Vec::with_capacity(len);
     for i in 0..len {
         let item = get_prop_str(scope, arr, &i.to_string())?;
@@ -479,7 +479,9 @@ fn read_js_buffer(
     let Some(obj) = val.as_object() else {
         return Err(js_throw(
             scope,
-            &format!("gpu.dispatch: buffer argument '{arg_name}' must be a TypedArray, ArrayBuffer, or StructArray"),
+            &format!(
+                "gpu.dispatch: buffer argument '{arg_name}' must be a TypedArray, ArrayBuffer, or StructArray"
+            ),
         ));
     };
 
@@ -571,7 +573,9 @@ fn read_js_buffer(
 
     Err(js_throw(
         scope,
-        &format!("gpu.dispatch: argument '{arg_name}' is not a valid TypedArray, ArrayBuffer, or StructArray"),
+        &format!(
+            "gpu.dispatch: argument '{arg_name}' is not a valid TypedArray, ArrayBuffer, or StructArray"
+        ),
     ))
 }
 
@@ -864,18 +868,33 @@ pub fn install_gpu_module(runtime: &Runtime) -> Result<GpuRuntime, RuntimeError>
             Ok(Value::Object(o))
         },
     )?;
-    set_data_prop(&mut ctx, &root_obj, "info", Value::Object(info_fn.into_object()))?;
+    set_data_prop(
+        &mut ctx,
+        &root_obj,
+        "info",
+        Value::Object(info_fn.into_object()),
+    )?;
 
     // Sub-namespaces for named imports: { gpu, sync, atomic } from "tachyon:gpu"
     let sync_obj = ctx.new_object()?;
     let atomic_obj = ctx.new_object()?;
     set_data_prop(&mut ctx, &root_obj, "gpu", Value::Object(root_obj.clone()))?;
     set_data_prop(&mut ctx, &root_obj, "sync", Value::Object(sync_obj.clone()))?;
-    set_data_prop(&mut ctx, &root_obj, "atomic", Value::Object(atomic_obj.clone()))?;
+    set_data_prop(
+        &mut ctx,
+        &root_obj,
+        "atomic",
+        Value::Object(atomic_obj.clone()),
+    )?;
 
     // Install globalThis.tachyonGpu
     let global = ctx.global_object()?;
-    set_data_prop(&mut ctx, &global, "tachyonGpu", Value::Object(root_obj.clone()))?;
+    set_data_prop(
+        &mut ctx,
+        &global,
+        "tachyonGpu",
+        Value::Object(root_obj.clone()),
+    )?;
 
     // Register built-in ES module "tachyon:gpu"
     runtime.register_builtin_module(
