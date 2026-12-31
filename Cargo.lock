@@ -11,7 +11,7 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 [[package]]
 name = "aot-core"
 version = "0.9.3"
-source = "git+https://github.com/0xfe-project/NJVM.git?rev=502a60cd0330279bdb0190257c98870461b75a26#502a60cd0330279bdb0190257c98870461b75a26"
+source = "git+https://github.com/0xfe-project/NJVM.git?rev=30023bf3c9d6b47af0d4619a4d815cd5e540a494#30023bf3c9d6b47af0d4619a4d815cd5e540a494"
 dependencies = [
  "codegen-core",
 ]
@@ -46,7 +46,7 @@ checksum = "9330f8b2ff13f34540b44e946ef35111825727b38d33286ef986142615121801"
 [[package]]
 name = "codegen-core"
 version = "0.9.3"
-source = "git+https://github.com/0xfe-project/NJVM.git?rev=502a60cd0330279bdb0190257c98870461b75a26#502a60cd0330279bdb0190257c98870461b75a26"
+source = "git+https://github.com/0xfe-project/NJVM.git?rev=30023bf3c9d6b47af0d4619a4d815cd5e540a494#30023bf3c9d6b47af0d4619a4d815cd5e540a494"
 dependencies = [
  "njvm-ir",
  "njvm-tracked-alloc",
@@ -312,7 +312,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "njvm"
 version = "0.9.3"
-source = "git+https://github.com/0xfe-project/NJVM.git?rev=502a60cd0330279bdb0190257c98870461b75a26#502a60cd0330279bdb0190257c98870461b75a26"
+source = "git+https://github.com/0xfe-project/NJVM.git?rev=30023bf3c9d6b47af0d4619a4d815cd5e540a494#30023bf3c9d6b47af0d4619a4d815cd5e540a494"
 dependencies = [
  "codegen-core",
  "njvm-ir",
@@ -321,7 +321,7 @@ dependencies = [
 [[package]]
 name = "njvm-gpu-lower"
 version = "0.9.3"
-source = "git+https://github.com/0xfe-project/NJVM.git?rev=502a60cd0330279bdb0190257c98870461b75a26#502a60cd0330279bdb0190257c98870461b75a26"
+source = "git+https://github.com/0xfe-project/NJVM.git?rev=30023bf3c9d6b47af0d4619a4d815cd5e540a494#30023bf3c9d6b47af0d4619a4d815cd5e540a494"
 dependencies = [
  "njvm-ir",
 ]
@@ -329,7 +329,7 @@ dependencies = [
 [[package]]
 name = "njvm-io"
 version = "0.9.3"
-source = "git+https://github.com/0xfe-project/NJVM.git?rev=502a60cd0330279bdb0190257c98870461b75a26#502a60cd0330279bdb0190257c98870461b75a26"
+source = "git+https://github.com/0xfe-project/NJVM.git?rev=30023bf3c9d6b47af0d4619a4d815cd5e540a494#30023bf3c9d6b47af0d4619a4d815cd5e540a494"
 dependencies = [
  "njvm-ir",
  "njvm-link",
@@ -339,7 +339,7 @@ dependencies = [
 [[package]]
 name = "njvm-ir"
 version = "0.9.3"
-source = "git+https://github.com/0xfe-project/NJVM.git?rev=502a60cd0330279bdb0190257c98870461b75a26#502a60cd0330279bdb0190257c98870461b75a26"
+source = "git+https://github.com/0xfe-project/NJVM.git?rev=30023bf3c9d6b47af0d4619a4d815cd5e540a494#30023bf3c9d6b47af0d4619a4d815cd5e540a494"
 dependencies = [
  "njvm-tracked-alloc",
 ]
@@ -347,7 +347,7 @@ dependencies = [
 [[package]]
 name = "njvm-link"
 version = "0.9.3"
-source = "git+https://github.com/0xfe-project/NJVM.git?rev=502a60cd0330279bdb0190257c98870461b75a26#502a60cd0330279bdb0190257c98870461b75a26"
+source = "git+https://github.com/0xfe-project/NJVM.git?rev=30023bf3c9d6b47af0d4619a4d815cd5e540a494#30023bf3c9d6b47af0d4619a4d815cd5e540a494"
 dependencies = [
  "njvm-ir",
  "njvm-tracked-alloc",
@@ -358,7 +358,7 @@ dependencies = [
 [[package]]
 name = "njvm-metal"
 version = "0.9.3"
-source = "git+https://github.com/0xfe-project/NJVM.git?rev=502a60cd0330279bdb0190257c98870461b75a26#502a60cd0330279bdb0190257c98870461b75a26"
+source = "git+https://github.com/0xfe-project/NJVM.git?rev=30023bf3c9d6b47af0d4619a4d815cd5e540a494#30023bf3c9d6b47af0d4619a4d815cd5e540a494"
 dependencies = [
  "njvm-gpu-lower",
  "njvm-ir",
@@ -367,7 +367,7 @@ dependencies = [
 [[package]]
 name = "njvm-spirv"
 version = "0.9.3"
-source = "git+https://github.com/0xfe-project/NJVM.git?rev=502a60cd0330279bdb0190257c98870461b75a26#502a60cd0330279bdb0190257c98870461b75a26"
+source = "git+https://github.com/0xfe-project/NJVM.git?rev=30023bf3c9d6b47af0d4619a4d815cd5e540a494#30023bf3c9d6b47af0d4619a4d815cd5e540a494"
 dependencies = [
  "njvm-gpu-lower",
  "njvm-io",
@@ -377,7 +377,7 @@ dependencies = [
 [[package]]
 name = "njvm-tracked-alloc"
 version = "0.9.3"
-source = "git+https://github.com/0xfe-project/NJVM.git?rev=502a60cd0330279bdb0190257c98870461b75a26#502a60cd0330279bdb0190257c98870461b75a26"
+source = "git+https://github.com/0xfe-project/NJVM.git?rev=30023bf3c9d6b47af0d4619a4d815cd5e540a494#30023bf3c9d6b47af0d4619a4d815cd5e540a494"
 
 [[package]]
 name = "num-bigint"
