@@ -697,6 +697,7 @@ pub(super) fn parse(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
 /// Direct entry for `JSON.parse(text, reviver)` (used by both interpreter and AOT).
 pub(crate) fn parse_direct(cx: &mut Cx<'_>, text: Value, reviver: Value) -> Result<Value, Throw> {
     let text = ops::to_string(cx, text)?;
+    cx.heap.roots().push(text);
     let text_id = text.as_string().unwrap();
     let revive = ops::is_callable(cx.heap, reviver);
     if !revive {
