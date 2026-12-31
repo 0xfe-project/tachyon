@@ -770,9 +770,17 @@ name = "tachyon-cli"
 version = "0.5.0"
 dependencies = [
  "tachyon",
- "tachyon-gpu",
  "tachyon-host",
  "tachyon-regexp",
+]
+
+[[package]]
+name = "tachyon-cli-gpu"
+version = "0.5.0"
+dependencies = [
+ "tachyon",
+ "tachyon-cli",
+ "tachyon-gpu",
 ]
 
 [[package]]

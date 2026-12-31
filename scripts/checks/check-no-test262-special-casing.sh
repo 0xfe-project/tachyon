@@ -79,8 +79,8 @@ printf '%s\n' \
 
 filename_probe_allowlist=$tmp/filename-probe-allowlist.txt
 printf '%s\n' \
-    "apps/cli/src/main.rs:        if filename.ends_with(\".json\") || import_type_is(attributes, \"json\") {" \
-    "apps/cli/src/main.rs:    filename.ends_with(\".mjs\") || reference_detect_module_bytes(source)" \
+    "apps/cli/src/lib.rs:        if filename.ends_with(\".json\") || import_type_is(attributes, \"json\") {" \
+    "apps/cli/src/lib.rs:    filename.ends_with(\".mjs\") || reference_detect_module_bytes(source)" \
     "apps/cli/examples/compile_probe.rs:    if path == \"--version\" {" \
     "apps/cli/examples/compile_probe_thread.rs:    if path == \"--version\" {" \
     > "$filename_probe_allowlist"

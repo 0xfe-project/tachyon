@@ -12,7 +12,7 @@ packages = {package["name"]: package for package in metadata["packages"]}
 
 expected_packages = {
     "tachyon", "tachyon-web-host",
-    "tachyon-host", "tachyon-cli",
+    "tachyon-host", "tachyon-cli", "tachyon-cli-gpu",
     "tachyon-web", "tachyon-test262",
     # The engine (#122) and the regular-expression engine and Unicode
     # tables it uses.
@@ -36,7 +36,8 @@ expected_dependencies = {
     "tachyon": {"tachyon-core", "tachyon-frontend", "tachyon-regexp"},
     "tachyon-host": {"tachyon"},
     "tachyon-web-host": {"tachyon"},
-    "tachyon-cli": {"tachyon", "tachyon-host", "tachyon-gpu"},
+    "tachyon-cli": {"tachyon", "tachyon-host"},
+    "tachyon-cli-gpu": {"tachyon", "tachyon-cli", "tachyon-gpu"},
     "tachyon-web": {"tachyon", "tachyon-web-host"},
     "tachyon-test262": {"tachyon", "tachyon-host"},
     "tachyon-core": {"tachyon-regexp"},
