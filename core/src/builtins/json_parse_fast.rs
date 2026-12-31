@@ -498,6 +498,9 @@ impl<'a> FastParser<'a> {
                 && let KeyKind::String(expected_str) = expected_key.kind()
                 && cx.heap.string(expected_str).repr().as_one_byte() == Some(slice)
             {
+                // Keep the predicted weak atom alive across any GC triggered while
+                // parsing subsequent values or allocating the object.
+                cx.heap.hold_atom(expected_str);
                 return Ok((expected_key, Some(next_shape)));
             }
             let hash = hash_bytes(slice);
@@ -802,5 +805,214 @@ fn hex_digit(b: u8) -> Option<u8> {
         b'a'..=b'f' => Some(b - b'a' + 10),
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::format;
+    use alloc::rc::Rc;
+    use alloc::string::String;
+
+    use crate::embed::PropertyDescriptor;
+    use crate::heap::AtomMode;
+    use crate::heap::gc::Room;
+    use crate::runtime::{Runtime, RuntimeOptions};
+    use crate::value::Value;
+
+    fn fresh_runtime() -> Runtime {
+        let rt = Runtime::new(RuntimeOptions::default()).expect("runtime");
+        assert_eq!(rt.heap().atom_mode(), AtomMode::Weak);
+        rt
+    }
+
+    fn set_generous_room(rt: &mut Runtime) {
+        rt.heap_mut().gc_mut().allocated = 0;
+        rt.heap_mut().gc_mut().room = Room::new(usize::MAX, 16 << 20);
+    }
+
+    fn arm_gc_at(rt: &mut Runtime, budget: usize) {
+        rt.heap_mut().gc_mut().allocated = 0;
+        rt.heap_mut().gc_mut().room = Room::new(usize::MAX, budget);
+    }
+
+    fn roundtrip_and_check(rt: &mut Runtime, raw_val: Value, expected: &str) {
+        let parsed = rt.native_cx().json_parse_1(raw_val).expect("JSON.parse");
+        let handle = rt.hold(parsed);
+        set_generous_room(rt);
+        let out = rt
+            .native_cx()
+            .json_stringify_1(parsed)
+            .expect("JSON.stringify");
+        let text = rt
+            .heap()
+            .string_text(out.as_string().expect("stringify returned string"));
+        rt.release(handle);
+        rt.heap_mut().collect();
+        rt.heap_mut().verify();
+        assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn single_transition_weak_atom_survives_gc_in_nested_value() {
+        let raw = r#"{"id":"chatcmpl-example","object":"chat.completion.chunk","created":1788390800,"model":"v0-pro","choices":[{"index":0,"delta":{"content":"aaaaaaaa"},"finish_reason":null}]}"#;
+        let mut rt = fresh_runtime();
+        let raw_val = Value::string(rt.heap_mut().alloc_string(raw).unwrap());
+        let raw_handle = rt.hold(raw_val);
+
+        let mut saw_shape_invalidation = false;
+        for budget in (0usize..=1024).step_by(32) {
+            // Populate monomorphic single_transition chains and weak atoms, then
+            // drop the parsed object without collecting yet.
+            set_generous_room(&mut rt);
+            let _warm = rt.native_cx().json_parse_1(raw_val).expect("warm parse");
+            let collections_before = rt.heap().gc().stats.collections;
+            let epoch_before = rt.heap().aot_view.shape_epoch();
+
+            arm_gc_at(&mut rt, budget);
+            roundtrip_and_check(&mut rt, raw_val, raw);
+
+            if rt.heap().gc().stats.collections > collections_before
+                && rt.heap().aot_view.shape_epoch() != epoch_before
+            {
+                saw_shape_invalidation = true;
+            }
+        }
+
+        rt.release(raw_handle);
+        assert!(
+            saw_shape_invalidation,
+            "expected GC to invalidate a cached shape during nested JSON parsing"
+        );
+    }
+
+    #[test]
+    fn single_transition_weak_atom_survives_gc_in_cached_shape_alloc() {
+        let inline_payload = r#"{"wk_alpha":1,"wk_beta":2,"wk_gamma":3,"wk_delta":4}"#;
+        let mut overflow_payload = String::from("{");
+        for i in 0..20 {
+            if i > 0 {
+                overflow_payload.push(',');
+            }
+            overflow_payload.push_str(&format!("\"wk_{i:02}\":{i}"));
+        }
+        overflow_payload.push('}');
+
+        for payload in [inline_payload, overflow_payload.as_str()] {
+            let mut rt = fresh_runtime();
+            let raw_val = Value::string(rt.heap_mut().alloc_string(payload).unwrap());
+            let raw_handle = rt.hold(raw_val);
+
+            // First parse builds the transition chain; second parse (warm) runs
+            // with generous room so all weak atoms remain in the atom table
+            // unreferenced by any live object.
+            set_generous_room(&mut rt);
+            let _warm = rt.native_cx().json_parse_1(raw_val).expect("warm parse");
+
+            let collections_before = rt.heap().gc().stats.collections;
+            let epoch_before = rt.heap().aot_view.shape_epoch();
+
+            // Every value in `payload` is an immediate Int32, so the first heap
+            // safepoint inside `object()` is `alloc_object_with_cached_shape`.
+            arm_gc_at(&mut rt, 0);
+            roundtrip_and_check(&mut rt, raw_val, payload);
+
+            assert!(
+                rt.heap().gc().stats.collections > collections_before,
+                "expected GC to run at alloc_object_with_cached_shape for {payload}"
+            );
+            assert_ne!(
+                rt.heap().aot_view.shape_epoch(),
+                epoch_before,
+                "expected shape_epoch to advance after GC for {payload}"
+            );
+            rt.release(raw_handle);
+        }
+    }
+
+    #[test]
+    fn repeated_json_parse_stringify_with_weak_keys_under_gc() {
+        #[cfg(feature = "gc-stress")]
+        const ITERS: usize = 32;
+        #[cfg(not(feature = "gc-stress"))]
+        const ITERS: usize = 4_000;
+
+        let raw = r#"{"id":"chatcmpl-example","object":"chat.completion.chunk","created":1788390800,"model":"v0-pro","choices":[{"index":0,"delta":{"content":"aaaaaaaa"},"finish_reason":null}]}"#;
+        let mut rt = fresh_runtime();
+        rt.heap_mut().gc_mut().min_heap = 64 << 10;
+        rt.heap_mut().gc_mut().growth_factor = 0.25;
+
+        let raw_val = Value::string(rt.heap_mut().alloc_string(raw).unwrap());
+        let raw_handle = rt.hold(raw_val);
+
+        for i in 0..ITERS {
+            let parsed = rt.native_cx().json_parse_1(raw_val).expect("JSON.parse");
+            let handle = rt.hold(parsed);
+            let out = rt
+                .native_cx()
+                .json_stringify_1(parsed)
+                .expect("JSON.stringify");
+            let text = rt
+                .heap()
+                .string_text(out.as_string().expect("stringify returned string"));
+            rt.release(handle);
+            assert_eq!(text, raw, "corrupted at iter {i}: {text}");
+        }
+
+        rt.release(raw_handle);
+        assert!(
+            rt.heap().gc().stats.collections > 0,
+            "expected at least one GC cycle"
+        );
+    }
+
+    #[test]
+    fn parse_direct_roots_coerced_text_across_fast_path_bail() {
+        let mut rt = fresh_runtime();
+        let obj = rt.native_cx().new_object().expect("obj");
+        let obj_handle = rt.hold(Value::object(obj));
+
+        let to_string_fn = rt
+            .native_cx()
+            .new_host_function(
+                "toString",
+                0,
+                false,
+                &[],
+                Rc::new(|cx, _| {
+                    let s = cx
+                        .heap
+                        .alloc_string("{\"wk_bail\":1} extra")
+                        .expect("alloc coerced json text");
+                    // Trigger GC on the first allocation inside `try_parse`
+                    // before it bails on trailing garbage.
+                    cx.heap.gc_mut().allocated = 0;
+                    cx.heap.gc_mut().room = Room::new(usize::MAX, 0);
+                    Ok(Value::string(s))
+                }),
+            )
+            .expect("toString host fn");
+        let fn_handle = rt.hold(Value::object(to_string_fn));
+        let key = rt.heap_mut().property_key_pinned("toString").expect("key");
+        rt.native_cx()
+            .define_own_property(
+                obj,
+                key,
+                &PropertyDescriptor {
+                    value: Some(Value::object(to_string_fn)),
+                    writable: Some(true),
+                    enumerable: Some(false),
+                    configurable: Some(true),
+                    ..PropertyDescriptor::default()
+                },
+            )
+            .expect("define toString");
+        rt.release(fn_handle);
+
+        let res = rt.native_cx().json_parse_1(Value::object(obj));
+        assert!(res.is_err(), "expected SyntaxError on trailing garbage");
+        rt.release(obj_handle);
+        rt.heap_mut().collect();
+        rt.heap_mut().verify();
     }
 }

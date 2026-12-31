@@ -1644,10 +1644,12 @@ impl Heap {
         }
     }
 
-    /// Keeps atom `id` until the compilation holding it releases it; an atom
+    /// Keeps atom `id` until the scope holding it releases it; an atom
     /// already held (or pinned) is not held twice.
-    fn hold_atom(&mut self, id: StringId) {
+    #[inline]
+    pub(crate) fn hold_atom(&mut self, id: StringId) {
         let record = self.strings.get_mut(id.0);
+        debug_assert!(record.is_atom, "holding a string that is not an atom");
         if record.keep == AtomKeep::Weak {
             record.keep = AtomKeep::Held;
             self.held_atoms.push(id);
