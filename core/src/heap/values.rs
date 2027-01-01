@@ -541,7 +541,7 @@ impl ValueHeap {
                     self.push_run(unused_start, unused_end);
                 } else {
                     self.runs.push((unused_start as u32, unused_end as u32, 0));
-                    self.runs.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+                    self.runs.sort_unstable_by_key(|a| core::cmp::Reverse(a.0));
                     let mut longest = 0;
                     for run in &mut self.runs {
                         longest = longest.max(run.1 - run.0);

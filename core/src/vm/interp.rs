@@ -2847,7 +2847,10 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                                     && (cx.heap.holes_writable
                                         || !cx.heap.values.get(elements, index as u32).is_empty())
                                 {
-                                    let wb_idx = object.as_object().unwrap().0; if cx.heap.objects.is_marked(wb_idx) { cx.heap.gc.remember_object(wb_idx); }
+                                    let wb_idx = object.as_object().unwrap().0;
+                                    if cx.heap.objects.is_marked(wb_idx) {
+                                        cx.heap.gc.remember_object(wb_idx);
+                                    }
                                     cx.heap.values.set(elements, index as u32, value);
                                     continue 'dispatch;
                                 }
@@ -2892,7 +2895,9 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                             && entry.w2 & u32::from(PropertyFlags::WRITABLE) != 0
                         {
                             let start = cx.heap.objects.get(entry.w3).slots_start;
-                            if cx.heap.objects.is_marked(entry.w3) { cx.heap.gc.remember_object(entry.w3); }
+                            if cx.heap.objects.is_marked(entry.w3) {
+                                cx.heap.gc.remember_object(entry.w3);
+                            }
                             cx.heap.values.set_at(start + entry.w1, value);
                             cx.heap.ics.count_hit(IcKind::Global);
                             continue 'dispatch;
@@ -2932,7 +2937,9 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                     }
                     Opcode::StoreCell => {
                         let (cell, value) = (cell(reg!(insn.a)), reg!(insn.b));
-                        if cx.heap.objects.is_marked(cell.index()) { cx.heap.gc.remember_object(cell.index()); }
+                        if cx.heap.objects.is_marked(cell.index()) {
+                            cx.heap.gc.remember_object(cell.index());
+                        }
                         let slots = cx.heap.objects.get(cell.index()).slots();
                         cx.heap.values.set(slots, 0, value);
                         continue 'dispatch;
@@ -2966,7 +2973,9 @@ pub(super) fn run_at(cx: &mut Cx<'_>, start: usize) -> Result<Value, Throw> {
                             current_frame!().function,
                             insn.imm,
                         );
-                        if cx.heap.objects.is_marked(cell.index()) { cx.heap.gc.remember_object(cell.index()); }
+                        if cx.heap.objects.is_marked(cell.index()) {
+                            cx.heap.gc.remember_object(cell.index());
+                        }
                         let slots = cx.heap.objects.get(cell.index()).slots();
                         cx.heap.values.set(slots, 0, value);
                         continue 'dispatch;

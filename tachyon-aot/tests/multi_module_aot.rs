@@ -32,7 +32,10 @@ fn ensure_tachyon_stub() {
 fn run_multi_native(name: &str, graph: &ModuleGraph) -> String {
     ensure_tachyon_stub();
     let tmp = std::env::temp_dir().join(format!("tachyon_multi_{name}_{}", std::process::id()));
-    let cfg = NativeBuildConfig::for_workspace(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap(), false);
+    let cfg = NativeBuildConfig::for_workspace(
+        Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap(),
+        false,
+    );
     let artifact = compile_modules_to_native(graph, &tmp, &cfg)
         .unwrap_or_else(|e| panic!("compile_modules_to_native({name}) failed: {e}"));
     let out = Command::new(&artifact.executable)
@@ -62,7 +65,8 @@ export const SCALE: number = 7;
 export function addMul(a: number, b: number): number {
     return (a + b) * SCALE;
 }
-"#.to_owned(),
+"#
+            .to_owned(),
             kind: SourceKind::TypeScript,
         },
     );
@@ -77,12 +81,16 @@ function run(): number {
     return addMul(3, 4) + SCALE;
 }
 print(run());
-"#.to_owned(),
+"#
+            .to_owned(),
             kind: SourceKind::TypeScript,
         },
     );
     let mut resolutions = HashMap::new();
-    resolutions.insert(("entry".to_owned(), "./math.ts".to_owned()), "math".to_owned());
+    resolutions.insert(
+        ("entry".to_owned(), "./math.ts".to_owned()),
+        "math".to_owned(),
+    );
 
     let graph = ModuleGraph {
         entry: "entry".to_owned(),
@@ -99,7 +107,10 @@ print(run());
     );
     // Verify cross-module call was lowered to CallDirect (or inlined) and no __esm wrapper exists.
     assert!(
-        !module.functions.iter().any(|f| f.name.as_deref().is_some_and(|n| n.contains("__esm"))),
+        !module
+            .functions
+            .iter()
+            .any(|f| f.name.as_deref().is_some_and(|n| n.contains("__esm"))),
         "must not emit __esm closures"
     );
 
@@ -119,7 +130,8 @@ fn multi_module_topo_init_order_and_runtime_slot_reads() {
 function computeBase(): number { return 10 + 5; }
 export const BASE: number = computeBase();
 print("init:base:" + BASE);
-"#.to_owned(),
+"#
+            .to_owned(),
             kind: SourceKind::TypeScript,
         },
     );
@@ -132,7 +144,8 @@ print("init:base:" + BASE);
 import { BASE } from "./base.ts";
 export const LEFT: number = BASE + 1;
 print("init:left:" + LEFT);
-"#.to_owned(),
+"#
+            .to_owned(),
             kind: SourceKind::TypeScript,
         },
     );
@@ -145,7 +158,8 @@ print("init:left:" + LEFT);
 import { BASE } from "./base.ts";
 export const RIGHT: number = BASE + 2;
 print("init:right:" + RIGHT);
-"#.to_owned(),
+"#
+            .to_owned(),
             kind: SourceKind::TypeScript,
         },
     );
@@ -158,15 +172,28 @@ print("init:right:" + RIGHT);
 import { LEFT } from "./left.ts";
 import { RIGHT } from "./right.ts";
 print("entry:" + (LEFT + RIGHT));
-"#.to_owned(),
+"#
+            .to_owned(),
             kind: SourceKind::TypeScript,
         },
     );
     let mut resolutions = HashMap::new();
-    resolutions.insert(("left".to_owned(), "./base.ts".to_owned()), "base".to_owned());
-    resolutions.insert(("right".to_owned(), "./base.ts".to_owned()), "base".to_owned());
-    resolutions.insert(("entry".to_owned(), "./left.ts".to_owned()), "left".to_owned());
-    resolutions.insert(("entry".to_owned(), "./right.ts".to_owned()), "right".to_owned());
+    resolutions.insert(
+        ("left".to_owned(), "./base.ts".to_owned()),
+        "base".to_owned(),
+    );
+    resolutions.insert(
+        ("right".to_owned(), "./base.ts".to_owned()),
+        "base".to_owned(),
+    );
+    resolutions.insert(
+        ("entry".to_owned(), "./left.ts".to_owned()),
+        "left".to_owned(),
+    );
+    resolutions.insert(
+        ("entry".to_owned(), "./right.ts".to_owned()),
+        "right".to_owned(),
+    );
 
     let graph = ModuleGraph {
         entry: "entry".to_owned(),
@@ -179,7 +206,10 @@ print("entry:" + (LEFT + RIGHT));
 
     let stdout = run_multi_native("topo_init_slots", &graph);
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines, vec!["init:base:15", "init:left:16", "init:right:17", "entry:33"]);
+    assert_eq!(
+        lines,
+        vec!["init:base:15", "init:left:16", "init:right:17", "entry:33"]
+    );
 }
 
 #[test]
@@ -195,7 +225,8 @@ function loadLazy(p: string) {
     return import(p);
 }
 export const ok = 1;
-"#.to_owned(),
+"#
+            .to_owned(),
             kind: SourceKind::TypeScript,
         },
     );
@@ -205,8 +236,14 @@ export const ok = 1;
         resolutions: HashMap::new(),
     };
     let (_meta, module) = lower_modules_direct(&graph).expect("lower_modules_direct");
-    let has_dyn_import = module.abi_symbols.iter().any(|s| s.name == "tachyon_dynamic_import_raw");
-    assert!(has_dyn_import, "dynamic import() must lower to tachyon_dynamic_import_raw");
+    let has_dyn_import = module
+        .abi_symbols
+        .iter()
+        .any(|s| s.name == "tachyon_dynamic_import_raw");
+    assert!(
+        has_dyn_import,
+        "dynamic import() must lower to tachyon_dynamic_import_raw"
+    );
     // Verify CallAbi appears in loadLazy.
     let load_fn = module
         .functions
@@ -220,7 +257,10 @@ export const ok = 1;
         StmtKind::Return { value: Some(e) } => matches!(e.kind, ExprKind::CallAbi { .. }),
         _ => false,
     });
-    assert!(calls_abi, "loadLazy should return CallAbi(tachyon_dynamic_import_raw)");
+    assert!(
+        calls_abi,
+        "loadLazy should return CallAbi(tachyon_dynamic_import_raw)"
+    );
 }
 
 #[test]
@@ -248,7 +288,8 @@ export interface Particle {
     //@tachyon field u32
     steps: number;
 }
-"#.to_owned(),
+"#
+            .to_owned(),
             kind: SourceKind::TypeScript,
         },
     );
@@ -270,12 +311,16 @@ export function integrate(dt: f32, particles: BufferMut<Particle>): void {
     p.pos.y = p.pos.y + p.vel.y * dt;
     p.steps = p.steps + 1;
 }
-"#.to_owned(),
+"#
+            .to_owned(),
             kind: SourceKind::TypeScript,
         },
     );
     let mut resolutions = HashMap::new();
-    resolutions.insert(("kernel".to_owned(), "./types.ts".to_owned()), "types".to_owned());
+    resolutions.insert(
+        ("kernel".to_owned(), "./types.ts".to_owned()),
+        "types".to_owned(),
+    );
 
     let graph = ModuleGraph {
         entry: "kernel".to_owned(),
@@ -285,7 +330,10 @@ export function integrate(dt: f32, particles: BufferMut<Particle>): void {
 
     let (image_bytes, _out) = compile_modules_to_image(&graph, njvm::OptimizationLevel::O2, 0)
         .expect("cross-module struct + GPU kernel compile_modules_to_image");
-    assert!(!image_bytes.is_empty(), "expected non-empty Tachyon Image v1");
+    assert!(
+        !image_bytes.is_empty(),
+        "expected non-empty Tachyon Image v1"
+    );
 }
 
 #[test]
@@ -309,7 +357,8 @@ fn bench_multi_module_vs_single_file() {
 export const MULT: number = 3;
 export const ADD: number = 7;
 export const MASK: number = 65535;
-"#.to_owned(),
+"#
+            .to_owned(),
             kind: SourceKind::TypeScript,
         },
     );
@@ -323,7 +372,8 @@ import { MULT, ADD, MASK } from "./constants.ts";
 export function step(acc: number, i: number): number {
     return ((acc * MULT + i + ADD) & MASK);
 }
-"#.to_owned(),
+"#
+            .to_owned(),
             kind: SourceKind::TypeScript,
         },
     );
@@ -342,13 +392,20 @@ function runBench(n: number): number {
     return acc;
 }
 print(runBench(5000000));
-"#.to_owned(),
+"#
+            .to_owned(),
             kind: SourceKind::TypeScript,
         },
     );
     let mut resolutions = HashMap::new();
-    resolutions.insert(("ops".to_owned(), "./constants.ts".to_owned()), "constants".to_owned());
-    resolutions.insert(("entry".to_owned(), "./ops.ts".to_owned()), "ops".to_owned());
+    resolutions.insert(
+        ("ops".to_owned(), "./constants.ts".to_owned()),
+        "constants".to_owned(),
+    );
+    resolutions.insert(
+        ("entry".to_owned(), "./ops.ts".to_owned()),
+        "ops".to_owned(),
+    );
     let graph = ModuleGraph {
         entry: "entry".to_owned(),
         modules,
@@ -374,12 +431,22 @@ print(runBench(5000000));
 "#;
 
     // Compile-time benchmark (10 iterations)
-    let multi_exe = std::env::temp_dir().join(format!("tachyon_bench_multi_{}", std::process::id()));
-    let single_exe = std::env::temp_dir().join(format!("tachyon_bench_single_{}", std::process::id()));
+    let multi_exe =
+        std::env::temp_dir().join(format!("tachyon_bench_multi_{}", std::process::id()));
+    let single_exe =
+        std::env::temp_dir().join(format!("tachyon_bench_single_{}", std::process::id()));
 
     // Warmup
     compile_modules_to_native(&graph, &multi_exe, &cfg).expect("multi compile");
-    compile_source_to_native("single.ts", single_src, SourceKind::TypeScript, ParseGoal::Module, &single_exe, &cfg).expect("single compile");
+    compile_source_to_native(
+        "single.ts",
+        single_src,
+        SourceKind::TypeScript,
+        ParseGoal::Module,
+        &single_exe,
+        &cfg,
+    )
+    .expect("single compile");
 
     let compile_iters = 10;
     let t0 = Instant::now();
@@ -390,7 +457,15 @@ print(runBench(5000000));
 
     let t1 = Instant::now();
     for _ in 0..compile_iters {
-        compile_source_to_native("single.ts", single_src, SourceKind::TypeScript, ParseGoal::Module, &single_exe, &cfg).expect("single compile");
+        compile_source_to_native(
+            "single.ts",
+            single_src,
+            SourceKind::TypeScript,
+            ParseGoal::Module,
+            &single_exe,
+            &cfg,
+        )
+        .expect("single compile");
     }
     let single_compile_ms = t1.elapsed().as_secs_f64() * 1000.0 / compile_iters as f64;
 
@@ -422,5 +497,7 @@ print(runBench(5000000));
 
     println!("BENCH_RESULT result={multi_out}");
     println!("BENCH_COMPILE single_ms={single_compile_ms:.2} multi_ms={multi_compile_ms:.2}");
-    println!("BENCH_RUNTIME single_med_ms={single_med:.2} multi_med_ms={multi_med:.2} gap_pct={gap_pct:.2}%");
+    println!(
+        "BENCH_RUNTIME single_med_ms={single_med:.2} multi_med_ms={multi_med:.2} gap_pct={gap_pct:.2}%"
+    );
 }

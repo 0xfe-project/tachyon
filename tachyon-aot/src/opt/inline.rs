@@ -716,11 +716,7 @@ fn fresh_local(locals: &mut Vec<LocalDecl>, ty: ValType, prefix: &str) -> LocalI
     id
 }
 
-fn subst_expr(
-    e: &Expr,
-    map: &HashMap<LocalId, Expr>,
-    uv_map: &HashMap<u32, Expr>,
-) -> Expr {
+fn subst_expr(e: &Expr, map: &HashMap<LocalId, Expr>, uv_map: &HashMap<u32, Expr>) -> Expr {
     let kind = match &e.kind {
         ExprKind::Local(lid) => {
             if let Some(repl) = map.get(lid) {
@@ -879,11 +875,7 @@ fn subst_expr(
             index: Box::new(subst_expr(index, map, uv_map)),
             safepoint: *safepoint,
         },
-        ExprKind::RawMemLoad {
-            ptr,
-            offset,
-            kind,
-        } => ExprKind::RawMemLoad {
+        ExprKind::RawMemLoad { ptr, offset, kind } => ExprKind::RawMemLoad {
             ptr: Box::new(subst_expr(ptr, map, uv_map)),
             offset: Box::new(subst_expr(offset, map, uv_map)),
             kind: *kind,
@@ -1153,9 +1145,9 @@ fn rewrite_callee_stmts(
             }
             StmtKind::Return { value } => {
                 if let Some(rl) = ret_local {
-                    let val = value.as_ref().map_or_else(Expr::const_undefined, |v| {
-                        subst_expr(v, local_map, uv_map)
-                    });
+                    let val = value
+                        .as_ref()
+                        .map_or_else(Expr::const_undefined, |v| subst_expr(v, local_map, uv_map));
                     out.push(Stmt::assign_local(rl, val));
                 } else if let Some(v) = value {
                     let val = subst_expr(v, local_map, uv_map);
@@ -1213,11 +1205,21 @@ fn expand_multi_call(
             arg.clone()
         } else {
             match (arg.ty, param_ty) {
-                (ValType::I32, ValType::F64) => Expr::convert(crate::ir::ConvertOp::I32ToF64, arg.clone()),
-                (ValType::U32, ValType::F64) => Expr::convert(crate::ir::ConvertOp::U32ToF64, arg.clone()),
-                (ValType::I32, ValType::JsVal) => Expr::convert(crate::ir::ConvertOp::BoxI32, arg.clone()),
-                (ValType::U32, ValType::JsVal) => Expr::convert(crate::ir::ConvertOp::BoxU32, arg.clone()),
-                (ValType::F64, ValType::JsVal) => Expr::convert(crate::ir::ConvertOp::BoxF64, arg.clone()),
+                (ValType::I32, ValType::F64) => {
+                    Expr::convert(crate::ir::ConvertOp::I32ToF64, arg.clone())
+                }
+                (ValType::U32, ValType::F64) => {
+                    Expr::convert(crate::ir::ConvertOp::U32ToF64, arg.clone())
+                }
+                (ValType::I32, ValType::JsVal) => {
+                    Expr::convert(crate::ir::ConvertOp::BoxI32, arg.clone())
+                }
+                (ValType::U32, ValType::JsVal) => {
+                    Expr::convert(crate::ir::ConvertOp::BoxU32, arg.clone())
+                }
+                (ValType::F64, ValType::JsVal) => {
+                    Expr::convert(crate::ir::ConvertOp::BoxF64, arg.clone())
+                }
                 _ => return None,
             }
         };
@@ -1657,38 +1659,20 @@ fn inline_in_stmts(
                 local_closures.clear();
                 let mut empty = HashMap::new();
                 inline_in_stmts(
-                    try_body,
-                    caller_id,
-                    candidates,
-                    locals,
-                    next_label,
-                    expansions,
-                    changed,
+                    try_body, caller_id, candidates, locals, next_label, expansions, changed,
                     &mut empty,
                 );
                 if let Some(cb) = catch_body {
                     let mut empty = HashMap::new();
                     inline_in_stmts(
-                        cb,
-                        caller_id,
-                        candidates,
-                        locals,
-                        next_label,
-                        expansions,
-                        changed,
+                        cb, caller_id, candidates, locals, next_label, expansions, changed,
                         &mut empty,
                     );
                 }
                 if let Some(fb) = finally_body {
                     let mut empty = HashMap::new();
                     inline_in_stmts(
-                        fb,
-                        caller_id,
-                        candidates,
-                        locals,
-                        next_label,
-                        expansions,
-                        changed,
+                        fb, caller_id, candidates, locals, next_label, expansions, changed,
                         &mut empty,
                     );
                 }
@@ -1921,16 +1905,8 @@ fn inline_in_expr(
                 } else if allow_hoist
                     && expr.ty == cand.return_type
                     && expr.ty != ValType::None
-                    && let Some(rl) = expand_multi_call(
-                        cand,
-                        args,
-                        &[],
-                        expr.ty,
-                        locals,
-                        next_label,
-                        pre,
-                        true,
-                    )
+                    && let Some(rl) =
+                        expand_multi_call(cand, args, &[], expr.ty, locals, next_label, pre, true)
                 {
                     *expr = Expr::local(rl, expr.ty);
                     *expansions += 1;
@@ -1998,9 +1974,7 @@ fn inline_in_expr(
                 && expr.ty != ValType::None
             {
                 let resolved: Option<(FuncId, Vec<Expr>)> = match &callee.kind {
-                    ExprKind::MakeClosure { func, captures, .. } => {
-                        Some((*func, captures.clone()))
-                    }
+                    ExprKind::MakeClosure { func, captures, .. } => Some((*func, captures.clone())),
                     ExprKind::Local(lid) => local_closures.get(lid).cloned(),
                     _ => None,
                 };
@@ -2010,16 +1984,8 @@ fn inline_in_expr(
                     && expr.ty == cand.return_type
                     && args.len() == cand.params.len()
                     && caps.len() == cand.upvalues.len()
-                    && let Some(rl) = expand_multi_call(
-                        cand,
-                        args,
-                        &caps,
-                        expr.ty,
-                        locals,
-                        next_label,
-                        pre,
-                        true,
-                    )
+                    && let Some(rl) =
+                        expand_multi_call(cand, args, &caps, expr.ty, locals, next_label, pre, true)
                 {
                     *expr = Expr::local(rl, expr.ty);
                     *expansions += 1;

@@ -66,8 +66,9 @@ pub fn compile_ts_gpu_module_with_structs(
     }
 
     let mut structs = external_structs.to_vec();
-    let local_structs = collect_struct_layouts_checked_with_external(source, file, external_structs)
-        .map_err(|e| format!("{filename}: {}", e.message))?;
+    let local_structs =
+        collect_struct_layouts_checked_with_external(source, file, external_structs)
+            .map_err(|e| format!("{filename}: {}", e.message))?;
     structs.extend(local_structs);
     let (kernels, shared_vars) = collect_gpu_metadata_checked(source, file, &structs)
         .map_err(|e| format!("{filename}: {}", e.message))?;

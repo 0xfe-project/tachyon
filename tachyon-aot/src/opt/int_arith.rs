@@ -111,12 +111,12 @@ fn promote_in_function(func: &mut AotFunction) {
             if decl.is_param || decl.ty != ValType::F64 || promoted.contains(&lid) {
                 continue;
             }
-            if let Some(r) = maybe_range {
-                if r.fits_i32() {
-                    ranges.insert(lid, r);
-                    promoted.insert(lid);
-                    changed = true;
-                }
+            if let Some(r) = maybe_range
+                && r.fits_i32()
+            {
+                ranges.insert(lid, r);
+                promoted.insert(lid);
+                changed = true;
             }
         }
         if !changed {
@@ -149,7 +149,9 @@ fn collect_loop_assigned(stmts: &[Stmt], in_loop: bool, out: &mut HashSet<LocalI
                 ..
             } => {
                 collect_loop_assigned(then_body, in_loop, out);
-                if let Some(eb) = else_body { collect_loop_assigned(eb, in_loop, out); }
+                if let Some(eb) = else_body {
+                    collect_loop_assigned(eb, in_loop, out);
+                }
             }
             StmtKind::Loop { update, body, .. } => {
                 if let Some(u) = update {
@@ -223,7 +225,9 @@ fn collect_assign_ranges(
                 ..
             } => {
                 collect_assign_ranges(then_body, known, loop_assigned, out);
-                if let Some(eb) = else_body { collect_assign_ranges(eb, known, loop_assigned, out); }
+                if let Some(eb) = else_body {
+                    collect_assign_ranges(eb, known, loop_assigned, out);
+                }
             }
             StmtKind::Loop { update, body, .. } => {
                 if let Some(u) = update {
@@ -319,8 +323,8 @@ fn eval_expr_range(expr: &Expr, known: &HashMap<LocalId, IntRange>) -> Option<In
                 BinOp::Mul => {
                     // Avoid -0.0: if either operand can be negative and the other can be 0,
                     // JS multiplication can produce -0.0.
-                    let may_neg_zero =
-                        (l.min < 0 && r.min <= 0 && r.max >= 0) || (r.min < 0 && l.min <= 0 && l.max >= 0);
+                    let may_neg_zero = (l.min < 0 && r.min <= 0 && r.max >= 0)
+                        || (r.min < 0 && l.min <= 0 && l.max >= 0);
                     if may_neg_zero {
                         None
                     } else {
@@ -399,20 +403,23 @@ fn try_as_i32_expr(expr: &mut Expr, promoted: &HashSet<LocalId>) -> bool {
                 false
             }
         }
-        ExprKind::Binary { op, lhs, rhs, .. }
-            if matches!(
-                op,
-                BinOp::BitOr | BinOp::BitAnd | BinOp::BitXor | BinOp::Shl | BinOp::Shr
-            ) =>
-        {
+        ExprKind::Binary {
+            op: BinOp::BitOr | BinOp::BitAnd | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
+            lhs,
+            rhs,
+            ..
+        } => {
             rewrite_expr(lhs, promoted);
             rewrite_expr(rhs, promoted);
             expr.ty = ValType::I32;
             true
         }
-        ExprKind::Binary { op, lhs, rhs, .. }
-            if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) =>
-        {
+        ExprKind::Binary {
+            op: BinOp::Add | BinOp::Sub | BinOp::Mul,
+            lhs,
+            rhs,
+            ..
+        } => {
             let mut l_clone = (**lhs).clone();
             let mut r_clone = (**rhs).clone();
             if try_as_i32_expr(&mut l_clone, promoted) && try_as_i32_expr(&mut r_clone, promoted) {
@@ -485,7 +492,9 @@ fn rewrite_stmts(stmts: &mut [Stmt], promoted: &HashSet<LocalId>) {
             } => {
                 rewrite_expr(cond, promoted);
                 rewrite_stmts(then_body, promoted);
-                if let Some(eb) = else_body { rewrite_stmts(eb, promoted); }
+                if let Some(eb) = else_body {
+                    rewrite_stmts(eb, promoted);
+                }
             }
             StmtKind::Loop {
                 cond, update, body, ..
@@ -534,12 +543,13 @@ fn rewrite_stmts(stmts: &mut [Stmt], promoted: &HashSet<LocalId>) {
 
 fn rewrite_expr(expr: &mut Expr, promoted: &HashSet<LocalId>) {
     // If an expression is a promoted local currently expecting F64, wrap in I32ToF64.
-    if let ExprKind::Local(lid) = expr.kind {
-        if promoted.contains(&lid) && expr.ty == ValType::F64 {
-            let inner = Expr::local(lid, ValType::I32);
-            *expr = Expr::convert(ConvertOp::I32ToF64, inner);
-            return;
-        }
+    if let ExprKind::Local(lid) = expr.kind
+        && promoted.contains(&lid)
+        && expr.ty == ValType::F64
+    {
+        let inner = Expr::local(lid, ValType::I32);
+        *expr = Expr::convert(ConvertOp::I32ToF64, inner);
+        return;
     }
     match &mut expr.kind {
         ExprKind::Const(_)
@@ -551,11 +561,11 @@ fn rewrite_expr(expr: &mut Expr, promoted: &HashSet<LocalId>) {
             op: ConvertOp::F64ToI32,
             arg,
         } => {
-            if let ExprKind::Local(lid) = arg.kind {
-                if promoted.contains(&lid) {
-                    *expr = Expr::local(lid, ValType::I32);
-                    return;
-                }
+            if let ExprKind::Local(lid) = arg.kind
+                && promoted.contains(&lid)
+            {
+                *expr = Expr::local(lid, ValType::I32);
+                return;
             }
             rewrite_expr(arg, promoted);
         }
@@ -613,11 +623,11 @@ fn rewrite_expr(expr: &mut Expr, promoted: &HashSet<LocalId>) {
             container, index, ..
         } => {
             rewrite_expr(container, promoted);
-            if let ExprKind::Local(lid) = index.kind {
-                if promoted.contains(&lid) {
-                    index.ty = ValType::I32;
-                    return;
-                }
+            if let ExprKind::Local(lid) = index.kind
+                && promoted.contains(&lid)
+            {
+                index.ty = ValType::I32;
+                return;
             }
             rewrite_expr(index, promoted);
         }

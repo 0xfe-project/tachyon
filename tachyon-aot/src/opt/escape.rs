@@ -69,7 +69,12 @@ fn const_array_index(e: &Expr, len: usize) -> Option<usize> {
     }
 }
 
-fn shape_key_index(shapes: &[ShapeDescriptor], strings: &[String], shape: ShapeDescId, key: StringId) -> Option<usize> {
+fn shape_key_index(
+    shapes: &[ShapeDescriptor],
+    strings: &[String],
+    shape: ShapeDescId,
+    key: StringId,
+) -> Option<usize> {
     let desc = shapes.get(shape.0 as usize)?;
     if desc.keys.len() > MAX_SRA_FIELDS {
         return None;
@@ -89,7 +94,12 @@ fn shape_key_index(shapes: &[ShapeDescriptor], strings: &[String], shape: ShapeD
     })
 }
 
-fn shape_is_sra_eligible(shapes: &[ShapeDescriptor], strings: &[String], shape: ShapeDescId, val_len: usize) -> bool {
+fn shape_is_sra_eligible(
+    shapes: &[ShapeDescriptor],
+    strings: &[String],
+    shape: ShapeDescId,
+    val_len: usize,
+) -> bool {
     let Some(desc) = shapes.get(shape.0 as usize) else {
         return false;
     };
@@ -728,9 +738,13 @@ fn rewrite_agg_stmts(
                 rewrite_agg_expr(value, shapes, strings, repls);
                 if let Some(repl) = repls.get(local) {
                     match &mut value.kind {
-                        ExprKind::NewObj { values, .. } | ExprKind::NewArray { elements: values, .. } => {
+                        ExprKind::NewObj { values, .. }
+                        | ExprKind::NewArray {
+                            elements: values, ..
+                        } => {
                             let vals = std::mem::take(values);
-                            let slot_set: HashSet<LocalId> = repl.slot_locals.values().copied().collect();
+                            let slot_set: HashSet<LocalId> =
+                                repl.slot_locals.values().copied().collect();
                             let needs_staging = !slot_set.is_empty()
                                 && vals.iter().any(|v| expr_mentions_any_local(v, &slot_set));
                             if needs_staging {
@@ -745,7 +759,10 @@ fn rewrite_agg_stmts(
                                     }
                                 }
                                 for (dst, tmp) in staged {
-                                    out.push(Stmt::assign_local(dst, Expr::local(tmp, ValType::JsVal)));
+                                    out.push(Stmt::assign_local(
+                                        dst,
+                                        Expr::local(tmp, ValType::JsVal),
+                                    ));
                                 }
                             } else {
                                 for (idx, v) in vals.into_iter().enumerate() {
@@ -1804,8 +1821,12 @@ fn propagate_single_def_local_copies(body: &mut Vec<Stmt>, locals: &[LocalDecl])
         if def_counts.get(&src).copied().unwrap_or(0) > 1 {
             continue;
         }
-        let Some(dst_decl) = locals.get(dst.0 as usize) else { continue };
-        let Some(src_decl) = locals.get(src.0 as usize) else { continue };
+        let Some(dst_decl) = locals.get(dst.0 as usize) else {
+            continue;
+        };
+        let Some(src_decl) = locals.get(src.0 as usize) else {
+            continue;
+        };
         if dst_decl.is_param || dst_decl.ty != src_decl.ty {
             continue;
         }
@@ -1847,7 +1868,11 @@ fn count_local_defs_stmts(
                 }
             }
             StmtKind::Block { body, .. } => count_local_defs_stmts(body, def_counts, copy_defs),
-            StmtKind::If { then_body, else_body, .. } => {
+            StmtKind::If {
+                then_body,
+                else_body,
+                ..
+            } => {
                 count_local_defs_stmts(then_body, def_counts, copy_defs);
                 if let Some(eb) = else_body {
                     count_local_defs_stmts(eb, def_counts, copy_defs);
@@ -1859,7 +1884,11 @@ fn count_local_defs_stmts(
                 }
                 count_local_defs_stmts(body, def_counts, copy_defs);
             }
-            StmtKind::Switch { cases, default_body, .. } => {
+            StmtKind::Switch {
+                cases,
+                default_body,
+                ..
+            } => {
                 for c in cases {
                     count_local_defs_stmts(&c.body, def_counts, copy_defs);
                 }
@@ -1867,7 +1896,12 @@ fn count_local_defs_stmts(
                     count_local_defs_stmts(d, def_counts, copy_defs);
                 }
             }
-            StmtKind::Try { try_body, catch_body, finally_body, .. } => {
+            StmtKind::Try {
+                try_body,
+                catch_body,
+                finally_body,
+                ..
+            } => {
                 count_local_defs_stmts(try_body, def_counts, copy_defs);
                 if let Some(cb) = catch_body {
                     count_local_defs_stmts(cb, def_counts, copy_defs);
@@ -1898,14 +1932,21 @@ fn apply_copy_subst_stmts(stmts: &mut Vec<Stmt>, subst: &HashMap<LocalId, LocalI
             | StmtKind::Throw { value: e, .. }
             | StmtKind::Suspend { value: e, .. } => apply_copy_subst_expr(e, subst),
             StmtKind::Return { value: Some(e) } => apply_copy_subst_expr(e, subst),
-            StmtKind::PropSet { object, key, value, .. } => {
+            StmtKind::PropSet {
+                object, key, value, ..
+            } => {
                 apply_copy_subst_expr(object, subst);
                 if let PropKey::Computed(k) = key {
                     apply_copy_subst_expr(k, subst);
                 }
                 apply_copy_subst_expr(value, subst);
             }
-            StmtKind::ElemSet { container, index, value, .. } => {
+            StmtKind::ElemSet {
+                container,
+                index,
+                value,
+                ..
+            } => {
                 apply_copy_subst_expr(container, subst);
                 apply_copy_subst_expr(index, subst);
                 apply_copy_subst_expr(value, subst);
@@ -1915,14 +1956,20 @@ fn apply_copy_subst_stmts(stmts: &mut Vec<Stmt>, subst: &HashMap<LocalId, LocalI
                 apply_copy_subst_expr(value, subst);
             }
             StmtKind::Block { body, .. } => apply_copy_subst_stmts(body, subst),
-            StmtKind::If { cond, then_body, else_body } => {
+            StmtKind::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
                 apply_copy_subst_expr(cond, subst);
                 apply_copy_subst_stmts(then_body, subst);
                 if let Some(eb) = else_body {
                     apply_copy_subst_stmts(eb, subst);
                 }
             }
-            StmtKind::Loop { cond, update, body, .. } => {
+            StmtKind::Loop {
+                cond, update, body, ..
+            } => {
                 if let Some(c) = cond {
                     apply_copy_subst_expr(c, subst);
                 }
@@ -1931,7 +1978,12 @@ fn apply_copy_subst_stmts(stmts: &mut Vec<Stmt>, subst: &HashMap<LocalId, LocalI
                 }
                 apply_copy_subst_stmts(body, subst);
             }
-            StmtKind::Switch { subject, cases, default_body, .. } => {
+            StmtKind::Switch {
+                subject,
+                cases,
+                default_body,
+                ..
+            } => {
                 apply_copy_subst_expr(subject, subst);
                 for c in cases {
                     apply_copy_subst_expr(&mut c.test, subst);
@@ -1941,7 +1993,12 @@ fn apply_copy_subst_stmts(stmts: &mut Vec<Stmt>, subst: &HashMap<LocalId, LocalI
                     apply_copy_subst_stmts(d, subst);
                 }
             }
-            StmtKind::Try { try_body, catch_body, finally_body, .. } => {
+            StmtKind::Try {
+                try_body,
+                catch_body,
+                finally_body,
+                ..
+            } => {
                 apply_copy_subst_stmts(try_body, subst);
                 if let Some(cb) = catch_body {
                     apply_copy_subst_stmts(cb, subst);
@@ -1969,7 +2026,11 @@ fn apply_copy_subst_expr(expr: &mut Expr, subst: &HashMap<LocalId, LocalId>) {
         ExprKind::Unary { arg, .. }
         | ExprKind::Convert { arg, .. }
         | ExprKind::NewTypedArray { arg, .. } => apply_copy_subst_expr(arg, subst),
-        ExprKind::Select { cond, then_expr, else_expr } => {
+        ExprKind::Select {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
             apply_copy_subst_expr(cond, subst);
             apply_copy_subst_expr(then_expr, subst);
             apply_copy_subst_expr(else_expr, subst);
@@ -1990,7 +2051,9 @@ fn apply_copy_subst_expr(expr: &mut Expr, subst: &HashMap<LocalId, LocalId>) {
                 apply_copy_subst_expr(k, subst);
             }
         }
-        ExprKind::ElemGet { container, index, .. } => {
+        ExprKind::ElemGet {
+            container, index, ..
+        } => {
             apply_copy_subst_expr(container, subst);
             apply_copy_subst_expr(index, subst);
         }
@@ -2000,7 +2063,12 @@ fn apply_copy_subst_expr(expr: &mut Expr, subst: &HashMap<LocalId, LocalId>) {
                 apply_copy_subst_expr(a, subst);
             }
         }
-        ExprKind::CallDynamic { callee, this_arg, args, .. } => {
+        ExprKind::CallDynamic {
+            callee,
+            this_arg,
+            args,
+            ..
+        } => {
             apply_copy_subst_expr(callee, subst);
             if let Some(t) = this_arg {
                 apply_copy_subst_expr(t, subst);
@@ -2014,7 +2082,12 @@ fn apply_copy_subst_expr(expr: &mut Expr, subst: &HashMap<LocalId, LocalId>) {
                 apply_copy_subst_expr(c, subst);
             }
         }
-        ExprKind::ArrayHoCall { array, captures, init, .. } => {
+        ExprKind::ArrayHoCall {
+            array,
+            captures,
+            init,
+            ..
+        } => {
             apply_copy_subst_expr(array, subst);
             for c in captures {
                 apply_copy_subst_expr(c, subst);
@@ -2032,7 +2105,9 @@ fn apply_copy_subst_expr(expr: &mut Expr, subst: &HashMap<LocalId, LocalId>) {
             apply_copy_subst_expr(ptr, subst);
             apply_copy_subst_expr(offset, subst);
         }
-        ExprKind::RawMemStore { ptr, offset, value, .. } => {
+        ExprKind::RawMemStore {
+            ptr, offset, value, ..
+        } => {
             apply_copy_subst_expr(ptr, subst);
             apply_copy_subst_expr(offset, subst);
             apply_copy_subst_expr(value, subst);

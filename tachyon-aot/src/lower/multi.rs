@@ -357,10 +357,8 @@ pub fn lower_modules_direct(
                 }
 
                 // 6. Lower module init function.
-                let init_fid = lowerer.alloc_func_slot(
-                    Some(format!("__mod_init_{mod_idx}")),
-                    ValType::JsVal,
-                );
+                let init_fid =
+                    lowerer.alloc_func_slot(Some(format!("__mod_init_{mod_idx}")), ValType::JsVal);
                 init_fid_out = init_fid;
 
                 let mut fn_ctx = FnLowerer::new(init_fid, ValType::JsVal, Vec::new());
@@ -449,7 +447,9 @@ pub fn lower_modules_direct(
 fn bind_import(lowerer: &mut ModuleLowerer<'_>, local: &str, binding: Option<&ExportBinding>) {
     match binding {
         Some(ExportBinding::Func { fid, ret_ty }) => {
-            lowerer.named_funcs.insert(local.to_owned(), (*fid, *ret_ty));
+            lowerer
+                .named_funcs
+                .insert(local.to_owned(), (*fid, *ret_ty));
         }
         Some(ExportBinding::Const(cv)) => {
             lowerer.imported_consts.insert(local.to_owned(), cv.clone());

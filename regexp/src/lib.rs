@@ -7,11 +7,11 @@
 //! by the engines that depend on it (the root crate and `tachyon-core`).
 
 #![no_std]
-#![cfg_attr(not(feature = "jit"), forbid(unsafe_code))]
+#![forbid(unsafe_code)]
 
 extern crate alloc;
 
-#[cfg(any(test, feature = "test-hooks", feature = "jit"))]
+#[cfg(any(test, feature = "test-hooks"))]
 extern crate std;
 
 mod compiler;
@@ -19,8 +19,6 @@ mod executor;
 mod flags;
 mod group_name;
 mod opcode;
-#[cfg(feature = "jit")]
-pub mod jit;
 
 pub use compiler::{
     CompileError, CompileErrorKind, CompileErrorSource, CompiledRegExp, ValidatedProgram,

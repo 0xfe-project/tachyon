@@ -409,10 +409,11 @@ fn maybe_emit_multi_fallback_js(
         for line in lowered.code.lines() {
             let trimmed = line.trim();
             if trimmed.starts_with("import ") {
-                let is_static_internal = graph
-                    .resolutions
-                    .iter()
-                    .any(|((imp, spec), _)| imp == mod_id && (trimmed.contains(&format!("\"{spec}\"")) || trimmed.contains(&format!("'{spec}'"))));
+                let is_static_internal = graph.resolutions.iter().any(|((imp, spec), _)| {
+                    imp == mod_id
+                        && (trimmed.contains(&format!("\"{spec}\""))
+                            || trimmed.contains(&format!("'{spec}'")))
+                });
                 if is_static_internal {
                     continue;
                 }
@@ -536,4 +537,3 @@ pub fn compile_modules_to_native(
         message: "tachyon-stub not found for multi-module native build".to_owned(),
     })
 }
-

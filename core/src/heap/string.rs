@@ -87,9 +87,7 @@ impl StringRepr {
                 }
             }
             StringRepr::SlicedOneByte {
-                buf,
-                start: base,
-                ..
+                buf, start: base, ..
             } => {
                 let abs_start = *base as usize + start;
                 let abs_end = abs_start + slice_len;
@@ -403,13 +401,28 @@ mod tests {
 
     #[test]
     fn sliced_one_byte_shares_backing_buffer_without_copy() {
-        let base = StringRepr::from_text("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+        let base =
+            StringRepr::from_text("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ");
         assert!(matches!(base, StringRepr::OneByte(_)));
         let sliced = base.slice_one_byte(4, 28).unwrap();
-        assert!(matches!(sliced, StringRepr::SlicedOneByte { start: 4, len: 24, .. }));
+        assert!(matches!(
+            sliced,
+            StringRepr::SlicedOneByte {
+                start: 4,
+                len: 24,
+                ..
+            }
+        ));
         assert_eq!(sliced.as_one_byte().unwrap(), b"efghijklmnopqrstuvwxyz01");
         let sub = sliced.slice_one_byte(2, 20).unwrap();
-        assert!(matches!(sub, StringRepr::SlicedOneByte { start: 6, len: 18, .. }));
+        assert!(matches!(
+            sub,
+            StringRepr::SlicedOneByte {
+                start: 6,
+                len: 18,
+                ..
+            }
+        ));
         assert_eq!(sub.as_one_byte().unwrap(), b"ghijklmnopqrstuvwx");
         let tiny = sub.slice_one_byte(1, 5).unwrap();
         assert!(matches!(tiny, StringRepr::Inline(_, 4)));

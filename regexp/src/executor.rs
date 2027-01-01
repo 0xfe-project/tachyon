@@ -36,13 +36,6 @@ impl RegExpMatch {
     pub fn capture(&self, index: usize) -> Option<&Range<usize>> {
         self.captures.get(index).and_then(Option::as_ref)
     }
-
-    #[cfg(feature = "jit")]
-    pub(crate) fn from_bounds(start: usize, end: usize) -> Self {
-        Self {
-            captures: alloc::vec![Some(start..end)].into_boxed_slice(),
-        }
-    }
 }
 
 /// A structurally invalid typed program. The compiler should make these
@@ -207,12 +200,6 @@ pub fn execute_latin1_with_interrupt<F: FnMut() -> bool>(
     start: usize,
     interrupted: F,
 ) -> Result<Option<RegExpMatch>, ExecError> {
-    #[cfg(feature = "jit")]
-    if input.len() >= 16 {
-        if let Some(res) = crate::jit::try_execute_latin1(program, input, start) {
-            return Ok(res);
-        }
-    }
     execute_units(scratch, program, input, start, interrupted)
 }
 

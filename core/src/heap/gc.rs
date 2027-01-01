@@ -566,9 +566,7 @@ impl Heap {
                 kind if kind.has_internal() => {
                     let internal = self.payloads.internals.get(header.payload);
                     match internal.tag {
-                        InternalTag::WeakMap
-                        | InternalTag::WeakSet
-                        | InternalTag::WeakRef => {
+                        InternalTag::WeakMap | InternalTag::WeakSet | InternalTag::WeakRef => {
                             self.gc.weak.push(header.payload);
                         }
                         InternalTag::FinalizationRegistry => {
@@ -580,10 +578,10 @@ impl Heap {
                         }
                         _ => push_heap_values(&mut stack, &internal.slots),
                     }
-                    if let super::object::InternalData::Frame(frame) = &internal.data {
-                        if let Some(unit) = self.code.mark(crate::bytecode::CodeUnitId(frame.unit)) {
-                            stack.extend(unit.atoms.iter().map(|&atom| Value::string(atom)));
-                        }
+                    if let super::object::InternalData::Frame(frame) = &internal.data
+                        && let Some(unit) = self.code.mark(crate::bytecode::CodeUnitId(frame.unit))
+                    {
+                        stack.extend(unit.atoms.iter().map(|&atom| Value::string(atom)));
                     }
                     if let super::object::InternalData::Exports(keys) = &internal.data {
                         stack.extend(keys.iter().filter_map(|key| key.heap_value()));

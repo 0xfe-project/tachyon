@@ -1561,9 +1561,10 @@ impl Heap {
         let (bytes_ptr, inline) = match record.flat() {
             Some(StringRepr::Inline(buf, _)) => (core::ptr::null(), Some(*buf)),
             Some(StringRepr::OneByte(b)) => (b.as_ptr(), None),
-            Some(StringRepr::SlicedOneByte { buf, start, len }) => {
-                (buf[*start as usize..*start as usize + *len as usize].as_ptr(), None)
-            }
+            Some(StringRepr::SlicedOneByte { buf, start, len }) => (
+                buf[*start as usize..*start as usize + *len as usize].as_ptr(),
+                None,
+            ),
             _ => (core::ptr::null(), None),
         };
         let id = self.strings.alloc(record, &mut self.gc.room);
@@ -1640,10 +1641,10 @@ impl Heap {
                         bytes.extend_from_slice(&buf[..usize::from(*len)])
                     }
                     (Some(StringRepr::OneByte(flat)), _) => bytes.extend_from_slice(flat),
-                (Some(StringRepr::SlicedOneByte { buf, start, len }), _) => {
-                    let s = *start as usize;
-                    bytes.extend_from_slice(&buf[s..s + *len as usize]);
-                }
+                    (Some(StringRepr::SlicedOneByte { buf, start, len }), _) => {
+                        let s = *start as usize;
+                        bytes.extend_from_slice(&buf[s..s + *len as usize]);
+                    }
                     (Some(StringRepr::TwoByte(_)), _) => unreachable!("a one-byte rope"),
                     (None, Some((left, right))) => {
                         stack.push(right);

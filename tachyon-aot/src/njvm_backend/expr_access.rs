@@ -135,6 +135,7 @@ impl<'a> NjvmEmitter<'a> {
     /// bumps `bump_obj_cur` (and `bump_val_cur` when `cap > 0`), writes the 20-byte
     /// `ObjectHeader`, sets the live bit in `objects_live_ptr`, and returns
     /// `(oid_local, vcur_local_opt, dst_u64_expr)`.
+    #[allow(clippy::too_many_arguments)]
     fn emit_bump_alloc_commit(
         &self,
         fb: &mut FnBuilder,
@@ -173,14 +174,38 @@ impl<'a> NjvmEmitter<'a> {
             let tw = 0xFFu32 | (log_byte << 8) | (1u32 << 16) | (0x01u32 << 24);
             (c_u32(0), vcur.map_or_else(|| c_u32(0), lget), tw)
         } else {
-            let tw = log_byte | (0xFFu32 << 8) | (0u32 << 16) | (0x01u32 << 24);
+            let tw = (log_byte | (0xFFu32 << 8)) | (0x01u32 << 24);
             (vcur.map_or_else(|| c_u32(0), lget), c_u32(0), tw)
         };
         fb.emit(store(MemType::I32, lget(hdr), shape_expr, OBJ_HDR_SHAPE, 4));
-        fb.emit(store(MemType::I32, lget(hdr), slots_start, OBJ_HDR_SLOTS_START, 4));
-        fb.emit(store(MemType::I32, lget(hdr), elements_start, OBJ_HDR_ELEMENTS_START, 4));
-        fb.emit(store(MemType::I32, lget(hdr), c_u32(payload), OBJ_HDR_PAYLOAD, 4));
-        fb.emit(store(MemType::I32, lget(hdr), c_u32(tail_word), OBJ_HDR_SLOTS_LOG, 4));
+        fb.emit(store(
+            MemType::I32,
+            lget(hdr),
+            slots_start,
+            OBJ_HDR_SLOTS_START,
+            4,
+        ));
+        fb.emit(store(
+            MemType::I32,
+            lget(hdr),
+            elements_start,
+            OBJ_HDR_ELEMENTS_START,
+            4,
+        ));
+        fb.emit(store(
+            MemType::I32,
+            lget(hdr),
+            c_u32(payload),
+            OBJ_HDR_PAYLOAD,
+            4,
+        ));
+        fb.emit(store(
+            MemType::I32,
+            lget(hdr),
+            c_u32(tail_word),
+            OBJ_HDR_SLOTS_LOG,
+            4,
+        ));
 
         // Set live bit: objects_live_ptr[oid >> 6] |= 1u64 << (oid & 63)
         let live_ptr = load(MemType::Ptr, lget(hv), HV_OBJECTS_LIVE_PTR, 8);
@@ -212,7 +237,11 @@ impl<'a> NjvmEmitter<'a> {
 
         // Fast path A: FieldsCopy — 2+ fields copied from the same known-shape local object.
         if let Some(plan) = detect_fields_copy(values)
-            && self.aot_module.shapes.get(plan.src_shape.0 as usize).is_some()
+            && self
+                .aot_module
+                .shapes
+                .get(plan.src_shape.0 as usize)
+                .is_some()
         {
             let src_njvm = fb.add_local(Type::U64);
             let src_expr = ctx.read_local(fb, plan.src_local);
@@ -226,7 +255,10 @@ impl<'a> NjvmEmitter<'a> {
 
             // Check target shape cache
             let dst_sh = fb.add_local(Type::U32);
-            fb.emit(lset(dst_sh, load_u32(NExpr::ExternGlobalAddr(sg.shape_cache_gid), 0)));
+            fb.emit(lset(
+                dst_sh,
+                load_u32(NExpr::ExternGlobalAddr(sg.shape_cache_gid), 0),
+            ));
             fb.emit(Op::JmpIf {
                 cond: bin(BinaryOp::Eq, lget(dst_sh), c_u32(SHAPE_NONE), Type::U32),
                 target: slow_eval,
@@ -244,7 +276,10 @@ impl<'a> NjvmEmitter<'a> {
             // Check source shape cache & object header
             let src_sg = self.shapes[plan.src_shape.0 as usize];
             let src_sh = fb.add_local(Type::U32);
-            fb.emit(lset(src_sh, load_u32(NExpr::ExternGlobalAddr(src_sg.shape_cache_gid), 0)));
+            fb.emit(lset(
+                src_sh,
+                load_u32(NExpr::ExternGlobalAddr(src_sg.shape_cache_gid), 0),
+            ));
             fb.emit(Op::JmpIf {
                 cond: bin(BinaryOp::Eq, lget(src_sh), c_u32(SHAPE_NONE), Type::U32),
                 target: slow_eval,
@@ -297,7 +332,10 @@ impl<'a> NjvmEmitter<'a> {
                 target: slow_eval,
             });
             let src_slog = fb.add_local(Type::U32);
-            fb.emit(lset(src_slog, load_u8_u32(lget(src_hdr), OBJ_HDR_SLOTS_LOG)));
+            fb.emit(lset(
+                src_slog,
+                load_u8_u32(lget(src_hdr), OBJ_HDR_SLOTS_LOG),
+            ));
             fb.emit(Op::JmpIf {
                 cond: bin(BinaryOp::Ge, lget(src_slog), c_u32(32), Type::U32),
                 target: slow_eval,
@@ -364,11 +402,18 @@ impl<'a> NjvmEmitter<'a> {
             self.emit_bump_alloc_commit(fb, hv, lget(dst_sh), oid, Some(vcur), cap, false, 0);
 
             let vals_ptr = fb.add_local(Type::Ptr);
-            fb.emit(lset(vals_ptr, load(MemType::Ptr, lget(hv), HV_VALUES_PTR, 8)));
+            fb.emit(lset(
+                vals_ptr,
+                load(MemType::Ptr, lget(hv), HV_VALUES_PTR, 8),
+            ));
             let src_vals = fb.add_local(Type::Ptr);
             fb.emit(lset(
                 src_vals,
-                ptr_elem_u32(lget(vals_ptr), load_u32(lget(src_hdr), OBJ_HDR_SLOTS_START), 8),
+                ptr_elem_u32(
+                    lget(vals_ptr),
+                    load_u32(lget(src_hdr), OBJ_HDR_SLOTS_START),
+                    8,
+                ),
             ));
             let dst_vals = fb.add_local(Type::Ptr);
             fb.emit(lset(dst_vals, ptr_elem_u32(lget(vals_ptr), lget(vcur), 8)));
@@ -402,7 +447,12 @@ impl<'a> NjvmEmitter<'a> {
             }
             fb.emit(lset(
                 dst,
-                bin(BinaryOp::Or, c_u64(TAG_OBJECT), conv(Type::U32, Type::U64, lget(oid)), Type::U64),
+                bin(
+                    BinaryOp::Or,
+                    c_u64(TAG_OBJECT),
+                    conv(Type::U32, Type::U64, lget(oid)),
+                    Type::U64,
+                ),
             ));
             fb.emit(Op::Jmp { target: done });
 
@@ -449,7 +499,10 @@ impl<'a> NjvmEmitter<'a> {
             let hv = fb.add_local(Type::Ptr);
             fb.emit(lset(hv, load_heap_view(lget(ctx.cx_local))));
             let sh = fb.add_local(Type::U32);
-            fb.emit(lset(sh, load_u32(NExpr::ExternGlobalAddr(sg.shape_cache_gid), 0)));
+            fb.emit(lset(
+                sh,
+                load_u32(NExpr::ExternGlobalAddr(sg.shape_cache_gid), 0),
+            ));
             fb.emit(Op::JmpIf {
                 cond: bin(BinaryOp::Eq, lget(sh), c_u32(SHAPE_NONE), Type::U32),
                 target: slow,
@@ -506,7 +559,12 @@ impl<'a> NjvmEmitter<'a> {
             }
             fb.emit(lset(
                 dst,
-                bin(BinaryOp::Or, c_u64(TAG_OBJECT), conv(Type::U32, Type::U64, lget(oid)), Type::U64),
+                bin(
+                    BinaryOp::Or,
+                    c_u64(TAG_OBJECT),
+                    conv(Type::U32, Type::U64, lget(oid)),
+                    Type::U64,
+                ),
             ));
             fb.emit(Op::Jmp { target: done });
         }
@@ -661,7 +719,12 @@ impl<'a> NjvmEmitter<'a> {
             }
             fb.emit(lset(
                 dst,
-                bin(BinaryOp::Or, c_u64(TAG_OBJECT), conv(Type::U32, Type::U64, lget(oid)), Type::U64),
+                bin(
+                    BinaryOp::Or,
+                    c_u64(TAG_OBJECT),
+                    conv(Type::U32, Type::U64, lget(oid)),
+                    Type::U64,
+                ),
             ));
             fb.emit(Op::Jmp { target: done });
         }

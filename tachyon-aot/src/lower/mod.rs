@@ -10,7 +10,10 @@ mod helpers;
 mod multi;
 mod stmt;
 
-pub use multi::{ModuleGraph, ModuleInput, MultiModuleMetadata, lower_modules, lower_modules_direct, topo_sort_modules};
+pub use multi::{
+    ModuleGraph, ModuleInput, MultiModuleMetadata, lower_modules, lower_modules_direct,
+    topo_sort_modules,
+};
 
 use std::collections::HashMap;
 

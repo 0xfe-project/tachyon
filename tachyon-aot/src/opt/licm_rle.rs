@@ -53,7 +53,9 @@ fn licm_stmts(stmts: &mut Vec<Stmt>, locals: &mut Vec<LocalDecl>) {
                 ..
             } => {
                 licm_stmts(then_body, locals);
-                if let Some(eb) = else_body { licm_stmts(eb, locals); }
+                if let Some(eb) = else_body {
+                    licm_stmts(eb, locals);
+                }
                 i += 1;
             }
             StmtKind::Switch {
@@ -115,7 +117,11 @@ fn licm_stmts(stmts: &mut Vec<Stmt>, locals: &mut Vec<LocalDecl>) {
     }
 }
 
-fn collect_loop_effects(stmts: &[Stmt], modified: &mut HashSet<LocalId>, has_mem_or_call: &mut bool) {
+fn collect_loop_effects(
+    stmts: &[Stmt],
+    modified: &mut HashSet<LocalId>,
+    has_mem_or_call: &mut bool,
+) {
     for stmt in stmts {
         match &stmt.kind {
             StmtKind::AssignLocal { local, value } => {
@@ -148,7 +154,9 @@ fn collect_loop_effects(stmts: &[Stmt], modified: &mut HashSet<LocalId>, has_mem
             } => {
                 collect_loop_effects_expr(cond, modified, has_mem_or_call);
                 collect_loop_effects(then_body, modified, has_mem_or_call);
-                if let Some(eb) = else_body { collect_loop_effects(eb, modified, has_mem_or_call); }
+                if let Some(eb) = else_body {
+                    collect_loop_effects(eb, modified, has_mem_or_call);
+                }
             }
             StmtKind::Loop {
                 cond, update, body, ..
@@ -196,7 +204,11 @@ fn collect_loop_effects(stmts: &[Stmt], modified: &mut HashSet<LocalId>, has_mem
     }
 }
 
-fn collect_loop_effects_expr(expr: &Expr, _modified: &mut HashSet<LocalId>, has_mem_or_call: &mut bool) {
+fn collect_loop_effects_expr(
+    expr: &Expr,
+    _modified: &mut HashSet<LocalId>,
+    has_mem_or_call: &mut bool,
+) {
     if expr.fx.contains(Effects::WRITE_MEM) || expr.fx.contains(Effects::CALL) {
         *has_mem_or_call = true;
     }
@@ -224,7 +236,8 @@ fn is_hoistable_pure(expr: &Expr, modified: &HashSet<LocalId>, has_mem_or_call: 
             expr.ty.is_numeric()
                 && is_invariant_operand(lhs, modified)
                 && is_invariant_operand(rhs, modified)
-                && (matches!(lhs.kind, ExprKind::Local(_)) || matches!(rhs.kind, ExprKind::Local(_)))
+                && (matches!(lhs.kind, ExprKind::Local(_))
+                    || matches!(rhs.kind, ExprKind::Local(_)))
         }
         ExprKind::Unary { arg, .. } | ExprKind::Convert { arg, .. } => {
             expr.ty.is_numeric()
@@ -292,7 +305,9 @@ fn hoist_in_stmts(
                 }
                 hoist_in_expr(value, modified, has_mem_or_call, locals, hoisted);
             }
-            StmtKind::Block { body: b, .. } => hoist_in_stmts(b, modified, has_mem_or_call, locals, hoisted),
+            StmtKind::Block { body: b, .. } => {
+                hoist_in_stmts(b, modified, has_mem_or_call, locals, hoisted)
+            }
             StmtKind::If {
                 cond,
                 then_body,
@@ -301,7 +316,9 @@ fn hoist_in_stmts(
                 hoist_in_expr(cond, modified, has_mem_or_call, locals, hoisted);
                 // Only hoist side-effect-free numeric expressions from inside branches
                 hoist_in_stmts(then_body, modified, true, locals, hoisted);
-                if let Some(eb) = else_body { hoist_in_stmts(eb, modified, true, locals, hoisted); }
+                if let Some(eb) = else_body {
+                    hoist_in_stmts(eb, modified, true, locals, hoisted);
+                }
             }
             _ => {}
         }
@@ -375,7 +392,8 @@ impl LoadCache {
     fn invalidate_local(&mut self, lid: LocalId) {
         self.props
             .retain(|&(obj, _), &mut (dst, _)| obj != lid && dst != lid);
-        self.lens.retain(|&obj, &mut (dst, _)| obj != lid && dst != lid);
+        self.lens
+            .retain(|&obj, &mut (dst, _)| obj != lid && dst != lid);
     }
 }
 
@@ -398,9 +416,7 @@ fn rle_stmts(stmts: &mut [Stmt]) {
                                 cache.props.insert((o, *sid), (*local, value.ty));
                             }
                         }
-                        ExprKind::LenGet { container }
-                            if matches!(container.kind, ExprKind::Local(c) if c != *local) =>
-                        {
+                        ExprKind::LenGet { container } if matches!(container.kind, ExprKind::Local(c) if c != *local) => {
                             if let ExprKind::Local(c) = container.kind {
                                 cache.lens.insert(c, (*local, value.ty));
                             }
@@ -450,7 +466,9 @@ fn rle_stmts(stmts: &mut [Stmt]) {
             } => {
                 rle_expr(cond, &mut cache);
                 rle_stmts(then_body);
-                if let Some(eb) = else_body { rle_stmts(eb); }
+                if let Some(eb) = else_body {
+                    rle_stmts(eb);
+                }
                 cache.clear();
             }
             StmtKind::Loop { update, body, .. } => {
@@ -502,23 +520,19 @@ fn rle_expr(expr: &mut Expr, cache: &mut LoadCache) {
             shape_hint: Some(_),
             ..
         } => {
-            if let ExprKind::Local(o) = object.kind {
-                if let Some(&(cached, ty)) = cache.props.get(&(o, *sid)) {
-                    if ty == expr.ty {
-                        *expr = Expr::local(cached, ty);
-                        return;
-                    }
-                }
+            if let ExprKind::Local(o) = object.kind
+                && let Some(&(cached, ty)) = cache.props.get(&(o, *sid))
+                && ty == expr.ty
+            {
+                *expr = Expr::local(cached, ty);
             }
         }
         ExprKind::LenGet { container } => {
-            if let ExprKind::Local(c) = container.kind {
-                if let Some(&(cached, ty)) = cache.lens.get(&c) {
-                    if ty == expr.ty {
-                        *expr = Expr::local(cached, ty);
-                        return;
-                    }
-                }
+            if let ExprKind::Local(c) = container.kind
+                && let Some(&(cached, ty)) = cache.lens.get(&c)
+                && ty == expr.ty
+            {
+                *expr = Expr::local(cached, ty);
             }
         }
         ExprKind::Binary { lhs, rhs, .. } => {
@@ -710,9 +724,12 @@ fn bce_stmts(stmts: &mut [Stmt], env: &mut BoundsEnv) {
                 if let Some(eb) = else_body {
                     bce_stmts(eb, &mut else_env);
                 }
-                env.nonneg.retain(|l| then_env.nonneg.contains(l) && else_env.nonneg.contains(l));
-                env.lt_local.retain(|p| then_env.lt_local.contains(p) && else_env.lt_local.contains(p));
-                env.lt_len.retain(|p| then_env.lt_len.contains(p) && else_env.lt_len.contains(p));
+                env.nonneg
+                    .retain(|l| then_env.nonneg.contains(l) && else_env.nonneg.contains(l));
+                env.lt_local
+                    .retain(|p| then_env.lt_local.contains(p) && else_env.lt_local.contains(p));
+                env.lt_len
+                    .retain(|p| then_env.lt_len.contains(p) && else_env.lt_len.contains(p));
                 env.invalidate_lengths();
             }
             StmtKind::Loop {

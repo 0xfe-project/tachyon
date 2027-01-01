@@ -83,16 +83,9 @@ struct Program {
     /// absent. `None` for the whole field means the pattern has no named
     /// captures and matches QuickJS's absent group-name trailer.
     group_names: Option<Box<[Option<GroupName>]>>,
-    #[cfg(feature = "jit")]
-    jit: crate::jit::JitCacheCell,
 }
 
 impl CompiledRegExp {
-    #[cfg(feature = "jit")]
-    pub(crate) fn jit_cache(&self) -> &crate::jit::JitCacheCell {
-        &self.0.jit
-    }
-
     #[cfg(test)]
     pub(super) fn from_parts(
         flags: RegExpFlags,
@@ -107,8 +100,6 @@ impl CompiledRegExp {
             instructions: instructions.into_boxed_slice(),
             search: SearchPlan::default(),
             group_names: None,
-            #[cfg(feature = "jit")]
-            jit: crate::jit::JitCacheCell::default(),
         })
     }
 
@@ -131,8 +122,6 @@ impl CompiledRegExp {
             instructions: instructions.into_boxed_slice(),
             search,
             group_names,
-            #[cfg(feature = "jit")]
-            jit: crate::jit::JitCacheCell::default(),
         });
         super::executor::validate_program(&program).map_err(|error| CompileError {
             kind: CompileErrorKind::Internal,

@@ -323,8 +323,32 @@ fn prepare_inner<'a, T>(
         analysis::run(file, source, filename, goal, !transformed, true, false)?;
     metadata.transformed = transformed;
     if transformed {
-        metadata.struct_layouts = struct_layout::collect_struct_layouts_checked_with_external(source, file, external_structs)
-            .map_err(|err| {
+        metadata.struct_layouts = struct_layout::collect_struct_layouts_checked_with_external(
+            source,
+            file,
+            external_structs,
+        )
+        .map_err(|err| {
+            let (line, column) = position(source, err.offset);
+            Diagnostic {
+                message: err.message,
+                filename: filename.into(),
+                span: Some(SourceSpan {
+                    start: err.offset as u32,
+                    end: err.offset as u32,
+                }),
+                line,
+                column,
+            }
+        })?;
+        let mut all_structs = external_structs.to_vec();
+        for s in &metadata.struct_layouts {
+            if !all_structs.iter().any(|e| e.name == s.name) {
+                all_structs.push(s.clone());
+            }
+        }
+        let (gpu_kernels, gpu_shared_vars) =
+            gpu::collect_gpu_metadata_checked(source, file, &all_structs).map_err(|err| {
                 let (line, column) = position(source, err.offset);
                 Diagnostic {
                     message: err.message,
@@ -337,28 +361,6 @@ fn prepare_inner<'a, T>(
                     column,
                 }
             })?;
-        let mut all_structs = external_structs.to_vec();
-        for s in &metadata.struct_layouts {
-            if !all_structs.iter().any(|e| e.name == s.name) {
-                all_structs.push(s.clone());
-            }
-        }
-        let (gpu_kernels, gpu_shared_vars) =
-            gpu::collect_gpu_metadata_checked(source, file, &all_structs).map_err(
-                |err| {
-                    let (line, column) = position(source, err.offset);
-                    Diagnostic {
-                        message: err.message,
-                        filename: filename.into(),
-                        span: Some(SourceSpan {
-                            start: err.offset as u32,
-                            end: err.offset as u32,
-                        }),
-                        line,
-                        column,
-                    }
-                },
-            )?;
         metadata.gpu_kernels = gpu_kernels;
         metadata.gpu_shared_vars = gpu_shared_vars;
     }
@@ -517,7 +519,22 @@ pub fn with_direct_program_with_structs<T>(
             file,
             external_structs,
         )
-            .map_err(|err| {
+        .map_err(|err| {
+            let (line, column) = position(source, err.offset);
+            Diagnostic {
+                message: err.message,
+                filename: filename.into(),
+                span: Some(SourceSpan {
+                    start: err.offset as u32,
+                    end: err.offset as u32,
+                }),
+                line,
+                column,
+            }
+        })?;
+        all_structs.extend(metadata.struct_layouts.iter().cloned());
+        let (gpu_kernels, gpu_shared_vars) =
+            gpu::collect_gpu_metadata_checked(source, file, &all_structs).map_err(|err| {
                 let (line, column) = position(source, err.offset);
                 Diagnostic {
                     message: err.message,
@@ -530,23 +547,6 @@ pub fn with_direct_program_with_structs<T>(
                     column,
                 }
             })?;
-        all_structs.extend(metadata.struct_layouts.iter().cloned());
-        let (gpu_kernels, gpu_shared_vars) =
-            gpu::collect_gpu_metadata_checked(source, file, &all_structs).map_err(
-                |err| {
-                    let (line, column) = position(source, err.offset);
-                    Diagnostic {
-                        message: err.message,
-                        filename: filename.into(),
-                        span: Some(SourceSpan {
-                            start: err.offset as u32,
-                            end: err.offset as u32,
-                        }),
-                        line,
-                        column,
-                    }
-                },
-            )?;
         metadata.gpu_kernels = gpu_kernels;
         metadata.gpu_shared_vars = gpu_shared_vars;
     }

@@ -55,7 +55,7 @@ Measured on Linux x86_64, `tachyonc --release` (NJVM backend, linkerless `Tachyo
 The 22 benchmarks above are strictly **same-source** standard TypeScript programs so comparisons against Node.js (V8) and Bun remain apples-to-apples.
 
 - **`//@tachyon struct` + `tachyon:unsafe`**: Provides zero-overhead LP64 `repr(C)` flat memory layouts and raw pointer access without JS object headers or hidden-shape guards. Verified end-to-end by `cargo test -p tachyon-aot --test unsafe_abi -- --test-threads=1` (9/9 passing).
-- **`//@tachyon kernel` + `tachyon:gpu`**: Compiles TypeScript compute kernels directly to SPIR-V 1.5 (Vulkan/wgpu) or Metal MSL 3.x. Verified end-to-end by `cargo test -p tachyon-aot --test gpu_e2e` (10/10 passing). See [docs/gpu.md](gpu.md) and [docs/unsafe.md](unsafe.md) for usage.
+- **`//@tachyon kernel` + `tachyon:gpu`**: Compiles TypeScript compute kernels directly to SPIR-V 1.5 (Vulkan/wgpu) or Metal MSL 3.x. Verified end-to-end by `cargo test -p tachyon-aot --test gpu_e2e` (10/10 passing). See [docs/gpu.md](https://github.com/0xfe-project/tachyon/blob/main/docs/gpu.md) and [docs/unsafe.md](https://github.com/0xfe-project/tachyon/blob/main/docs/unsafe.md) for usage.
 
 ## Compare revisions
 

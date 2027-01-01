@@ -18,10 +18,10 @@ pub fn run(module: &mut AotModule) {
     // Reflect, eval, Function, or top-level/sloppy `this` property mutation),
     // which can mutate `var` / global object properties outside `AssignGlobal`.
     for func in &module.functions {
-        if let FunctionLowering::Compiled { body, .. } = &func.lowering {
-            if stmts_may_mutate_global_object(body, module) {
-                return;
-            }
+        if let FunctionLowering::Compiled { body, .. } = &func.lowering
+            && stmts_may_mutate_global_object(body, module)
+        {
+            return;
         }
     }
 
@@ -32,7 +32,9 @@ pub fn run(module: &mut AotModule) {
         }
     }
 
-    let Some(entry_id) = module.entry_function else { return; };
+    let Some(entry_id) = module.entry_function else {
+        return;
+    };
     let entry_idx = entry_id.0 as usize;
     let Some(entry_fn) = module.functions.get(entry_idx) else {
         return;
@@ -47,11 +49,12 @@ pub fn run(module: &mut AotModule) {
     for stmt in body {
         match &stmt.kind {
             StmtKind::AssignGlobal { name, value, .. } => {
-                if write_counts.get(name).copied().unwrap_or(0) == 1 && !poisoned.contains(name) {
-                    if let Some((lit, ty)) = extract_primitive_const(value) {
-                        const_globals.insert(*name, (lit, ty));
-                        continue;
-                    }
+                if write_counts.get(name).copied().unwrap_or(0) == 1
+                    && !poisoned.contains(name)
+                    && let Some((lit, ty)) = extract_primitive_const(value)
+                {
+                    const_globals.insert(*name, (lit, ty));
+                    continue;
                 }
                 poisoned.insert(*name);
             }
@@ -242,29 +245,29 @@ fn rewrite_stmts(stmts: &mut [Stmt], consts: &HashMap<StringId, (ConstLit, ValTy
 }
 
 fn rewrite_expr(expr: &mut Expr, consts: &HashMap<StringId, (ConstLit, ValType)>) {
-    if let ExprKind::GlobalGet { name } = expr.kind {
-        if let Some(&(lit, ty)) = consts.get(&name) {
-            if expr.ty == ty {
-                expr.kind = ExprKind::Const(lit);
-                expr.fx = Effects::NONE;
-            } else if expr.ty == ValType::JsVal {
-                let inner = Expr {
-                    kind: ExprKind::Const(lit),
-                    ty,
-                    fx: Effects::NONE,
-                };
-                let conv_op = match ty {
-                    ValType::I32 => Some(crate::ir::ConvertOp::BoxI32),
-                    ValType::U32 => Some(crate::ir::ConvertOp::BoxU32),
-                    ValType::F64 => Some(crate::ir::ConvertOp::BoxF64),
-                    _ => None,
-                };
-                if let Some(op) = conv_op {
-                    *expr = Expr::convert(op, inner);
-                }
+    if let ExprKind::GlobalGet { name } = expr.kind
+        && let Some(&(lit, ty)) = consts.get(&name)
+    {
+        if expr.ty == ty {
+            expr.kind = ExprKind::Const(lit);
+            expr.fx = Effects::NONE;
+        } else if expr.ty == ValType::JsVal {
+            let inner = Expr {
+                kind: ExprKind::Const(lit),
+                ty,
+                fx: Effects::NONE,
+            };
+            let conv_op = match ty {
+                ValType::I32 => Some(crate::ir::ConvertOp::BoxI32),
+                ValType::U32 => Some(crate::ir::ConvertOp::BoxU32),
+                ValType::F64 => Some(crate::ir::ConvertOp::BoxF64),
+                _ => None,
+            };
+            if let Some(op) = conv_op {
+                *expr = Expr::convert(op, inner);
             }
-            return;
         }
+        return;
     }
     match &mut expr.kind {
         ExprKind::Const(_)
@@ -394,7 +397,12 @@ fn stmts_may_mutate_global_object(stmts: &[Stmt], module: &AotModule) -> bool {
                     return true;
                 }
             }
-            StmtKind::ElemSet { container, index, value, .. } => {
+            StmtKind::ElemSet {
+                container,
+                index,
+                value,
+                ..
+            } => {
                 if matches!(container.kind, ExprKind::This | ExprKind::GlobalGet { .. })
                     || expr_may_alias_global_object(container, module)
                     || expr_may_alias_global_object(index, module)
@@ -403,17 +411,29 @@ fn stmts_may_mutate_global_object(stmts: &[Stmt], module: &AotModule) -> bool {
                     return true;
                 }
             }
-            StmtKind::If { cond, then_body, else_body } => {
+            StmtKind::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
                 if expr_may_alias_global_object(cond, module)
                     || stmts_may_mutate_global_object(then_body, module)
-                    || else_body.as_ref().is_some_and(|eb| stmts_may_mutate_global_object(eb, module))
+                    || else_body
+                        .as_ref()
+                        .is_some_and(|eb| stmts_may_mutate_global_object(eb, module))
                 {
                     return true;
                 }
             }
-            StmtKind::Loop { cond, update, body, .. } => {
-                if cond.as_ref().is_some_and(|c| expr_may_alias_global_object(c, module))
-                    || update.as_ref().is_some_and(|u| stmts_may_mutate_global_object(u, module))
+            StmtKind::Loop {
+                cond, update, body, ..
+            } => {
+                if cond
+                    .as_ref()
+                    .is_some_and(|c| expr_may_alias_global_object(c, module))
+                    || update
+                        .as_ref()
+                        .is_some_and(|u| stmts_may_mutate_global_object(u, module))
                     || stmts_may_mutate_global_object(body, module)
                 {
                     return true;
@@ -424,7 +444,12 @@ fn stmts_may_mutate_global_object(stmts: &[Stmt], module: &AotModule) -> bool {
                     return true;
                 }
             }
-            StmtKind::Switch { subject, cases, default_body, .. } => {
+            StmtKind::Switch {
+                subject,
+                cases,
+                default_body,
+                ..
+            } => {
                 if expr_may_alias_global_object(subject, module) {
                     return true;
                 }
@@ -435,14 +460,26 @@ fn stmts_may_mutate_global_object(stmts: &[Stmt], module: &AotModule) -> bool {
                         return true;
                     }
                 }
-                if default_body.as_ref().is_some_and(|d| stmts_may_mutate_global_object(d, module)) {
+                if default_body
+                    .as_ref()
+                    .is_some_and(|d| stmts_may_mutate_global_object(d, module))
+                {
                     return true;
                 }
             }
-            StmtKind::Try { try_body, catch_body, finally_body, .. } => {
+            StmtKind::Try {
+                try_body,
+                catch_body,
+                finally_body,
+                ..
+            } => {
                 if stmts_may_mutate_global_object(try_body, module)
-                    || catch_body.as_ref().is_some_and(|cb| stmts_may_mutate_global_object(cb, module))
-                    || finally_body.as_ref().is_some_and(|fb| stmts_may_mutate_global_object(fb, module))
+                    || catch_body
+                        .as_ref()
+                        .is_some_and(|cb| stmts_may_mutate_global_object(cb, module))
+                    || finally_body
+                        .as_ref()
+                        .is_some_and(|fb| stmts_may_mutate_global_object(fb, module))
                 {
                     return true;
                 }
@@ -467,37 +504,67 @@ fn expr_may_alias_global_object(expr: &Expr, module: &AotModule) -> bool {
         ExprKind::Unary { arg, .. }
         | ExprKind::Convert { arg, .. }
         | ExprKind::NewTypedArray { arg, .. } => expr_may_alias_global_object(arg, module),
-        ExprKind::Select { cond, then_expr, else_expr } => {
+        ExprKind::Select {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
             expr_may_alias_global_object(cond, module)
                 || expr_may_alias_global_object(then_expr, module)
                 || expr_may_alias_global_object(else_expr, module)
         }
-        ExprKind::NewObj { values, .. } => values.iter().any(|v| expr_may_alias_global_object(v, module)),
-        ExprKind::NewArray { elements, .. } => elements.iter().any(|e| expr_may_alias_global_object(e, module)),
+        ExprKind::NewObj { values, .. } => values
+            .iter()
+            .any(|v| expr_may_alias_global_object(v, module)),
+        ExprKind::NewArray { elements, .. } => elements
+            .iter()
+            .any(|e| expr_may_alias_global_object(e, module)),
         ExprKind::PropGet { object, key, .. } => {
             expr_may_alias_global_object(object, module)
                 || matches!(key, PropKey::Computed(k) if expr_may_alias_global_object(k, module))
         }
-        ExprKind::ElemGet { container, index, .. } => {
-            expr_may_alias_global_object(container, module) || expr_may_alias_global_object(index, module)
+        ExprKind::ElemGet {
+            container, index, ..
+        } => {
+            expr_may_alias_global_object(container, module)
+                || expr_may_alias_global_object(index, module)
         }
         ExprKind::LenGet { container } => expr_may_alias_global_object(container, module),
         ExprKind::CallDirect { args, .. } | ExprKind::CallAbi { args, .. } => {
             args.iter().any(|a| expr_may_alias_global_object(a, module))
         }
-        ExprKind::CallDynamic { callee, this_arg, args, .. } => {
+        ExprKind::CallDynamic {
+            callee,
+            this_arg,
+            args,
+            ..
+        } => {
             expr_may_alias_global_object(callee, module)
-                || this_arg.as_ref().is_some_and(|t| expr_may_alias_global_object(t, module))
+                || this_arg
+                    .as_ref()
+                    .is_some_and(|t| expr_may_alias_global_object(t, module))
                 || args.iter().any(|a| expr_may_alias_global_object(a, module))
         }
-        ExprKind::MakeClosure { captures, .. } => captures.iter().any(|c| expr_may_alias_global_object(c, module)),
-        ExprKind::ArrayHoCall { array, captures, init, .. } => {
+        ExprKind::MakeClosure { captures, .. } => captures
+            .iter()
+            .any(|c| expr_may_alias_global_object(c, module)),
+        ExprKind::ArrayHoCall {
+            array,
+            captures,
+            init,
+            ..
+        } => {
             expr_may_alias_global_object(array, module)
-                || captures.iter().any(|c| expr_may_alias_global_object(c, module))
-                || init.as_ref().is_some_and(|i| expr_may_alias_global_object(i, module))
+                || captures
+                    .iter()
+                    .any(|c| expr_may_alias_global_object(c, module))
+                || init
+                    .as_ref()
+                    .is_some_and(|i| expr_may_alias_global_object(i, module))
         }
         ExprKind::ArrayPush1 { array, value, .. } => {
-            expr_may_alias_global_object(array, module) || expr_may_alias_global_object(value, module)
+            expr_may_alias_global_object(array, module)
+                || expr_may_alias_global_object(value, module)
         }
         _ => false,
     }
