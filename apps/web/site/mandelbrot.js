@@ -1,55 +1,76 @@
-// mandelbrot.js: the part tachyon runs.
-// The host calls setView() once, then renderBand() pass by pass: first every
-// 8th pixel, then every 4th, 2nd and finally all of them. Each pixel is
-// computed exactly once; a coarse pass is painted as blocks until the finer
-// passes fill it in.
-//
-// Every point comes back as one character: 0 inside the set, 1-255 a shade,
-// 256 already computed in an earlier pass.
+// mandelbrot_aot.js: compiled ahead-of-time to Wasm32 by Tachyon (NJVM-IR + njvm-link).
+// Writes 16-bit shade codes directly into Wasm linear memory at byte offset 0:
+// 0 = inside the set, 1-255 = smooth shade, 256 = KEEP (computed in an earlier pass).
 
 var KEEP = 256;
-var view = null;
-var iterations = 0;
+var viewWidth = 0;
+var viewHeight = 0;
+var viewCx = 0;
+var viewCy = 0;
+var viewScale = 0;
+var viewMaxIter = 0;
+var viewFirstStep = 0;
+var totalIterations = 0;
 
 function setView(width, height, cx, cy, span, maxIter, firstStep) {
-  view = { width: width, height: height, cx: cx, cy: cy,
-           scale: span / width, maxIter: maxIter, firstStep: firstStep };
-  iterations = 0;
+  viewWidth = width;
+  viewHeight = height;
+  viewCx = cx;
+  viewCy = cy;
+  viewScale = span / width;
+  viewMaxIter = maxIter;
+  viewFirstStep = firstStep;
+  totalIterations = 0;
+  return 0;
 }
 
-// The points of pass `step` in rows y0 .. y0 + rows - 1.
-function renderBand(step, y0, rows) {
-  var w = view.width, h = view.height, maxIter = view.maxIter;
-  var scale = view.scale, coarse = step * 2, out = [];
-  var row = new Array(Math.ceil(w / step));
-  for (var y = y0; y < y0 + rows && y < h; y += step) {
-    var ci = view.cy + (y - h / 2) * scale;
-    var oldRow = step < view.firstStep && y % coarse === 0;
-    for (var x = 0, i = 0; x < w; x += step, i++) {
-      if (oldRow && x % coarse === 0) {
-        row[i] = KEEP;
-        continue;
-      }
-      var cr = view.cx + (x - w / 2) * scale;
-      var zr = 0, zi = 0, zr2 = 0, zi2 = 0, n = 0;
-      while (n < maxIter && zr2 + zi2 <= 256) {
-        zi = 2 * zr * zi + ci;
-        zr = zr2 - zi2 + cr;
-        zr2 = zr * zr;
-        zi2 = zi * zi;
-        n++;
-      }
-      iterations += n;
-      row[i] = n === maxIter ? 0 : shade(n, zr2 + zi2);
-    }
-    out.push(String.fromCharCode.apply(null, row));
-  }
-  return out.join("");
+function getIterations() {
+  return totalIterations;
 }
 
-// Smooth escape count, folded into bands that brighten toward the set.
 function shade(n, m) {
   var smooth = n + 1 - Math.log(Math.log(m) / 2) / Math.LN2;
   var f = (Math.sqrt(Math.max(0, smooth)) * 0.45) % 1;
   return 1 + Math.floor((1 - Math.abs(2 * f - 1)) * 254);
+}
+
+function renderBand(step, y0, rows) {
+  var w = viewWidth;
+  var h = viewHeight;
+  var maxIter = viewMaxIter;
+  var scale = viewScale;
+  var coarse = step * 2;
+  var ptr = 0;
+  var y = y0;
+  while (y < y0 + rows && y < h) {
+    var ci = viewCy + (y - h / 2) * scale;
+    var oldRow = step < viewFirstStep && y % coarse === 0;
+    var x = 0;
+    while (x < w) {
+      if (oldRow && x % coarse === 0) {
+        __wasm_store_u16(ptr, KEEP);
+      } else {
+        var cr = viewCx + (x - w / 2) * scale;
+        var zr = 0;
+        var zi = 0;
+        var zr2 = 0;
+        var zi2 = 0;
+        var n = 0;
+        while (n < maxIter && zr2 + zi2 <= 256) {
+          zi = 2 * zr * zi + ci;
+          zr = zr2 - zi2 + cr;
+          zr2 = zr * zr;
+          zi2 = zi * zi;
+          n = n + 1;
+        }
+        totalIterations = totalIterations + n;
+        var c = n === maxIter ? 0 : shade(n, zr2 + zi2);
+        __wasm_store_u16(ptr, c);
+      }
+      ptr = ptr + 2;
+      x = x + step;
+    }
+    y = y + step;
+  }
+  return ptr / 2;
 }

@@ -39,7 +39,7 @@
     </div>
 
     <div class="console" data-panel>
-      <div class="head">01 / MANDELBROT <span>WASM32 · LIVE</span></div>
+      <div class="head">01 / MANDELBROT <span>NJVM AOT · 1.1 KB WASM</span></div>
       <div class="bezel">
         <div class="tabs" role="tablist">
           <button class="tab" role="tab" aria-selected="true" data-view="demo" type="button">Demo</button>
@@ -80,7 +80,7 @@
         <button class="abtn" data-run data-demo-only type="button">Run</button>
       </div>
       <div class="foot">
-        <p class="note">Computed inside Tachyon (wasm32) in a Web Worker — zero browser <code>eval()</code>. Switching to NJVM AOT wasm32 next.</p>
+        <p class="note">Compiled ahead-of-time from <code>mandelbrot.js</code> to a 1.1 KB Wasm32 binary by Tachyon AOT (NJVM-IR + <code>njvm-link</code>).</p>
         <details class="info">
           <summary>Engine &amp; timing</summary>
           <dl>

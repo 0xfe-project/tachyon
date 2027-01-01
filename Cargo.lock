@@ -759,6 +759,7 @@ dependencies = [
  "codegen-core",
  "njvm",
  "njvm-ir",
+ "njvm-link",
  "tachyon",
  "tachyon-abi",
  "tachyon-frontend",

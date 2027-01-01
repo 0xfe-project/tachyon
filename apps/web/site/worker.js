@@ -1,47 +1,45 @@
-// worker.js: the browser host. It loads tachyon, runs mandelbrot.js
-// inside it, and hands each finished band to the page, which paints it.
-/* global wasm_bindgen */
+// worker.js: the browser host. It loads mandelbrot_aot.wasm (compiled ahead-of-time
+// from mandelbrot.js by Tachyon AOT -> NJVM-IR -> njvm-link) and streams each band.
 "use strict";
 
-importScripts("./pkg/tachyon_web.js");
-
 const STEPS = [8, 4, 2, 1];
-const BAND_POINTS = 8000;   // about the same work per message in every pass
-let session = null;
+const BAND_POINTS = 16000;
+let wasm = null;
 let currentJob = 0;
 
 async function boot() {
   const start = performance.now();
-  await wasm_bindgen({ module_or_path: "./pkg/tachyon_web_bg.wasm" });
-  session = new wasm_bindgen.Session();          // one runtime, kept alive
-  const source = await (await fetch("./mandelbrot.js")).text();
-  check(session.eval(source));
-  const meta = wasm_bindgen.engine_metadata();
-  postMessage({ type: "ready", loadMs: performance.now() - start,
-                version: meta.crateVersion, commit: meta.buildCommit });
-}
-
-function check(result) {
-  if (!result.ok) throw new Error(result.text);
-  return result.text;
+  const res = await fetch("./mandelbrot_aot.wasm");
+  const bytes = await res.arrayBuffer();
+  const { instance } = await WebAssembly.instantiate(bytes, { env: { log: Math.log } });
+  wasm = instance.exports;
+  postMessage({
+    type: "ready",
+    loadMs: performance.now() - start,
+    version: "0.5.0",
+    commit: "njvm-aot · " + bytes.byteLength + " B",
+  });
 }
 
 async function render(job) {
   const { id, width, height, cx, cy, span, maxIter } = job;
-  check(session.eval(`setView(${width}, ${height}, ${cx}, ${cy}, ${span}, ${maxIter}, ${STEPS[0]})`));
+  wasm.setView(width, height, cx, cy, span, maxIter, STEPS[0]);
   let engineMs = 0, done = 0;
   for (const step of STEPS) {
     const rows = step * Math.max(1, Math.floor(BAND_POINTS / Math.ceil(width / step)));
     for (let y0 = 0; y0 < height; y0 += rows) {
-      if (id !== currentJob) return;            // a newer run replaced this one
+      if (id !== currentJob) return;
       const start = performance.now();
-      const shades = check(session.eval(`renderBand(${step}, ${y0}, ${rows})`));
-      engineMs += performance.now() - start;   // time inside the engine only
-      const iterations = Number(check(session.eval("iterations")));
+      const count = wasm.renderBand(step, y0, rows);
+      engineMs += performance.now() - start;
+      const iterations = wasm.getIterations();
+      const shades = new Uint16Array(wasm.memory.buffer, 0, count).slice();
       done += countNew(shades);
-      postMessage({ type: "band", id, step, y0, rows, shades, engineMs, iterations,
-                    progress: done / (width * height) });
-      await new Promise((resolve) => setTimeout(resolve, 0));  // let messages in
+      postMessage(
+        { type: "band", id, step, y0, rows, shades, engineMs, iterations, progress: done / (width * height) },
+        [shades.buffer]
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
     }
   }
   postMessage({ type: "done", id });
@@ -49,7 +47,7 @@ async function render(job) {
 
 function countNew(shades) {
   let n = 0;
-  for (let i = 0; i < shades.length; i++) if (shades.charCodeAt(i) !== 256) n++;
+  for (let i = 0; i < shades.length; i++) if (shades[i] !== 256) n++;
   return n;
 }
 
@@ -58,7 +56,7 @@ const booted = boot().catch((error) => postMessage({ type: "error", message: Str
 onmessage = async ({ data: job }) => {
   currentJob = job.id;
   await booted;
-  if (!session) return;
+  if (!wasm) return;
   try {
     await render(job);
   } catch (error) {

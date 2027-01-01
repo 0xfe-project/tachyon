@@ -256,9 +256,8 @@ for (const [index, page] of pages.entries()) {
 
 const docPages = pages.map((page) => `docs/${page.slug}/index.html`);
 const VERSIONED = [
-  ["pkg/tachyon_web.js", { "worker.js": ['"./pkg/tachyon_web.js"'] }],
-  ["pkg/tachyon_web_bg.wasm", { "worker.js": ['"./pkg/tachyon_web_bg.wasm"'] }],
-  ["mandelbrot.js", { "worker.js": ['"./mandelbrot.js"'], "home.js": ['"mandelbrot.js"'] }],
+  ["mandelbrot_aot.wasm", { "worker.js": ['"./mandelbrot_aot.wasm"'] }],
+  ["mandelbrot.js", { "home.js": ['"mandelbrot.js"'] }],
   ["worker.js", { "home.js": ['"worker.js"'] }],
   ["paint.js", { "home.js": ['"paint.js"'], "index.html": ['"paint.js"'] }],
   ["home.js", { "index.html": ['"home.js"'] }],

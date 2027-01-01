@@ -18,6 +18,7 @@ njvm = { git = "https://github.com/0xfe-project/NJVM.git", rev = "30023bf3c9d6b4
 njvm-ir = { git = "https://github.com/0xfe-project/NJVM.git", rev = "30023bf3c9d6b47af0d4619a4d815cd5e540a494" }
 codegen-core = { git = "https://github.com/0xfe-project/NJVM.git", rev = "30023bf3c9d6b47af0d4619a4d815cd5e540a494" }
 aot-core = { git = "https://github.com/0xfe-project/NJVM.git", rev = "30023bf3c9d6b47af0d4619a4d815cd5e540a494" }
+njvm-link = { git = "https://github.com/0xfe-project/NJVM.git", rev = "30023bf3c9d6b47af0d4619a4d815cd5e540a494" }
 
 [dev-dependencies]
 tachyon = { workspace = true }

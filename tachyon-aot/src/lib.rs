@@ -12,6 +12,7 @@ pub mod module;
 pub mod njvm_backend;
 pub mod opt;
 pub mod rooting;
+pub mod wasm_backend;
 
 pub use backend::{AotBackend, CompileError, TextDumpBackend, compile_with_backend};
 pub use driver::{
