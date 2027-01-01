@@ -30,6 +30,10 @@ const benches = [
   { name: 'json_parse' },
   { name: 'json_stringify' },
   { name: 'branch_logic' },
+  { name: 'inline_sra' },
+  { name: 'obj_alloc_copy' },
+  { name: 'str_slice_regex' },
+  { name: 'tree_gc' },
 ];
 
 const tmpDir = '/tmp/tachyon_bench_run';

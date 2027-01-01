@@ -262,6 +262,7 @@ pub struct GcState {
     /// True when arena mark bits represent the surviving old generation and all mutations
     /// have been tracked via write barriers.
     pub(super) sticky_valid: bool,
+    pub(super) aot_depth: u32,
     minor_since_major: u32,
     major_threshold: usize,
     #[cfg(feature = "gc-stress")]
@@ -297,6 +298,7 @@ impl GcState {
             remembered: Vec::new(),
             remembered_bits: Vec::new(),
             sticky_valid: false,
+            aot_depth: 0,
             minor_since_major: 0,
             major_threshold: DEFAULT_MIN_HEAP * 2,
             #[cfg(feature = "gc-stress")]
@@ -360,6 +362,7 @@ impl GcState {
     #[inline]
     fn can_minor_collect(&self, used_bytes: usize) -> bool {
         !cfg!(feature = "gc-stress")
+            && self.aot_depth == 0
             && self.sticky_valid
             && self.minor_since_major < 4
             && used_bytes < self.major_threshold

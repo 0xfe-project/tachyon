@@ -460,7 +460,7 @@ impl<'a> AotCx<'a> {
         let shadow_head = cx.heap().shadow_roots_head_ptr();
         let heap_view = cx.heap().aot_view_ptr();
         let saved_shadow = unsafe { *shadow_head };
-        cx.heap_mut().invalidate_sticky_gc();
+        cx.heap_mut().enter_aot_gc();
         AotCx {
             shadow_head,
             heap_view,
@@ -478,7 +478,7 @@ impl<'a> AotCx<'a> {
         let shadow_head = cx.heap().shadow_roots_head_ptr();
         let heap_view = cx.heap().aot_view_ptr();
         let saved_shadow = unsafe { *shadow_head };
-        cx.heap_mut().invalidate_sticky_gc();
+        cx.heap_mut().enter_aot_gc();
         AotCx {
             shadow_head,
             heap_view,
@@ -658,6 +658,7 @@ const _: () = {
 impl Drop for AotCx<'_> {
     fn drop(&mut self) {
         self.cx.heap_mut().absorb_aot_bump_slab();
+        self.cx.heap_mut().leave_aot_gc();
         // Restore shadow root head in case an AOT entry returned early.
         unsafe {
             *self.shadow_head = self.saved_shadow;

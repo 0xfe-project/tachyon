@@ -317,11 +317,17 @@ impl Heap {
     /// Invalidates sticky-mark minor GC state (e.g., when entering AOT code that
     /// performs direct inline heap writes without calling the Rust write barrier).
     #[inline]
-    pub fn invalidate_sticky_gc(&mut self) {
+    pub fn enter_aot_gc(&mut self) {
+        self.gc.aot_depth += 1;
         if self.gc.sticky_valid {
             self.gc.sticky_valid = false;
             self.gc.clear_remembered();
         }
+    }
+
+    #[inline]
+    pub fn leave_aot_gc(&mut self) {
+        self.gc.aot_depth = self.gc.aot_depth.saturating_sub(1);
     }
 
     #[inline]
