@@ -840,3 +840,43 @@ console.log(buildChain(1500), copyAndMutate(800), r1.a, r1.b, r1.extra, r2.a, r2
         SourceKind::JavaScript,
     );
 }
+
+#[test]
+fn diff_int_arith_licm_rle_bce_const_globals() {
+    assert_diff(
+        "int_arith_licm_rle_bce_const_globals",
+        r#"
+const LIMIT = 200;
+const SCALE = 3;
+
+function compute(arr, base) {
+    let sum = 0;
+    let factor = (base | 0) + 5;
+    for (let i = 0; i < arr.length; i++) {
+        let inv = factor * SCALE + LIMIT;
+        if (i >= 0) {
+            if (i < arr.length) {
+                sum += arr[i] + inv;
+            }
+        }
+    }
+    return sum;
+}
+
+function rleTest(p) {
+    let a = p.x;
+    let b = p.y;
+    let c = p.x + p.y + a + b;
+    p.x = 100;
+    let d = p.x;
+    return c + d;
+}
+
+let a = [];
+for (let i = 0; i < 64; i++) a.push((i * 7) & 255);
+let obj = { x: 11, y: 22 };
+console.log(compute(a, 10), rleTest(obj));
+"#,
+        SourceKind::JavaScript,
+    );
+}
