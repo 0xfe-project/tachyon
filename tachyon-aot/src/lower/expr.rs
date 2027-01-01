@@ -59,13 +59,16 @@ impl FnLowerer {
                         "arguments object".to_owned(),
                     ));
                 }
+                if let Some(cv) = m.imported_consts.get(name).cloned() {
+                    return Ok(const_value_to_expr(m, &cv));
+                }
                 if let Some(bm) = m.bindings.lookup(name, ident.span, None)
                     && !bm.mutated
                     && let Some(cv) = &bm.known_value
                 {
                     return Ok(const_value_to_expr(m, cv));
                 }
-                let sid = m.module.intern_string(name);
+                let sid = m.global_sid(name);
                 Ok(Expr::global_get(sid))
             }
             Expression::BinaryExpression(bin) => self.lower_binary(m, bin),

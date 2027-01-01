@@ -273,6 +273,20 @@ fn prepare<'a, T>(
     stack: bool,
     visitor: Option<impl FnOnce(ProgramView<'_>, &TachyonMetadata) -> T>,
 ) -> Result<(Cow<'a, str>, TachyonMetadata, Option<T>), Diagnostic> {
+    prepare_inner(filename, source, kind, goal, jsx, stack, &[], visitor)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_inner<'a, T>(
+    filename: &str,
+    source: &'a str,
+    kind: SourceKind,
+    goal: ParseGoal,
+    jsx: &JsxRuntime,
+    stack: bool,
+    external_structs: &[StructLayout],
+    visitor: Option<impl FnOnce(ProgramView<'_>, &TachyonMetadata) -> T>,
+) -> Result<(Cow<'a, str>, TachyonMetadata, Option<T>), Diagnostic> {
     // This request owns every tsrs object. No cross-region lookups are needed.
     let region = tsrs_core::arena::Region::new_scratch(65536);
     let _scope = region.enter();
@@ -309,7 +323,7 @@ fn prepare<'a, T>(
         analysis::run(file, source, filename, goal, !transformed, true, false)?;
     metadata.transformed = transformed;
     if transformed {
-        metadata.struct_layouts = struct_layout::collect_struct_layouts_checked(source, file)
+        metadata.struct_layouts = struct_layout::collect_struct_layouts_checked_with_external(source, file, external_structs)
             .map_err(|err| {
                 let (line, column) = position(source, err.offset);
                 Diagnostic {
@@ -323,8 +337,14 @@ fn prepare<'a, T>(
                     column,
                 }
             })?;
+        let mut all_structs = external_structs.to_vec();
+        for s in &metadata.struct_layouts {
+            if !all_structs.iter().any(|e| e.name == s.name) {
+                all_structs.push(s.clone());
+            }
+        }
         let (gpu_kernels, gpu_shared_vars) =
-            gpu::collect_gpu_metadata_checked(source, file, &metadata.struct_layouts).map_err(
+            gpu::collect_gpu_metadata_checked(source, file, &all_structs).map_err(
                 |err| {
                     let (line, column) = position(source, err.offset);
                     Diagnostic {
@@ -444,6 +464,18 @@ pub fn with_direct_program<T>(
     goal: ParseGoal,
     visitor: impl FnOnce(ProgramView<'_>, &TachyonMetadata) -> T,
 ) -> Result<(TachyonMetadata, T), Diagnostic> {
+    with_direct_program_with_structs(filename, source, kind, goal, &[], visitor)
+}
+
+/// Single-pass, zero-erasure entry point with externally imported `//@tachyon struct` layouts.
+pub fn with_direct_program_with_structs<T>(
+    filename: &str,
+    source: &str,
+    kind: SourceKind,
+    goal: ParseGoal,
+    external_structs: &[StructLayout],
+    visitor: impl FnOnce(ProgramView<'_>, &TachyonMetadata) -> T,
+) -> Result<(TachyonMetadata, T), Diagnostic> {
     let region = tsrs_core::arena::Region::new_scratch(65536);
     let _scope = region.enter();
     let sanitized = sanitize_comments(
@@ -478,8 +510,13 @@ pub fn with_direct_program<T>(
     let (mut metadata, symbols) =
         analysis::run(file, source, filename, goal, !transformed, true, false)?;
     metadata.transformed = transformed;
+    let mut all_structs: Vec<StructLayout> = external_structs.to_vec();
     if transformed {
-        metadata.struct_layouts = struct_layout::collect_struct_layouts_checked(source, file)
+        metadata.struct_layouts = struct_layout::collect_struct_layouts_checked_with_external(
+            source,
+            file,
+            external_structs,
+        )
             .map_err(|err| {
                 let (line, column) = position(source, err.offset);
                 Diagnostic {
@@ -493,8 +530,9 @@ pub fn with_direct_program<T>(
                     column,
                 }
             })?;
+        all_structs.extend(metadata.struct_layouts.iter().cloned());
         let (gpu_kernels, gpu_shared_vars) =
-            gpu::collect_gpu_metadata_checked(source, file, &metadata.struct_layouts).map_err(
+            gpu::collect_gpu_metadata_checked(source, file, &all_structs).map_err(
                 |err| {
                     let (line, column) = position(source, err.offset);
                     Diagnostic {
@@ -512,7 +550,7 @@ pub fn with_direct_program<T>(
         metadata.gpu_kernels = gpu_kernels;
         metadata.gpu_shared_vars = gpu_shared_vars;
     }
-    let view = ProgramView::with_structs(file, text, &symbols, &metadata.struct_layouts);
+    let view = ProgramView::with_structs(file, text, &symbols, &all_structs);
     drop(_scope);
     let result = visitor(view, &metadata);
     Ok((metadata, result))
@@ -621,6 +659,30 @@ pub fn lower_with_jsx(
         goal,
         jsx,
         false,
+        None::<fn(ProgramView, &TachyonMetadata)>,
+    )?;
+    Ok(LoweredSource {
+        code: code.into_owned(),
+        transformed: metadata.transformed,
+        metadata,
+    })
+}
+
+pub fn lower_with_structs(
+    filename: &str,
+    source: &str,
+    kind: SourceKind,
+    goal: ParseGoal,
+    external_structs: &[StructLayout],
+) -> Result<LoweredSource, Diagnostic> {
+    let (code, metadata, _) = prepare_inner(
+        filename,
+        source,
+        kind,
+        goal,
+        &JsxRuntime::Classic,
+        false,
+        external_structs,
         None::<fn(ProgramView, &TachyonMetadata)>,
     )?;
     Ok(LoweredSource {

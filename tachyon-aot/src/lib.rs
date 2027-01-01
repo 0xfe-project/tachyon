@@ -15,15 +15,18 @@ pub mod rooting;
 
 pub use backend::{AotBackend, CompileError, TextDumpBackend, compile_with_backend};
 pub use driver::{
-    NativeBuildArtifact, NativeBuildConfig, NativeBuildError, compile_source_to_image,
-    compile_source_to_native,
+    NativeBuildArtifact, NativeBuildConfig, NativeBuildError, compile_modules_to_image,
+    compile_modules_to_native, compile_source_to_image, compile_source_to_native,
 };
 pub use ir::{
     AbiSymbolId, ArrayHoMethod, BinOp, ConstLit, ConvertOp, Effects, Expr, ExprKind, FX, FuncId,
     HoistedContainer, HoistedObject, LabelId, LocalId, PropKey, RawScalarKind, SafepointId,
     ShapeDescId, ShapeSlotHint, SoaId, Stmt, StmtKind, StringId, SwitchCase, UnOp, ValType,
 };
-pub use lower::{lower_program, lower_source};
+pub use lower::{
+    ModuleGraph, ModuleInput, MultiModuleMetadata, lower_modules, lower_modules_direct,
+    lower_program, lower_source, topo_sort_modules,
+};
 pub use module::{
     AbiSymbol, AotFunction, AotModule, FallbackReason, FunctionLowering, LocalDecl,
     SafepointRootPlan, ShapeDescriptor, UpvalueDecl, ValidationError,

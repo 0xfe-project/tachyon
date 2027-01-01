@@ -7,7 +7,10 @@
 
 mod expr;
 mod helpers;
+mod multi;
 mod stmt;
+
+pub use multi::{ModuleGraph, ModuleInput, MultiModuleMetadata, lower_modules, lower_modules_direct, topo_sort_modules};
 
 use std::collections::HashMap;
 
@@ -484,10 +487,19 @@ pub(super) struct ModuleLowerer<'a> {
     bindings: BindingIndex<'a>,
     module: AotModule,
     named_funcs: HashMap<String, (FuncId, ValType)>,
+    pub(super) imported_consts: HashMap<String, ConstValue>,
+    pub(super) imported_slots: HashMap<String, crate::ir::StringId>,
+    pub(super) module_slot_renames: HashMap<String, crate::ir::StringId>,
+    pub(super) static_imports: std::collections::HashSet<String>,
+    pub(super) pre_hoisted_funcs: HashMap<String, FuncId>,
 }
 
 impl<'a> ModuleLowerer<'a> {
     fn new(metadata: &'a TachyonMetadata) -> Self {
+        Self::new_with_module(metadata, AotModule::new())
+    }
+
+    pub(super) fn new_with_module(metadata: &'a TachyonMetadata, module: AotModule) -> Self {
         Self {
             returns: metadata
                 .functions
@@ -504,9 +516,28 @@ impl<'a> ModuleLowerer<'a> {
                 })
                 .collect(),
             bindings: BindingIndex::build(metadata),
-            module: AotModule::new(),
+            module,
             named_funcs: HashMap::new(),
+            imported_consts: HashMap::new(),
+            imported_slots: HashMap::new(),
+            module_slot_renames: HashMap::new(),
+            static_imports: std::collections::HashSet::new(),
+            pre_hoisted_funcs: HashMap::new(),
         }
+    }
+
+    pub(super) fn is_static_import(&self, specifier: &str) -> bool {
+        self.static_imports.contains(specifier)
+    }
+
+    pub(super) fn global_sid(&mut self, name: &str) -> crate::ir::StringId {
+        if let Some(&sid) = self.imported_slots.get(name) {
+            return sid;
+        }
+        if let Some(&sid) = self.module_slot_renames.get(name) {
+            return sid;
+        }
+        self.module.intern_string(name)
     }
 
     pub(super) fn alloc_func_slot(&mut self, name: Option<String>, return_type: ValType) -> FuncId {

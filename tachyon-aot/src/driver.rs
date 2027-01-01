@@ -340,3 +340,200 @@ pub fn compile_source_to_native(
         njvm_output,
     })
 }
+
+fn compile_multi_module_gpu_kernels(
+    graph: &crate::lower::ModuleGraph,
+    meta: &crate::lower::MultiModuleMetadata,
+) -> Result<Vec<PrecompiledGpuKernel>, NativeBuildError> {
+    let mut out = Vec::new();
+    for (mod_id, m) in &meta.module_metadata {
+        if m.gpu_kernels.is_empty() {
+            continue;
+        }
+        let input = &graph.modules[mod_id];
+        let compiled = tachyon_gpu::compile_ts_gpu_module_with_structs(
+            &input.filename,
+            &input.source,
+            &meta.all_structs,
+        )
+        .map_err(|e| NativeBuildError {
+            message: format!("GPU kernel compilation failed in module '{mod_id}': {e}"),
+        })?;
+        for k in compiled.kernels {
+            out.push(PrecompiledGpuKernel {
+                name: k.spec.name,
+                workgroup_size: k.spec.workgroup_size,
+                spirv: k.spirv,
+                metal: k.metal,
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn maybe_emit_multi_fallback_js(
+    graph: &crate::lower::ModuleGraph,
+    meta: &crate::lower::MultiModuleMetadata,
+    module: &crate::module::AotModule,
+) -> Result<Option<String>, NativeBuildError> {
+    let needs_fallback = module.functions.iter().any(|f| !f.is_compiled())
+        || !meta.all_structs.is_empty()
+        || meta
+            .module_metadata
+            .iter()
+            .any(|(_, m)| !m.gpu_kernels.is_empty() || !m.gpu_shared_vars.is_empty())
+        || meta.init_order.iter().any(|id| {
+            let src = &graph.modules[id].source;
+            src.contains("tachyon:unsafe") || src.contains("tachyon:gpu")
+        });
+    if !needs_fallback {
+        return Ok(None);
+    }
+    // Concatenate erased JS in topological order for hybrid/GPU/unsafe fallback.
+    // Static internal imports are stripped; external/builtin imports are preserved once.
+    let mut external_imports: Vec<String> = Vec::new();
+    let mut seen_imports: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut bodies = String::new();
+    for mod_id in &meta.init_order {
+        let input = &graph.modules[mod_id];
+        let lowered = tachyon_frontend::lower_with_structs(
+            &input.filename,
+            &input.source,
+            input.kind,
+            ParseGoal::Module,
+            &meta.all_structs,
+        )
+        .map_err(|e| NativeBuildError {
+            message: format!("fallback JS emit failed for module '{mod_id}': {e}"),
+        })?;
+        for line in lowered.code.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("import ") {
+                let is_static_internal = graph
+                    .resolutions
+                    .iter()
+                    .any(|((imp, spec), _)| imp == mod_id && (trimmed.contains(&format!("\"{spec}\"")) || trimmed.contains(&format!("'{spec}'"))));
+                if is_static_internal {
+                    continue;
+                }
+                if seen_imports.insert(trimmed.to_owned()) {
+                    external_imports.push(trimmed.to_owned());
+                }
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("export default ") {
+                bodies.push_str(rest);
+                bodies.push('\n');
+            } else if let Some(rest) = trimmed.strip_prefix("export ") {
+                bodies.push_str(rest);
+                bodies.push('\n');
+            } else {
+                bodies.push_str(line);
+                bodies.push('\n');
+            }
+        }
+    }
+    let mut combined = external_imports.join("\n");
+    if !combined.is_empty() {
+        combined.push('\n');
+    }
+    combined.push_str(&bodies);
+    Ok(Some(combined))
+}
+
+/// Compiles a multi-module TypeScript/JavaScript graph directly into a linkerless
+/// `Tachyon Image v1` byte buffer with static cross-module Direct Call linking and
+/// compile-time topological initialization ordering.
+pub fn compile_modules_to_image(
+    graph: &crate::lower::ModuleGraph,
+    opt_level: OptimizationLevel,
+    gc_stress_interval: u32,
+) -> Result<(Vec<u8>, NjvmBackendOutput), NativeBuildError> {
+    let (meta, module) =
+        crate::lower::lower_modules_direct(graph).map_err(|e| NativeBuildError {
+            message: format!("multi-module AOT IR lowering failed: {e}"),
+        })?;
+
+    let precompiled_gpu_kernels = compile_multi_module_gpu_kernels(graph, &meta)?;
+    let fallback_js_source = maybe_emit_multi_fallback_js(graph, &meta, &module)?;
+    let njvm_cfg = NjvmBackendConfig {
+        emit_main: true,
+        fallback_js_source,
+        precompiled_gpu_kernels,
+        gc_stress_interval,
+        target: host_target_spec(),
+        opt_level,
+    };
+    let njvm_output = compile_with_backend(&module, &NjvmBackend::new(njvm_cfg)).map_err(|e| {
+        NativeBuildError {
+            message: format!("NjvmBackend emission failed: {e}"),
+        }
+    })?;
+    let image_bytes = njvm_output
+        .image_bytes
+        .clone()
+        .ok_or_else(|| NativeBuildError {
+            message: "NjvmBackend did not produce a Tachyon Image v1".to_owned(),
+        })?;
+    Ok((image_bytes, njvm_output))
+}
+
+/// Compiles a multi-module TypeScript/JavaScript graph into a standalone native executable.
+pub fn compile_modules_to_native(
+    graph: &crate::lower::ModuleGraph,
+    output_exe: &Path,
+    config: &NativeBuildConfig,
+) -> Result<NativeBuildArtifact, NativeBuildError> {
+    let (image_bytes, njvm_output) =
+        compile_modules_to_image(graph, config.opt_level, config.gc_stress_interval)?;
+
+    let default_ext = if cfg!(target_os = "windows") {
+        "obj"
+    } else {
+        "o"
+    };
+    let obj_path = config
+        .keep_obj_path
+        .clone()
+        .unwrap_or_else(|| output_exe.with_extension(default_ext));
+    if let Some(parent) = output_exe.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if config.keep_obj_path.is_some() {
+        if let Some(parent) = obj_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        std::fs::write(&obj_path, &njvm_output.object_bytes).map_err(|e| NativeBuildError {
+            message: format!("failed to write {}: {e}", obj_path.display()),
+        })?;
+    }
+
+    if !config.force_linker
+        && config.extra_linker_args.is_empty()
+        && let Some(stub_path) = &config.stub_exe
+        && stub_path.exists()
+    {
+        let stub_bytes = std::fs::read(stub_path).map_err(|e| NativeBuildError {
+            message: format!("failed to read stub {}: {e}", stub_path.display()),
+        })?;
+        let packed = crate::image::pack_standalone_executable(&stub_bytes, &image_bytes);
+        std::fs::write(output_exe, packed).map_err(|e| NativeBuildError {
+            message: format!("failed to write {}: {e}", output_exe.display()),
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(output_exe, std::fs::Permissions::from_mode(0o755));
+        }
+        return Ok(NativeBuildArtifact {
+            executable: output_exe.to_path_buf(),
+            object_path: obj_path,
+            njvm_output,
+        });
+    }
+
+    Err(NativeBuildError {
+        message: "tachyon-stub not found for multi-module native build".to_owned(),
+    })
+}
+

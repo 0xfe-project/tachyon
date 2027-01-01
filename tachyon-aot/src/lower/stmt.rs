@@ -332,6 +332,9 @@ impl FnLowerer {
                 if imp.import_kind == ImportOrExportKind::Type {
                     return Ok(Vec::new());
                 }
+                if m.is_static_import(imp.source.value.as_str()) {
+                    return Ok(Vec::new());
+                }
                 let spec_sid = m.module.intern_string(imp.source.value.as_str());
                 let fx = crate::ir::Effects::CALL | crate::ir::Effects::WRITE_MEM;
                 let sym = m.module.intern_abi_symbol(
@@ -401,7 +404,10 @@ impl FnLowerer {
                 if exp.export_kind == ImportOrExportKind::Type {
                     return Ok(Vec::new());
                 }
-                if exp.source.is_some() {
+                if let Some(src) = &exp.source {
+                    if m.is_static_import(src.value.as_str()) {
+                        return Ok(Vec::new());
+                    }
                     return Err(FallbackReason::UnsupportedSyntax(
                         "re-export declaration".to_owned(),
                     ));
@@ -410,6 +416,11 @@ impl FnLowerer {
                     Some(Declaration::VariableDeclaration(vd)) => self.lower_var_decl(m, vd),
                     Some(Declaration::FunctionDeclaration(func)) => {
                         let name = func.id.as_ref().map(|i| i.name.to_string());
+                        if let Some(ref n) = name
+                            && m.pre_hoisted_funcs.contains_key(n)
+                        {
+                            return Ok(Vec::new());
+                        }
                         let ret_ty = m.infer_func_return_type(func.span);
                         let fid = m.alloc_func_slot(name.clone(), ret_ty);
                         let outer = self.child_outer_scopes();
@@ -439,11 +450,20 @@ impl FnLowerer {
                     let mut out = Vec::new();
                     let v = self.lower_expr(m, e)?;
                     self.drain_pending(&mut out);
-                    out.push(Stmt::expr(v));
+                    if let Some(&sid) = m.module_slot_renames.get("default") {
+                        out.push(Stmt::assign_global(sid, coerce_expr(v, ValType::JsVal)));
+                    } else {
+                        out.push(Stmt::expr(v));
+                    }
                     Ok(out)
                 }
                 ExportDefaultDeclarationKind::FunctionDeclaration(func) => {
                     let name = func.id.as_ref().map(|i| i.name.to_string());
+                    if let Some(ref n) = name
+                        && m.pre_hoisted_funcs.contains_key(n)
+                    {
+                        return Ok(Vec::new());
+                    }
                     let ret_ty = m.infer_func_return_type(func.span);
                     let fid = m.alloc_func_slot(name.clone(), ret_ty);
                     let outer = self.child_outer_scopes();
@@ -508,7 +528,7 @@ impl FnLowerer {
             }
 
             if self.shared_globals.contains(&name) {
-                let sid = m.module.intern_string(&name);
+                let sid = m.global_sid(&name);
                 let val = match init_expr {
                     Some(ie) => coerce_expr(ie, ValType::JsVal),
                     None => Expr::const_undefined(),
