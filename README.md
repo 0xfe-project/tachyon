@@ -13,17 +13,19 @@
   <a href="#documentation">Docs</a>
 </p>
 
-**Full JavaScript &amp; TypeScript. Linkerless 3.7 MB native AOT binaries. Native GPU compute.**
+**Full JavaScript &amp; TypeScript engine in Rust. Linkerless 3.7 MB native AOT binaries. Native GPU compute.**
 
 Tachyon is a pure-Rust JavaScript/TypeScript engine and native AOT compiler powered by **NJVM**. It runs full dynamic JavaScript with a shared heap and garbage collector across interpreted and natively compiled code, compiles directly to standalone executables without `clang` or `ld`, and adds opt-in **`//@tachyon kernel` GPU compute** (SPIR-V 1.5 / Metal MSL 3.x) and **`//@tachyon struct` C-ABI interop**.
+
+> Looking for a full Node.js/WinterTC-compatible runtime, package manager, dev server (`--watch`/`--hmr`), and multi-module bundler built on Tachyon? See **[Xmas.JS](https://github.com/0xfe-project/Xmas.JS)**.
 
 ---
 
 ## Why Tachyon
 
-- **Full JS/TS, not a subset.** Dynamic objects, closures, prototypes, generators, `async`/`await`, `eval`, and standard built-ins work out of the box. Unsupported functions seamlessly fall back to the interpreter on the same heap.
-- **Linkerless native AOT (`tachyonc`).** Compiles JS/TS directly to PIC machine code via NJVM and packs a **~3.7 MB** standalone executable (`Tachyon Image v1` + `tachyon-stub`) with zero external toolchain dependencies.
-- **Faster than V8 (Node.js) on 18/22 benchmarks (up to 17.5×).** Multi-statement inlining, fixed-point aggregate SRA, inline bump-pointer allocation (`FieldsCopy` / `FieldsInit`), range-based integer arithmetic, LICM/RLE/BCE, zero-copy `SlicedOneByte` strings, and non-moving generational sticky-mark GC.
+- **Full JS/TS, not a subset.** Dynamic objects, closures, prototypes, generators, `async`/`await`, `eval`, and standard built-ins work out of the box. Unsupported functions fall back to the interpreter on the same heap.
+- **Linkerless native AOT (`tachyonc`).** Compiles single or multi-module JS/TS directly to PIC machine code via NJVM and packs a **~3.7 MB** standalone executable (`Tachyon Image v1` + `tachyon-stub`) with zero external toolchain dependencies.
+- **Faster than V8 (Node.js) on 18/22 benchmarks (up to 17.5×).** Single-pass `tsrs` frontend, multi-statement inlining, fixed-point aggregate SRA, inline bump-pointer allocation (`FieldsCopy` / `FieldsInit`), range-based integer arithmetic, LICM/RLE/BCE, zero-copy `SlicedOneByte` strings, and non-moving generational sticky-mark GC.
 - **Native GPU Compute (`tachyon:gpu` + `//@tachyon kernel`).** Write compute kernels directly in TypeScript and compile them to **SPIR-V 1.5** (Vulkan/wgpu) or **Metal MSL 3.x** with zero external shader compilers. See [GPU Compute Guide](docs/gpu.md).
 - **Zero-`libffi` C ABI (`//@tachyon struct` + `tachyon:unsafe`).** Real LP64 `repr(C)` struct layouts, raw pointers (`Ptr<T>`), GC-managed `Ref<T>`, and a built-in `global_asm!` SysV trampoline identical in interpreter and AOT modes. See [Unsafe &amp; C-ABI Spec](docs/unsafe.md).
 
@@ -31,7 +33,15 @@ Tachyon is a pure-Rust JavaScript/TypeScript engine and native AOT compiler powe
 
 ## Benchmarks
 
-Same-source TypeScript benchmarks (median of 3 runs, Linux x86_64, `node benches/tachyon/run_bench.mjs`). All 22 outputs match across Tachyon AOT, Node.js (V8), and Bun.
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-node-bun-dark.svg">
+    <img alt="Tachyon AOT vs Node.js V8 vs Bun Same-Source TypeScript Benchmarks" src="docs/assets/bench-node-bun-light.svg" width="100%">
+  </picture>
+</p>
+
+<details>
+<summary>Full 22-program same-source TypeScript table (median of 3 runs, Linux x86_64, 22/22 byte-identical stdout)</summary>
 
 | Benchmark | Category | Tachyon AOT (ms) | Node.js V8 (ms) | Bun (ms) | vs V8 |
 | :--- | :--- | ---: | ---: | ---: | ---: |
@@ -56,77 +66,84 @@ Same-source TypeScript benchmarks (median of 3 runs, Linux x86_64, `node benches
 | `obj_alloc_copy` | Bump alloc &amp; `FieldsCopy` | 55.8 | **55.1** | 17.7 | 0.99× |
 | `branch_logic` | Branch-heavy logic | 497.3 | **463.6** | 546.1 | 0.93× |
 | `strconcat` | Rope string concat | 473.3 | **325.1** | 538.9 | 0.69× |
-| `alloc` | Object allocation | 510.1 | **336.9** | 435.1 | 0.66× |
+| `alloc` | Heavy object allocation | 510.1 | **336.9** | 435.1 | 0.66× |
 
-See [docs/benchmarks.md](docs/benchmarks.md) for methodology and opt-in `//@tachyon struct` / `//@tachyon kernel` numbers.
+</details>
+
+See [docs/benchmarks.md](docs/benchmarks.md) for methodology, optimization progression, and opt-in `//@tachyon struct` / `//@tachyon kernel` details.
 
 ---
 
 ## Native GPU Compute
 
-Annotate a TypeScript function with `//@tachyon kernel` to compile it directly to **SPIR-V 1.5** or **Metal MSL 3.x** and dispatch it through `"tachyon:gpu"`:
+Annotate TypeScript compute functions with `//@tachyon kernel` and dispatch them through `tachyon:gpu`. NJVM lowers kernels straight to **SPIR-V 1.5** or **Metal MSL 3.x** (no `glslang`, `shaderc`, or `naga`):
 
 ```ts
 import * as gpu from "tachyon:gpu";
 
 //@tachyon kernel
-function saxpy(a: Float32Array, b: Float32Array, out: Float32Array, alpha: number, n: number): void {
+function saxpy(a: f32, x: Float32Array, y: Float32Array, n: u32): void {
   const i = gpu.globalIdX();
-  if (i < n) out[i] = alpha * a[i] + b[i];
+  if (i < n) y[i] = a * x[i] + y[i];
 }
-```
 
-The `tachyon-gpu` `runtime` feature has zero compiler (`njvm-*` / `tsrs`) dependencies, keeping AOT stubs minimal. Full details: [docs/gpu.md](docs/gpu.md).
+const x = new Float32Array([1, 2, 3, 4]);
+const y = new Float32Array([10, 20, 30, 40]);
+gpu.dispatch(saxpy, { grid: [1, 1, 1], block: [64, 1, 1] }, 2.0, x, y, 4);
+```
 
 ---
 
 ## C ABI &amp; Unsafe
 
-Annotate a `class` or `interface` with `//@tachyon struct` for native LP64 `repr(C)` layout and use `"tachyon:unsafe"` for zero-overhead C interop:
+Declare native C structs directly in TypeScript with `//@tachyon struct` and call C libraries without `libffi`:
 
 ```ts
-import * as u from "tachyon:unsafe";
+import * as unsafe from "tachyon:unsafe";
 
-//@tachyon struct
-interface Vec3 { x: f64; y: f64; z: f64; }
+//@tachyon struct repr(C)
+class Point {
+  //@tachyon field f64
+  x = 0;
+  //@tachyon field f64
+  y = 0;
+}
 
-const v = u.alloc<Vec3>();
-v.x = 1.0; v.y = 2.0; v.z = 3.0;
+const p = new Point();
+p.x = 3.0; p.y = 4.0;
+const ptr = unsafe.addrOf(p); // stable non-moving GC address
 ```
-
-Full details: [docs/unsafe.md](docs/unsafe.md).
 
 ---
 
 ## Quick Start
 
-```bash
-# Build interpreter, AOT compiler, and linkerless stub
-cargo build --release --bin tachyon -p tachyon-aot --bin tachyonc -p tachyon-abi --bin tachyon-stub
+```sh
+# Build interpreter, linkerless stub, and native AOT compiler
+cargo build --release --bin tachyon
+cargo build --release -p tachyon-abi --bin tachyon-stub -p tachyon-aot --bin tachyonc
 
-# Run directly in the interpreter
-./target/release/tachyon script.ts
+# Run TypeScript or JavaScript directly
+./target/release/tachyon app.ts
 
-# Compile to a standalone native executable (no clang/ld required)
-./target/release/tachyonc script.ts --release -o ./app
+# Compile to a standalone native executable (no clang/ld needed)
+./target/release/tachyonc --release app.ts -o ./app
 ./app
+
+# Inspect emitted GPU shaders
+./target/release/tachyonc --emit-spirv kernel.ts -o kernel.spv
+./target/release/tachyonc --emit-metal kernel.ts -o kernel.metal
 ```
 
 ---
 
 ## Documentation
 
-| Topic | Document |
-| :--- | :--- |
-| Installation &amp; build profiles | [docs/install.md](docs/install.md) |
-| Architecture &amp; hybrid execution | [docs/architecture.md](docs/architecture.md) |
-| AOT compiler &amp; NJVM backend | [docs/compiler.md](docs/compiler.md) |
-| Heap, shapes &amp; non-moving GC | [docs/heap.md](docs/heap.md) |
-| GPU compute (`//@tachyon kernel`) | [docs/gpu.md](docs/gpu.md) |
-| C-ABI structs &amp; `tachyon:unsafe` | [docs/unsafe.md](docs/unsafe.md) |
-| Embedding in Rust, C &amp; Wasm | [docs/embedding.md](docs/embedding.md) · [docs/api.md](docs/api.md) |
-| Benchmarks &amp; Test262 status | [docs/benchmarks.md](docs/benchmarks.md) · [docs/test262.md](docs/test262.md) |
+- [Benchmarks &amp; Methodology](docs/benchmarks.md) — 22-program suite, optimization breakdown, and reproducibility.
+- [Native GPU Compute (`tachyon:gpu`)](docs/gpu.md) — `//@tachyon kernel`, `//@tachyon shared`, SPIR-V 1.5 &amp; Metal MSL 3.x.
+- [C ABI &amp; Unsafe (`tachyon:unsafe`)](docs/unsafe.md) — `//@tachyon struct`, `Ptr<T>`, `Ref<T>`, and SysV trampoline spec.
+- [Architecture &amp; Embedding](docs/architecture.md) — Heap model, single-pass frontend, Rust/C/WASM embedding.
 
 ## License
 
-MIT / Apache-2.0.
+MIT. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
