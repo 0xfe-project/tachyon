@@ -1,42 +1,287 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tachyon · Rust JavaScript engine and native AOT compiler</title>
-<meta name="description" content="Write JavaScript. Embed it in Rust, C or WebAssembly. Or compile it to a 2.0 MB native executable.">
-<meta name="theme-color" content="#ffffff"><meta property="og:type" content="website"><meta property="og:title" content="Tachyon · Rust JavaScript engine and native AOT compiler">
-<meta property="og:description" content="Write JavaScript. Embed it in Rust, C or WebAssembly. Or compile it to a 2.0 MB native executable."><meta property="og:image" content="https://tachyon.0xfe.tech/og.png"><link rel="canonical" href="https://tachyon.0xfe.tech/"><meta property="og:url" content="https://tachyon.0xfe.tech/"><meta name="twitter:card" content="summary_large_image">
+<title>Tachyon × Xmas.JS · Pure-Rust TypeScript Runtime, NJVM AOT, GPU &amp; Native FFI</title>
+<meta name="description" content="Write TypeScript. Compile to native machine code without a linker, dispatch Vulkan/Metal GPU kernels, and call C libraries with zero libffi.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="site.css"></head><body>
-<nav class="top"><a class="brand" href="./"><img src="favicon.svg" width="26" height="26" alt="">tachyon</a><a class="navlink" href="docs/install/">Docs</a><a class="bench" href="docs/benchmarks/">Benchmarks</a><a href="https://github.com/0xfe-project/tachyon">GitHub ↗</a></nav>
-<main class="wrap"><section class="hero"><div class="intro"><div class="eyebrow">RUST · JAVASCRIPT ENGINE · NATIVE AOT</div><h1>Write JavaScript.<br>Compile to<br><em>native code.</em></h1>
-<p>Embed Tachyon in Rust, C or WebAssembly, or lower JavaScript and TypeScript directly to C11 and a standalone native executable. Both paths share one heap and garbage collector.</p>
-<div class="actions"><a class="primary" href="docs/install/">Build from source →</a><a class="ghost" href="docs/benchmarks/">Benchmarks</a><a class="ghost" href="docs/architecture/">Architecture</a></div>
-<pre class="example"><span>$</span> tachyon --print-result -e '6 * 7'
-42</pre></div>
-    <div class="console" data-panel>
-      <div class="head">01 / MANDELBROT <span>WASM32</span></div>
-      <div class="bezel">
-        <div class="tabs" role="tablist"><button class="tab" role="tab" aria-selected="true" data-view="demo">Demo</button><button class="tab" role="tab" aria-selected="false" data-view="source">Source</button></div>
-        <div class="view"><canvas width="960" height="720" aria-label="Mandelbrot set computed by Tachyon"></canvas><div class="source" hidden>
-        <div class="srcbar">
-          <select id="src-pick-index" aria-label="Source file"><option value="js">mandelbrot.js · JavaScript</option><option value="host">worker.js · browser host</option><option value="paint">paint.js · page draws</option></select>
-          <span class="sp"></span><button class="mini" data-copy type="button">Copy</button><a class="mini" href="https://github.com/0xfe-project/tachyon/tree/main/apps/web">Full file</a>
+<nav class="top">
+  <a class="brand" href="./"><img src="favicon.svg" width="26" height="26" alt="">tachyon</a>
+  <a class="navlink" href="docs/getting-started/">Docs</a>
+  <a class="bench" href="docs/benchmarks/">Benchmarks</a>
+  <a href="./#showdown">vs Bun / Node / Deno</a>
+  <a href="./#gpu">GPU</a>
+  <a href="./#ffi">FFI</a>
+  <a href="https://github.com/0xfe-project/tachyon" target="_blank" rel="noreferrer">GitHub ↗</a>
+</nav>
+
+<main class="wrap">
+  <section class="hero">
+    <div class="intro">
+      <div class="eyebrow">PURE RUST · NJVM AOT · GPU COMPUTE · NATIVE FFI</div>
+      <h1>TypeScript at<br>native metal.<br><em>CPU, GPU &amp; C ABI.</em></h1>
+      <p>Tachyon compiles JavaScript and TypeScript directly to standalone native code with zero C++ and zero external linker. Pair it with <strong>Xmas.JS</strong> for a complete runtime, package manager, GPU compute compiler, and zero-<code>libffi</code> native FFI.</p>
+      <div class="actions">
+        <a class="primary" href="#showdown">See the showdown →</a>
+        <a class="ghost" href="#gpu">TS GPU Compute</a>
+        <a class="ghost" href="#ffi">Native FFI</a>
+      </div>
+      <div class="cmdbox">
+        <div class="cmdtabs" role="tablist">
+          <button role="tab" aria-selected="true" data-cmd="xmas" type="button">xmas build</button>
+          <button role="tab" aria-selected="false" data-cmd="tachyonc" type="button">tachyonc</button>
+          <button role="tab" aria-selected="false" data-cmd="gpu" type="button">GPU emit</button>
+          <button role="tab" aria-selected="false" data-cmd="hmr" type="button">HMR</button>
         </div>
-        <pre class="code"></pre>
-      </div></div>
+        <div class="cmdrow">
+          <pre><span>$ </span><code id="cmd-text" style="border:0;padding:0;background:transparent">xmas build src/server.ts -o dist/server  # 24 MB · 26.8 ms · zero linker</code></pre>
+          <button class="mini-copy" id="cmd-copy" type="button">Copy</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="console" data-panel>
+      <div class="head">01 / MANDELBROT <span>WASM32 · LIVE</span></div>
+      <div class="bezel">
+        <div class="tabs" role="tablist">
+          <button class="tab" role="tab" aria-selected="true" data-view="demo" type="button">Demo</button>
+          <button class="tab" role="tab" aria-selected="false" data-view="source" type="button">Source</button>
+        </div>
+        <div class="view">
+          <canvas width="640" height="480" aria-label="Mandelbrot set computed by Tachyon"></canvas>
+          <div class="source" hidden>
+            <div class="srcbar">
+              <select id="src-pick-index" aria-label="Source file">
+                <option value="js">mandelbrot.js · JavaScript</option>
+                <option value="host">worker.js · browser host</option>
+                <option value="paint">paint.js · page draws</option>
+              </select>
+              <span class="sp"></span>
+              <button class="mini" data-copy type="button">Copy</button>
+              <a class="mini" href="https://github.com/0xfe-project/tachyon/tree/main/apps/web" target="_blank" rel="noreferrer">Full file</a>
+            </div>
+            <pre class="code"></pre>
+          </div>
+        </div>
       </div>
       <div class="controls">
         <div class="dpad" aria-hidden="true"></div>
         <div class="readout" data-demo-only>
-          <span class="state"><i></i><span>Computing</span></span>
-          <div class="stats"><span><b data-progress>0%</b></span><span>engine <b data-time>0.00 s</b></span><span><b data-iters>0</b> iterations</span></div>
-          <div class="seg" role="group" aria-label="Detail"><button aria-pressed="false">Low</button><button aria-pressed="true">Mid</button><button aria-pressed="false">High</button></div>
+          <span class="state"><i></i><span>Loading engine</span></span>
+          <div class="stats">
+            <span><b data-progress>0%</b></span>
+            <span><b data-time>0.00 s</b></span>
+            <span><b data-iters>0</b> iter</span>
+          </div>
+          <div class="seg" role="group" aria-label="Resolution">
+            <button type="button" aria-pressed="false">Low</button>
+            <button type="button" aria-pressed="true">Mid</button>
+            <button type="button" aria-pressed="false">High</button>
+          </div>
         </div>
-        <button class="abtn" data-run data-demo-only type="button">Run again</button>
+        <button class="abtn" data-run data-demo-only type="button">Run</button>
       </div>
-      <div class="foot"><p class="note">Computed by Tachyon in WebAssembly. The browser host draws.</p><details class="info"><summary>Build info</summary><dl>
-        <dt>engine</dt><dd data-meta="engine">loading…</dd><dt>commit</dt><dd data-meta="commit">…</dd>
-        <dt>engine load</dt><dd data-meta="load">…</dd>
-        <dt>view</dt><dd>whole set, −0.75 + 0i, width 3.3</dd><dt>image</dt><dd data-meta="size">…</dd><dt>host</dt><dd>Web Worker + canvas</dd></dl></details></div>
+      <div class="foot">
+        <p class="note">Computed inside Tachyon (wasm32) in a Web Worker — zero browser <code>eval()</code>. Switching to NJVM AOT wasm32 next.</p>
+        <details class="info">
+          <summary>Engine &amp; timing</summary>
+          <dl>
+            <dt>Engine</dt><dd data-meta="engine">—</dd>
+            <dt>Commit</dt><dd data-meta="commit">—</dd>
+            <dt>Wasm load</dt><dd data-meta="load">—</dd>
+            <dt>Grid</dt><dd data-meta="size">—</dd>
+          </dl>
+        </details>
+      </div>
     </div>
-</section><section class="metrics" aria-label="Key specifications"><div><small>01 / NATIVE BINARY</small><strong>2.0 MB</strong><span>stripped · vs Node 153 MB / Bun 107 MB</span></div><div><small>02 / COMPILER</small><strong>JS AOT, not TS</strong><span>no type checker or language subset</span></div><div><small>03 / CONFORMANCE</small><strong>97.46%</strong><span>81,441 / 83,562 Test262 interpreter</span></div></section><section class="paths"><a href="docs/cli/"><small>01 / TERMINAL</small><h2>tachyon ↗</h2>Evaluate a script or load an ES module.</a><a href="docs/compiler/"><small>02 / NATIVE</small><h2>tachyonc ↗</h2>Lower JavaScript to C11 and build a native binary.</a><a href="docs/embed/"><small>03 / HOST</small><h2>Embed ↗</h2>Pass values between JavaScript, Rust, C and WebAssembly.</a></section></main>
-<footer class="site"><div class="wrap">Tachyon · MIT <a href="docs/webassembly/">WebAssembly</a><a href="docs/api/">API</a><a href="https://github.com/0xfe-project/tachyon">GitHub</a></div></footer>
-<script src="paint.js"></script><script src="home.js"></script></body></html>
+  </section>
+
+  <section class="metrics">
+    <div><small>01 / VS NODE.JS V8</small><strong>18 / 22 wins</strong><span>same-source TS · up to 17.5× faster</span></div>
+    <div><small>02 / LINKERLESS BINARY</small><strong>3.7 MB / 24 MB</strong><span>tachyon-stub / full Xmas.JS (vs 154 MB Bun)</span></div>
+    <div><small>03 / COLD AOT BUILD</small><strong>26.8 ms</strong><span>8.4× faster than bun build --compile (225 ms)</span></div>
+  </section>
+
+  <!-- Showdown -->
+  <section class="band" id="showdown">
+    <div class="band-head">
+      <div class="eyebrow">01 / THE RUNTIME SHOWDOWN</div>
+      <h2>🪦 R.I.P Deno. Beyond Node.js and Bun.</h2>
+      <p>Legacy runtimes wrap giant C++ engines (V8 or JavaScriptCore) and bolt on separate bundlers. Tachyon + Xmas.JS is built from scratch in pure Rust: one single-pass <code>tsrs</code> frontend, one NJVM AOT backend, zero external linker.</p>
+    </div>
+
+    <div class="rivals">
+      <div class="rival rip">
+        <div class="rival-top"><small>01 / LEGACY</small><span class="rip-tag">🪦 R.I.P DENO</span></div>
+        <h3>Outgrown.</h3>
+        <p>Still ships a heavy C++ V8 isolate in every compiled binary (~95+ MB), with no native AOT codegen and no GPU compute pipeline.</p>
+        <ul>
+          <li>Tachyon emits PIC machine code directly</li>
+          <li>Zero external linker or C++ toolchain</li>
+          <li>Native WinterTC + <code>node:*</code> + <code>xmas:*</code></li>
+        </ul>
+      </div>
+      <div class="rival">
+        <div class="rival-top"><small>02 / VS NODE.JS (V8)</small><span class="win-tag">UP TO 17.5×</span></div>
+        <h3>18 / 22 wins.</h3>
+        <p>Same-source TypeScript compiled by NJVM AOT beats Node.js V8 across object shapes (17.5×), integer loops (4.0×), closures (3.92×), and generators (3.45×).</p>
+        <ul>
+          <li>Zero JIT warmup on CLI &amp; serverless</li>
+          <li>Unified stackless coroutine state machines</li>
+          <li>Shared heap across AOT &amp; interpreter</li>
+        </ul>
+      </div>
+      <div class="rival">
+        <div class="rival-top"><small>03 / VS BUN 1.5</small><span class="win-tag">6.4× SMALLER</span></div>
+        <h3>24 MB · 26.8 ms.</h3>
+        <p>Bun packs JavaScriptCore into 153.9 MB executables and takes 225.3 ms to cold-build Hono + Zod + SQLite. Xmas.JS finishes in 26.8 ms.</p>
+        <ul>
+          <li>8.4× faster cold AOT build (single-pass <code>tsrs</code>)</li>
+          <li>Direct TypeScript GPU kernels (SPIR-V / Metal)</li>
+          <li>Byte-exact <code>repr(C)</code> structs &amp; zero-<code>libffi</code> FFI</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="chart-panel">
+      <div class="chart-bar">
+        <div class="chart-tabs" id="chart-tabs" role="tablist">
+          <button role="tab" aria-selected="true" data-bench="compute" type="button">intloop (ms)</button>
+          <button role="tab" aria-selected="false" data-bench="size" type="button">Binary Size (MB)</button>
+          <button role="tab" aria-selected="false" data-bench="compile" type="button">Cold Build (ms)</button>
+          <button role="tab" aria-selected="false" data-bench="generators" type="button">Generators (ms)</button>
+        </div>
+        <span class="chart-unit" id="chart-unit">Lower is better · Linux x86_64</span>
+      </div>
+      <div class="chart-rows" id="chart-rows"></div>
+      <div class="chart-foot" id="chart-foot"></div>
+    </div>
+  </section>
+
+  <!-- Direct TS GPU Compute -->
+  <section class="band" id="gpu">
+    <div class="band-head">
+      <div class="eyebrow">02 / DIRECT TYPESCRIPT GPU COMPUTE</div>
+      <h2>Write GPU kernels in TypeScript. No WGSL. No CUDA.</h2>
+      <p>Annotate any function with <code>//@tachyon kernel</code> and dispatch via <code>tachyon:gpu</code>. NJVM lowers TypeScript straight to <strong>SPIR-V 1.5</strong> (Vulkan/wgpu) and <strong>Metal MSL 3.x</strong> — zero external shader compilers.</p>
+    </div>
+
+    <div class="split">
+      <div class="specs">
+        <div class="spec">
+          <small>01 / SINGLE COMPILER</small>
+          <h3>Zero external shader toolchain</h3>
+          <p>No <code>glslang</code>, no <code>shaderc</code>, no <code>naga</code>. Single-pass <code>tsrs</code> → NJVM-IR → SPIR-V 1.5 / Metal MSL 3.x built into the binary.</p>
+        </div>
+        <div class="spec">
+          <small>02 / FULL COMPUTE MODEL</small>
+          <h3>Shared memory, barriers &amp; atomics</h3>
+          <p>Supports <code>//@tachyon shared</code> workgroup memory, <code>sync.workgroup()</code>, 32/64-bit atomics, and <code>//@tachyon struct</code> zero-copy buffers.</p>
+        </div>
+        <div class="spec">
+          <small>03 / COMPILE-TIME SAFETY</small>
+          <h3>Static GPU verifier</h3>
+          <p>Rejects non-uniform barriers, GC allocations, and writes to read-only <code>Buffer&lt;T&gt;</code> before a single dispatch reaches the driver.</p>
+        </div>
+      </div>
+
+      <div class="codebox">
+        <div class="head">02 / TACHYON:GPU <span>SPIR-V 1.5 · METAL MSL 3.x</span></div>
+        <div class="tabs" id="gpu-tabs" role="tablist">
+          <button class="tab" role="tab" aria-selected="true" data-tab="ts" type="button">saxpy.ts</button>
+          <button class="tab" role="tab" aria-selected="false" data-tab="metal" type="button">Emitted Metal</button>
+          <button class="tab" role="tab" aria-selected="false" data-tab="shared" type="button">Shared + Atomics</button>
+        </div>
+        <pre class="code" id="gpu-code"></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- Native FFI & Systems TS -->
+  <section class="band" id="ffi">
+    <div class="band-head">
+      <div class="eyebrow">03 / NATIVE FFI &amp; SYSTEMS TYPESCRIPT</div>
+      <h2>Real <code>repr(C)</code> structs. Raw pointers. Zero <code>libffi</code>.</h2>
+      <p><code>tachyon:unsafe</code> and <code>xmas:ffi</code> give TypeScript deterministic LP64 C-ABI struct layouts, typed pointers (<code>Ptr&lt;T&gt;</code> / <code>Ref&lt;T&gt;</code>), and a hand-written <code>global_asm!</code> SysV ABI trampoline — byte-identical across interpreter and AOT.</p>
+    </div>
+
+    <div class="split flip">
+      <div class="codebox">
+        <div class="head">03 / TACHYON:UNSAFE + XMAS:FFI <span>ZERO LIBFFI</span></div>
+        <div class="tabs" id="ffi-tabs" role="tablist">
+          <button class="tab" role="tab" aria-selected="true" data-tab="struct" type="button">repr(C) Structs</button>
+          <button class="tab" role="tab" aria-selected="false" data-tab="dlopen" type="button">dlopen / dlsym</button>
+          <button class="tab" role="tab" aria-selected="false" data-tab="callback" type="button">C Callbacks</button>
+        </div>
+        <pre class="code" id="ffi-code"></pre>
+      </div>
+
+      <div class="specs">
+        <div class="spec">
+          <small>01 / DETERMINISTIC LAYOUT</small>
+          <h3>Byte-exact C ABI structs</h3>
+          <p><code>//@tachyon struct</code> supports nested structs, fixed arrays <code>T[N][M]</code>, function pointers, and compile-time <code>sizeof</code> / <code>offsetof</code>.</p>
+        </div>
+        <div class="spec">
+          <small>02 / ZERO LIBFFI</small>
+          <h3>Direct SysV ABI trampoline</h3>
+          <p><code>xmas:ffi</code> uses <code>libloading</code> + <code>global_asm!</code> with no C build scripts and no <code>libffi-sys</code> dependency chain.</p>
+        </div>
+        <div class="spec">
+          <small>03 / BIDIRECTIONAL</small>
+          <h3>Threadsafe C → JS callbacks</h3>
+          <p>Pass <code>JSCallback</code> closures directly into C libraries like <code>qsort</code> or background C threads; invocations marshal safely back onto the JS loop.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Full Benchmarks -->
+  <section class="band" id="benchmarks">
+    <div class="band-head">
+      <div class="eyebrow">04 / VERIFIED BENCHMARKS · LINUX x86_64</div>
+      <h2>Same-source TypeScript: 18 / 22 wins over V8.</h2>
+      <p>Median of 3 runs, 22/22 byte-identical stdout. All 18 programs where Tachyon NJVM AOT beats Node.js V8, alongside Bun 1.5 baseline:</p>
+    </div>
+
+    <div class="filters" id="bench-filters" role="tablist">
+      <button role="tab" aria-selected="true" data-cat="all" type="button">All (18)</button>
+      <button role="tab" aria-selected="false" data-cat="compute" type="button">Compute</button>
+      <button role="tab" aria-selected="false" data-cat="objects" type="button">Objects &amp; GC</button>
+      <button role="tab" aria-selected="false" data-cat="async" type="button">Async &amp; Generators</button>
+      <button role="tab" aria-selected="false" data-cat="json" type="button">JSON &amp; Strings</button>
+    </div>
+
+    <div class="tblwrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Benchmark</th>
+            <th class="num">Tachyon AOT</th>
+            <th class="num">Node.js V8</th>
+            <th class="num">Bun 1.5</th>
+            <th class="num">vs V8</th>
+          </tr>
+        </thead>
+        <tbody id="bench-tbody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="paths">
+    <a href="https://github.com/0xfe-project/tachyon" target="_blank" rel="noreferrer"><small>01 / ENGINE</small><h2>Tachyon ↗</h2>Pure-Rust JS/TS engine, NJVM AOT, GPU compute &amp; <code>tachyon:unsafe</code>.</a>
+    <a href="https://github.com/0xfe-project/Xmas.JS" target="_blank" rel="noreferrer"><small>02 / RUNTIME</small><h2>Xmas.JS ↗</h2>All-in-one CLI, linkerless <code>xmas build</code>, HMR, WinterTC &amp; <code>xmas:ffi</code>.</a>
+    <a href="docs/benchmarks/"><small>03 / DOCS</small><h2>Benchmarks &amp; Specs →</h2>Full 22-program suite, GPU spec, unsafe ABI spec &amp; embed guides.</a>
+  </section>
+</main>
+
+<footer class="site">
+  <div class="wrap">
+    Tachyon × Xmas.JS · Pure Rust · Zero C++
+    <a href="docs/webassembly/">WebAssembly</a>
+    <a href="https://github.com/0xfe-project/tachyon" target="_blank" rel="noreferrer">Tachyon</a>
+    <a href="https://github.com/0xfe-project/Xmas.JS" target="_blank" rel="noreferrer">Xmas.JS</a>
+  </div>
+</footer>
+
+<script src="paint.js"></script>
+<script src="home.js"></script>
+</body></html>
