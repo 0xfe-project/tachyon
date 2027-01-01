@@ -53,7 +53,7 @@ jobs:
       - name: Install gate dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install --yes ripgrep
+          sudo apt-get install --yes ripgrep libvulkan1 mesa-vulkan-drivers
 
       - name: Cache Cargo inputs
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -105,6 +105,8 @@ jobs:
           ./scripts/checks/check-rust-only.sh
 
       - name: Run fast engine tests
+        env:
+          TACHYON_REQUIRE_GPU_RT: "1"
         run: |
           cargo test --locked --workspace --all-targets
           cargo test --locked --workspace --doc

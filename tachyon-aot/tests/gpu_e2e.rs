@@ -1,9 +1,13 @@
 //! Comprehensive End-to-End GPU Compute Test Suite for Tachyon.
 //!
 //! Tests:
-//! - Real Vulkan GPU execution (via njvm-vk-run) in BOTH Interpreter and Linkerless AOT modes
+//! - Real in-process GPU execution via `njvm-gpu-rt` (Vulkan 1.2+ / lavapipe or Metal 3)
+//!   in Interpreter, Linkerless AOT, and Static-Linked Native AOT modes
+//! - Explicit `GpuBuffer` (device residency, `upload`/`download`/`free`) interoperable
+//!   with `TypedArray`, `ArrayBuffer`, and `tachyon:unsafe` `StructArray`
+//! - Single-platform `.rodata.__njvm_gpu_<sym>` embedding (SPIR-V 1.5 on Linux/Windows,
+//!   MSL 3.x on macOS) and pure-CPU dead-stripping (zero GPU symbol residue)
 //! - SPIR-V 1.5 validation via spirv-val --target-env vulkan1.2 (when installed)
-//! - Metal MSL 3.x codegen checks
 //! - Diverse workloads: SAXPY, shared-memory reduction, 2D tiled GEMM,
 //!   //@tachyon struct + tachyon:unsafe StructArray particles, atomics histogram,
 //!   recursion + indirect function-pointer dispatch, Math + control flow, multi-kernel pipeline
@@ -55,8 +59,34 @@ fn ensure_tachyon_stub() {
     });
 }
 
-fn has_gpu_runner() -> bool {
-    tachyon_gpu::locate_or_build_vk_runner().is_ok()
+fn ensure_tachyon_abi_staticlib() -> PathBuf {
+    static LIB: OnceLock<PathBuf> = OnceLock::new();
+    LIB.get_or_init(|| {
+        let root = workspace_root();
+        let mut cmd = Command::new(env!("CARGO"));
+        cmd.args(["build", "-p", "tachyon-abi"]);
+        if cfg!(feature = "gc-stress") {
+            cmd.args(["--features", "gc-stress"]);
+        }
+        let status = cmd
+            .current_dir(&root)
+            .status()
+            .expect("build tachyon-abi staticlib");
+        assert!(status.success(), "cargo build -p tachyon-abi failed");
+        std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| root.join("target"))
+            .join("debug/libtachyon_abi.a")
+    })
+    .clone()
+}
+
+fn has_gpu_runtime() -> bool {
+    let avail = tachyon_gpu::gpu_available();
+    if !avail && std::env::var("TACHYON_REQUIRE_GPU_RT").is_ok_and(|v| v == "1") {
+        panic!("TACHYON_REQUIRE_GPU_RT=1 is set, but njvm_gpu_available() returned false");
+    }
+    avail
 }
 
 fn validate_spirv_if_available(name: &str, spv: &[u8]) {
@@ -89,29 +119,39 @@ stderr: {}",
 }
 
 fn run_gpu_case_dual_mode(case_name: &str, ts_source: &str, expect_metal: bool) {
-    // 1. Direct GPU compilation + SPIR-V validation + Metal MSL check
-    let compiled = tachyon_gpu::compile_ts_gpu_module(&format!("/{case_name}.ts"), ts_source)
-        .unwrap_or_else(|e| panic!("GPU compile failed for {case_name}: {e}"));
+    // 1. Single-platform GPU compilation checks: SPIR-V 1.5 (+ spirv-val) and Metal MSL 3.x
+    let compiled_spv = tachyon_gpu::compile_ts_gpu_module_for_format(
+        &format!("/{case_name}.ts"),
+        ts_source,
+        &[],
+        tachyon_gpu::GpuTargetFormat::Spirv,
+    )
+    .unwrap_or_else(|e| panic!("SPIR-V compile failed for {case_name}: {e}"));
     assert!(
-        !compiled.kernels.is_empty(),
+        !compiled_spv.kernels.is_empty(),
         "{case_name} produced zero GPU kernels"
     );
-    for k in &compiled.kernels {
-        assert!(k.spirv.len() >= 20, "SPIR-V too short for {}", k.spec.name);
+    for k in &compiled_spv.kernels {
+        assert!(k.blob.len() >= 20, "SPIR-V too short for {}", k.spec.name);
         assert_eq!(
-            &k.spirv[0..4],
+            &k.blob[0..4],
             &0x0723_0203u32.to_le_bytes(),
             "invalid SPIR-V magic for {}",
             k.spec.name
         );
-        validate_spirv_if_available(&format!("{case_name}_{}", k.spec.name), &k.spirv);
-        if expect_metal {
-            let msl = k.metal.as_deref().unwrap_or_else(|| {
-                panic!(
-                    "Metal MSL failed for {case_name}::{}: {:?}",
-                    k.spec.name, k.metal_error
-                )
-            });
+        validate_spirv_if_available(&format!("{case_name}_{}", k.spec.name), &k.blob);
+    }
+    if expect_metal {
+        let compiled_msl = tachyon_gpu::compile_ts_gpu_module_for_format(
+            &format!("/{case_name}.ts"),
+            ts_source,
+            &[],
+            tachyon_gpu::GpuTargetFormat::Metal,
+        )
+        .unwrap_or_else(|e| panic!("Metal MSL compile failed for {case_name}: {e}"));
+        for k in &compiled_msl.kernels {
+            let msl = std::str::from_utf8(&k.blob[..k.blob_len as usize])
+                .expect("Metal MSL must be valid UTF-8");
             assert!(
                 msl.contains("kernel void"),
                 "Metal MSL missing 'kernel void' for {case_name}::{}",
@@ -120,8 +160,8 @@ fn run_gpu_case_dual_mode(case_name: &str, ts_source: &str, expect_metal: bool) 
         }
     }
 
-    if !has_gpu_runner() {
-        eprintln!("skipping live GPU execution for {case_name}: no Vulkan runner found");
+    if !has_gpu_runtime() {
+        eprintln!("skipping live GPU execution for {case_name}: no GPU device available");
         return;
     }
 
@@ -763,4 +803,399 @@ function k2(x: Buffer<f32>, y: BufferMut<f32>): void {
     validate_spirv_if_available("cli_k2", &spv);
     assert!(msl.contains("kernel void"));
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn gpu_09_gpubuffer_device_residency_and_interop() {
+    run_gpu_case_dual_mode(
+        "gpu_09_gpubuffer_device_residency_and_interop",
+        r#"
+import * as unsafe from "tachyon:unsafe";
+import { gpu, GpuBuffer, Buffer, BufferMut, f32, u32 } from "tachyon:gpu";
+
+//@tachyon struct
+interface Point {
+  //@tachyon field f32
+  x: number;
+  //@tachyon field f32
+  y: number;
+}
+
+//@tachyon kernel workgroup(64, 1, 1)
+function scaleBias(scale: f32, bias: f32, inp: Buffer<f32>, out: BufferMut<f32>): void {
+  const i: u32 = gpu.globalId().x;
+  if (i >= out.length) return;
+  out.set(i, (inp.get(i) ?? 0.0) * scale + bias);
+}
+
+//@tachyon kernel workgroup(64, 1, 1)
+function addScaled(a: f32, lhs: Buffer<f32>, rhs: Buffer<f32>, out: BufferMut<f32>): void {
+  const i: u32 = gpu.globalId().x;
+  if (i >= out.length) return;
+  out.set(i, a * (lhs.get(i) ?? 0.0) + (rhs.get(i) ?? 0.0));
+}
+
+//@tachyon kernel workgroup(32, 1, 1)
+function shiftPoints(dx: f32, dy: f32, pts: BufferMut<Point>): void {
+  const i: u32 = gpu.globalId().x;
+  if (i >= pts.length) return;
+  const p = pts.at(i);
+  p.x = p.x + dx;
+  p.y = p.y + dy;
+}
+
+// Verify legacy toSpirv()/toMetal() methods are completely removed
+if (typeof (scaleBias as any).toSpirv !== "undefined" || typeof (scaleBias as any).toMetal !== "undefined") {
+  throw new Error("toSpirv/toMetal must be removed");
+}
+
+const n = 256;
+const hostIn = new Float32Array(n);
+const hostRhs = new Float32Array(n);
+for (let i = 0; i < n; i++) {
+  hostIn[i] = i - 64;
+  hostRhs[i] = (i & 15) * 0.5;
+}
+
+// 1. Device-resident GpuBuffer pipeline: dMid stays strictly on GPU across dispatches
+const dIn = GpuBuffer.from(hostIn);
+const dMid = GpuBuffer.alloc(n * 4);
+const dOut = new GpuBuffer(n * 4);
+if (!(dIn instanceof GpuBuffer) || !(dMid instanceof GpuBuffer) || !(dOut instanceof GpuBuffer)) {
+  throw new Error("GpuBuffer instanceof check failed");
+}
+if (dIn.byteLength !== n * 4 || dIn.deviceAddr === 0) {
+  throw new Error("GpuBuffer metadata invalid");
+}
+
+scaleBias.dispatch(4, 2.0, 5.0, dIn, dMid);
+// Mix device-resident GpuBuffer (dMid, dOut) with host TypedArray (hostRhs)
+addScaled.dispatch(4, 3.0, dMid, hostRhs, dOut);
+
+const got = new Float32Array(n);
+dOut.download(got);
+
+for (let i = 0; i < n; i++) {
+  const exp = 3.0 * ((i - 64) * 2.0 + 5.0) + hostRhs[i];
+  if (got[i] !== exp) {
+    throw new Error("gpubuffer mismatch at " + i + ": got " + got[i] + " exp " + exp);
+  }
+}
+
+// Re-upload updated host data into existing GpuBuffer and re-dispatch (pipeline cache hit)
+for (let i = 0; i < n; i++) {
+  hostIn[i] = i * 0.25;
+}
+dIn.upload(hostIn);
+scaleBias.dispatch(4, 4.0, -1.0, dIn, dOut);
+dOut.download(got);
+for (let i = 0; i < n; i++) {
+  const exp = (i * 0.25) * 4.0 - 1.0;
+  if (got[i] !== exp) {
+    throw new Error("reupload mismatch at " + i + ": got " + got[i] + " exp " + exp);
+  }
+}
+
+// 2. StructArray <-> GpuBuffer interoperability
+const count = 64;
+const pts = unsafe.allocArray<Point>(count);
+for (let i = 0; i < count; i++) {
+  pts[i].x = i * 2;
+  pts[i].y = i * -1.5;
+}
+const dPts = GpuBuffer.from(pts);
+shiftPoints.dispatch(2, 1.25, -0.5, dPts);
+dPts.download(pts);
+for (let i = 0; i < count; i++) {
+  const ex = i * 2 + 1.25;
+  const ey = i * -1.5 - 0.5;
+  if (pts[i].x !== ex || pts[i].y !== ey) {
+    throw new Error("struct GpuBuffer mismatch at " + i);
+  }
+}
+
+dIn.free();
+dMid.free();
+dOut.free();
+dPts.free();
+if (!dIn.freed || dIn.byteLength !== 0) {
+  throw new Error("GpuBuffer.free did not mark buffer freed");
+}
+
+print("gpu_09_gpubuffer_device_residency_and_interop:OK got0=" + got[0] + " pt0=" + pts[0].x + "," + pts[0].y);
+"#,
+        true,
+    );
+}
+
+#[test]
+fn gpu_10_static_linked_native_aot_and_pure_cpu_dead_stripping() {
+    let root = workspace_root();
+    let lib_a = ensure_tachyon_abi_staticlib();
+    let out_dir = std::env::temp_dir().join(format!("tachyon_gpu_static_{}", std::process::id()));
+    std::fs::create_dir_all(&out_dir).expect("create temp dir");
+
+    // 1. Pure-CPU AOT binary linked against libtachyon_abi.a must have zero GPU symbols
+    //    and zero .rodata.__njvm_gpu_* sections.
+    let cpu_src = r#"
+function fib(n: number): number {
+  let a = 0;
+  let b = 1;
+  for (let i = 0; i < n; i++) {
+    const t = a + b;
+    a = b;
+    b = t;
+  }
+  return a;
+}
+print("cpu_fib=" + fib(20));
+"#;
+    let cpu_bin = out_dir.join("pure_cpu_app");
+    let cpu_obj = out_dir.join("pure_cpu_app.o");
+    let mut cpu_cfg = NativeBuildConfig::for_workspace(&root, false);
+    cpu_cfg.abi_static_lib = lib_a.clone();
+    cpu_cfg.force_linker = true;
+    cpu_cfg.keep_obj_path = Some(cpu_obj.clone());
+    compile_source_to_native(
+        "pure_cpu.ts",
+        cpu_src,
+        SourceKind::TypeScript,
+        ParseGoal::Script,
+        &cpu_bin,
+        &cpu_cfg,
+    )
+    .expect("compile pure CPU AOT binary");
+
+    let cpu_run = Command::new(&cpu_bin)
+        .output()
+        .expect("run pure CPU binary");
+    assert!(cpu_run.status.success(), "pure CPU binary failed");
+    assert_eq!(
+        String::from_utf8_lossy(&cpu_run.stdout).trim(),
+        "cpu_fib=6765"
+    );
+
+    let obj_bytes = std::fs::read(&cpu_obj).expect("read pure CPU .o");
+    let obj_str = String::from_utf8_lossy(&obj_bytes);
+    assert!(
+        !obj_str.contains("__njvm_gpu_"),
+        "pure CPU .o must not contain __njvm_gpu_ sections or symbols"
+    );
+    assert!(
+        !obj_str.contains("tachyon_gpu_"),
+        "pure CPU .o must not reference tachyon_gpu_ symbols"
+    );
+
+    // Check linked executable symbols with nm -C (Linux/macOS):
+    // Demangling separates actual GPU symbols from generic std/core monomorphizations
+    // whose Rust v0 mangled suffix merely records an arbitrary crate disambiguator.
+    if let Ok(nm_out) = Command::new("nm").args(["-C"]).arg(&cpu_bin).output()
+        && nm_out.status.success()
+    {
+        let nm_txt = String::from_utf8_lossy(&nm_out.stdout);
+        let gpu_syms: Vec<&str> = nm_txt
+            .lines()
+            .filter(|l| {
+                l.contains("njvm_gpu_")
+                    || l.contains("tachyon_gpu_")
+                    || l.contains("njvm_gpu_rt::")
+                    || l.contains("tachyon_gpu::")
+                    || l.contains("__njvm_gpu_")
+            })
+            .collect();
+        assert!(
+            gpu_syms.is_empty(),
+            "pure CPU binary linked with --gc-sections has GPU symbol residue: {gpu_syms:?}"
+        );
+    }
+
+    // 2. Single-file CPU+GPU AOT binary linked against libtachyon_abi.a (embedded single-platform
+    //    .rodata.__njvm_gpu_<sym> + in-process njvm-gpu-rt).
+    let gpu_src = r#"
+import { gpu, GpuBuffer, Buffer, BufferMut, f32, u32 } from "tachyon:gpu";
+
+//@tachyon kernel workgroup(64, 1, 1)
+function saxpy(a: f32, x: Buffer<f32>, y: Buffer<f32>, out: BufferMut<f32>): void {
+  const i: u32 = gpu.globalId().x;
+  if (i >= out.length) return;
+  out.set(i, a * (x.get(i) ?? 0.0) + (y.get(i) ?? 0.0));
+}
+
+const n = 256;
+const x = new Float32Array(n);
+const y = new Float32Array(n);
+for (let i = 0; i < n; i++) {
+  x[i] = i;
+  y[i] = i * 2;
+}
+const dx = GpuBuffer.from(x);
+const dy = GpuBuffer.from(y);
+const dout = GpuBuffer.alloc(n * 4);
+saxpy.dispatch(4, 3.0, dx, dy, dout);
+const out = new Float32Array(n);
+dout.download(out);
+for (let i = 0; i < n; i++) {
+  const exp = 3.0 * i + i * 2;
+  if (out[i] !== exp) {
+    throw new Error("mismatch at " + i + ": got " + out[i] + " exp " + exp);
+  }
+}
+dx.free();
+dy.free();
+dout.free();
+print("gpu_static_aot:OK out255=" + out[255]);
+"#;
+    let gpu_bin = out_dir.join("gpu_static_app");
+    let gpu_obj = out_dir.join("gpu_static_app.o");
+    let mut gpu_cfg = NativeBuildConfig::for_workspace(&root, false);
+    gpu_cfg.abi_static_lib = lib_a;
+    gpu_cfg.force_linker = true;
+    gpu_cfg.keep_obj_path = Some(gpu_obj.clone());
+    compile_source_to_native(
+        "gpu_static.ts",
+        gpu_src,
+        SourceKind::TypeScript,
+        ParseGoal::Script,
+        &gpu_bin,
+        &gpu_cfg,
+    )
+    .expect("compile GPU static AOT binary");
+
+    // Verify single-platform .rodata.__njvm_gpu_saxpy section in object file
+    let gpu_obj_bytes = std::fs::read(&gpu_obj).expect("read GPU .o");
+    let gpu_obj_txt = String::from_utf8_lossy(&gpu_obj_bytes);
+    assert!(
+        gpu_obj_txt.contains(".rodata.__njvm_gpu_saxpy"),
+        "GPU .o missing .rodata.__njvm_gpu_saxpy section"
+    );
+    #[cfg(not(target_os = "macos"))]
+    assert!(
+        !gpu_obj_txt.contains("#include <metal_stdlib>"),
+        "Linux/Windows GPU .o must embed SPIR-V only, not Metal MSL"
+    );
+    #[cfg(target_os = "macos")]
+    assert!(
+        gpu_obj_txt.contains("#include <metal_stdlib>"),
+        "macOS GPU .o must embed Metal MSL"
+    );
+
+    if has_gpu_runtime() {
+        let gpu_run = Command::new(&gpu_bin)
+            .output()
+            .expect("run GPU static AOT binary");
+        assert!(
+            gpu_run.status.success(),
+            "GPU static AOT binary failed:
+stdout: {}
+stderr: {}",
+            String::from_utf8_lossy(&gpu_run.stdout),
+            String::from_utf8_lossy(&gpu_run.stderr),
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&gpu_run.stdout).trim(),
+            "gpu_static_aot:OK out255=1275"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&out_dir);
+}
+
+#[test]
+fn gpu_11_cross_target_single_platform_rodata_embedding() {
+    use codegen_core::{OptimizationLevel, TargetSpec};
+    use tachyon_aot::backend::compile_with_backend;
+    use tachyon_aot::lower::lower_direct;
+    use tachyon_aot::njvm_backend::{NjvmBackend, NjvmBackendConfig, PrecompiledGpuKernel};
+
+    let src = r#"
+import { gpu, Buffer, BufferMut, f32, u32 } from "tachyon:gpu";
+
+//@tachyon kernel workgroup(64, 1, 1)
+function add1(x: Buffer<f32>, out: BufferMut<f32>): void {
+  const i: u32 = gpu.globalId().x;
+  if (i >= out.length) return;
+  out.set(i, (x.get(i) ?? 0.0) + 1.0);
+}
+"#;
+    let (_meta, module) = lower_direct(
+        "cross_gpu.ts",
+        src,
+        SourceKind::TypeScript,
+        ParseGoal::Script,
+    )
+    .expect("lower_direct");
+
+    // 1. Linux x86_64 -> SPIR-V only
+    let spv_mod = tachyon_gpu::compile_ts_gpu_module_for_format(
+        "cross_gpu.ts",
+        src,
+        &[],
+        tachyon_gpu::GpuTargetFormat::Spirv,
+    )
+    .expect("compile SPIR-V");
+    let spv_k = &spv_mod.kernels[0];
+    let linux_out = compile_with_backend(
+        &module,
+        &NjvmBackend::new(NjvmBackendConfig {
+            emit_main: true,
+            fallback_js_source: Some(String::new()),
+            enable_gpu_runtime: true,
+            precompiled_gpu_kernels: vec![PrecompiledGpuKernel {
+                name: spv_k.spec.name.clone(),
+                format: spv_k.format,
+                workgroup_size: spv_k.spec.workgroup_size,
+                param_size: spv_k.param_size,
+                blob: spv_k.blob.clone(),
+                blob_len: spv_k.blob_len,
+            }],
+            gc_stress_interval: 0,
+            target: TargetSpec::linux_x86_64_native(),
+            opt_level: OptimizationLevel::O1,
+        }),
+    )
+    .expect("emit Linux GPU object");
+    assert_eq!(&linux_out.object_bytes[..4], b"ELF");
+    let linux_txt = String::from_utf8_lossy(&linux_out.object_bytes);
+    assert!(linux_txt.contains(".rodata.__njvm_gpu_add1"));
+    assert!(!linux_txt.contains("#include <metal_stdlib>"));
+
+    // 2. macOS ARM64 -> MSL only
+    let msl_mod = tachyon_gpu::compile_ts_gpu_module_for_format(
+        "cross_gpu.ts",
+        src,
+        &[],
+        tachyon_gpu::GpuTargetFormat::Metal,
+    )
+    .expect("compile MSL");
+    let msl_k = &msl_mod.kernels[0];
+    let mac_out = compile_with_backend(
+        &module,
+        &NjvmBackend::new(NjvmBackendConfig {
+            emit_main: true,
+            fallback_js_source: Some(String::new()),
+            enable_gpu_runtime: true,
+            precompiled_gpu_kernels: vec![PrecompiledGpuKernel {
+                name: msl_k.spec.name.clone(),
+                format: msl_k.format,
+                workgroup_size: msl_k.spec.workgroup_size,
+                param_size: msl_k.param_size,
+                blob: msl_k.blob.clone(),
+                blob_len: msl_k.blob_len,
+            }],
+            gc_stress_interval: 0,
+            target: TargetSpec::darwin_arm64_aot(),
+            opt_level: OptimizationLevel::O1,
+        }),
+    )
+    .expect("emit macOS GPU object");
+    let mac_txt = String::from_utf8_lossy(&mac_out.object_bytes);
+    assert!(mac_txt.contains("#include <metal_stdlib>"));
+    assert!(mac_txt.contains("kernel void add1"));
+    assert!(
+        !mac_out
+            .object_bytes
+            .windows(4)
+            .any(|w| w == 0x0723_0203u32.to_le_bytes()),
+        "macOS GPU object must not embed SPIR-V magic"
+    );
 }

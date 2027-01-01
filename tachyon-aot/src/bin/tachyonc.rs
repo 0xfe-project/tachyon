@@ -111,44 +111,61 @@ fn main() -> ExitCode {
     }
 
     if emit_spirv_path.is_some() || emit_metal_path.is_some() {
-        let compiled = match tachyon_gpu::compile_ts_gpu_module(&filename, &source) {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("GPU compilation failed: {e}");
-                return ExitCode::from(1);
-            }
-        };
-        let kernel = match &kernel_name {
-            Some(name) => match compiled.kernels.iter().find(|k| k.spec.name == *name) {
-                Some(k) => k,
-                None => {
-                    eprintln!("GPU kernel '{name}' not found");
+        if let Some(ref spv_path) = emit_spirv_path {
+            let compiled = match tachyon_gpu::compile_ts_gpu_module_for_format(
+                &filename,
+                &source,
+                &[],
+                tachyon_gpu::GpuTargetFormat::Spirv,
+            ) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("SPIR-V compilation failed: {e}");
                     return ExitCode::from(1);
                 }
-            },
-            None => &compiled.kernels[0],
-        };
-        if let Some(ref spv_path) = emit_spirv_path
-            && let Err(e) = std::fs::write(spv_path, &kernel.spirv)
-        {
-            eprintln!("failed to write {}: {e}", spv_path.display());
-            return ExitCode::from(1);
-        }
-        if let Some(ref msl_path) = emit_metal_path {
-            match &kernel.metal {
-                Some(msl) => {
-                    if let Err(e) = std::fs::write(msl_path, msl) {
-                        eprintln!("failed to write {}: {e}", msl_path.display());
+            };
+            let kernel = match &kernel_name {
+                Some(name) => match compiled.kernels.iter().find(|k| k.spec.name == *name) {
+                    Some(k) => k,
+                    None => {
+                        eprintln!("GPU kernel '{name}' not found");
                         return ExitCode::from(1);
                     }
-                }
-                None => {
-                    eprintln!(
-                        "Metal MSL generation failed: {}",
-                        kernel.metal_error.as_deref().unwrap_or("unknown error")
-                    );
+                },
+                None => &compiled.kernels[0],
+            };
+            if let Err(e) = std::fs::write(spv_path, &kernel.blob) {
+                eprintln!("failed to write {}: {e}", spv_path.display());
+                return ExitCode::from(1);
+            }
+        }
+        if let Some(ref msl_path) = emit_metal_path {
+            let compiled = match tachyon_gpu::compile_ts_gpu_module_for_format(
+                &filename,
+                &source,
+                &[],
+                tachyon_gpu::GpuTargetFormat::Metal,
+            ) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("Metal MSL compilation failed: {e}");
                     return ExitCode::from(1);
                 }
+            };
+            let kernel = match &kernel_name {
+                Some(name) => match compiled.kernels.iter().find(|k| k.spec.name == *name) {
+                    Some(k) => k,
+                    None => {
+                        eprintln!("GPU kernel '{name}' not found");
+                        return ExitCode::from(1);
+                    }
+                },
+                None => &compiled.kernels[0],
+            };
+            let msl_bytes = &kernel.blob[..kernel.blob_len as usize];
+            if let Err(e) = std::fs::write(msl_path, msl_bytes) {
+                eprintln!("failed to write {}: {e}", msl_path.display());
+                return ExitCode::from(1);
             }
         }
         if output.is_none() && emit_obj_path.is_none() && !explain && !dump_ir {

@@ -1,9 +1,12 @@
 //! Lowering TypeScript `//@tachyon kernel` + `//@tachyon shared` + pure helper functions
 //! directly from `tsrs_ast` into NJVM-IR v2 (`TargetLayout::gpu64()`), then compiling
-//! through `njvm-gpu-lower` to Vulkan SPIR-V 1.5 and native Metal MSL 3.x.
+//! through `njvm-gpu-lower` into the single target-native shader format
+//! (`njvm::spirv` SPIR-V 1.5 for Linux/Windows, `njvm::metal` MSL 3.x for macOS/iOS).
 
 use std::collections::{HashMap, HashSet};
 
+use njvm::gpu_embed::{NJVM_GPU_FORMAT_MSL, NJVM_GPU_FORMAT_SPIRV};
+use njvm_gpu_lower::{LowerOptions, lower_module_to_gpu, verify_gpu_module};
 use njvm_ir::{
     AbiType, AtomicOp, BinaryOp, CallCSig, ConstVal, Expr, Function, FunctionType, GpuBarrierKind,
     GpuBuiltin, GpuKernel, GpuScope, GpuSharedVar, MemType, Module, Op, TargetLayout, Type,
@@ -21,13 +24,51 @@ use tsrs_core::{P, ScriptKind};
 
 type N = P<Node>;
 
-/// Compiled output for a single GPU kernel.
+/// Single target-native GPU shader format embedded per platform.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GpuTargetFormat {
+    /// Vulkan 1.2+ SPIR-V 1.5 binary (Linux / Windows).
+    Spirv,
+    /// Native Apple Metal Shading Language 3.x UTF-8 source (macOS / iOS).
+    Metal,
+}
+
+impl GpuTargetFormat {
+    /// Returns the default native GPU shader format for the current compilation host.
+    #[must_use]
+    pub const fn host() -> Self {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        {
+            Self::Metal
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        {
+            Self::Spirv
+        }
+    }
+
+    /// Returns the `njvm_gpu_desc_t::format` tag (`1` = SPIR-V, `2` = MSL).
+    #[must_use]
+    pub const fn abi_format(self) -> u32 {
+        match self {
+            Self::Spirv => NJVM_GPU_FORMAT_SPIRV,
+            Self::Metal => NJVM_GPU_FORMAT_MSL,
+        }
+    }
+}
+
+/// Compiled single-platform output for a GPU kernel.
 #[derive(Clone, Debug)]
 pub struct CompiledKernel {
     pub spec: GpuKernelSpec,
-    pub spirv: Vec<u8>,
-    pub metal: Option<String>,
-    pub metal_error: Option<String>,
+    /// `NJVM_GPU_FORMAT_SPIRV` (1) or `NJVM_GPU_FORMAT_MSL` (2).
+    pub format: u32,
+    /// Parameter block byte size matching `njvm-gpu-lower`'s natural-aligned layout.
+    pub param_size: u32,
+    /// Raw shader bytes (SPIR-V words in little-endian, or NUL-terminated UTF-8 MSL).
+    pub blob: Vec<u8>,
+    /// Shader byte length (excluding the trailing NUL byte for MSL).
+    pub blob_len: u64,
 }
 
 /// Compiled output for all GPU kernels in a TypeScript module.
@@ -40,16 +81,28 @@ pub struct CompiledGpuModule {
 }
 
 /// Compile a TypeScript source file containing `//@tachyon kernel` declarations
-/// into NJVM-IR (`Gpu64`), validated SPIR-V 1.5, and native Metal MSL 3.x.
+/// into NJVM-IR (`Gpu64`) and the host platform's native shader format.
 pub fn compile_ts_gpu_module(filename: &str, source: &str) -> Result<CompiledGpuModule, String> {
-    compile_ts_gpu_module_with_structs(filename, source, &[])
+    compile_ts_gpu_module_for_format(filename, source, &[], GpuTargetFormat::host())
 }
 
-/// Compile a TypeScript GPU module with externally imported `//@tachyon struct` layouts.
+/// Compile a TypeScript GPU module with externally imported `//@tachyon struct` layouts
+/// into the host platform's native shader format.
 pub fn compile_ts_gpu_module_with_structs(
     filename: &str,
     source: &str,
     external_structs: &[StructLayout],
+) -> Result<CompiledGpuModule, String> {
+    compile_ts_gpu_module_for_format(filename, source, external_structs, GpuTargetFormat::host())
+}
+
+/// Compile a TypeScript GPU module with external structs into a specific target shader format
+/// (single-platform: SPIR-V 1.5 for Linux/Windows, MSL 3.x for macOS/iOS).
+pub fn compile_ts_gpu_module_for_format(
+    filename: &str,
+    source: &str,
+    external_structs: &[StructLayout],
+    target_format: GpuTargetFormat,
 ) -> Result<CompiledGpuModule, String> {
     let region = tsrs_core::arena::Region::new_scratch(65536);
     let _scope = region.enter();
@@ -82,20 +135,41 @@ pub fn compile_ts_gpu_module_with_structs(
     njvm_ir::verify_module(&njvm_module)
         .map_err(|e| format!("NJVM-IR verification failed: {e}"))?;
 
+    let gpu_module = lower_module_to_gpu(&njvm_module, &LowerOptions::default())
+        .map_err(|e| format!("GPU lowering failed: {e}"))?;
+    verify_gpu_module(&gpu_module).map_err(|e| format!("GPU verification failed: {e}"))?;
+
     let mut compiled = Vec::with_capacity(kernels.len());
-    for k in kernels {
-        let spirv = njvm_spirv::compile_module_to_spirv(&njvm_module, Some(&k.name))
-            .map_err(|e| format!("SPIR-V compilation failed for '{}': {e}", k.name))?;
-        let (metal, metal_error) =
-            match njvm_metal::compile_module_to_metal(&njvm_module, Some(&k.name)) {
-                Ok(msl) => (Some(msl), None),
-                Err(e) => (None, Some(e)),
-            };
+    for (idx, k) in kernels.into_iter().enumerate() {
+        let gpu_k = &gpu_module.kernels[idx];
+        let param_size = gpu_k
+            .params
+            .iter()
+            .map(|p| p.offset + p.ty.byte_size())
+            .max()
+            .unwrap_or(0);
+        let (blob, blob_len) = match target_format {
+            GpuTargetFormat::Spirv => {
+                let spv = njvm::spirv::emit_kernel_spirv(&gpu_module, idx)
+                    .map_err(|e| format!("SPIR-V compilation failed for '{}': {e}", k.name))?;
+                let len = spv.len() as u64;
+                (spv, len)
+            }
+            GpuTargetFormat::Metal => {
+                let msl = njvm::metal::emit_kernel_msl(&gpu_module, idx)
+                    .map_err(|e| format!("Metal MSL compilation failed for '{}': {e}", k.name))?;
+                let len = msl.len() as u64;
+                let mut bytes = msl.into_bytes();
+                bytes.push(0); // NUL-terminate for C callers / NSString
+                (bytes, len)
+            }
+        };
         compiled.push(CompiledKernel {
             spec: k,
-            spirv,
-            metal,
-            metal_error,
+            format: target_format.abi_format(),
+            param_size,
+            blob,
+            blob_len,
         });
     }
 

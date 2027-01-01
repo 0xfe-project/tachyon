@@ -2,7 +2,7 @@
 //! static GPU subset validator.
 //!
 //! Aligns with NJVM's GPU compute pipeline (`TargetKind::Gpu64`, `njvm-gpu-lower`,
-//! `njvm-spirv`, `njvm-metal`) and the zero-`unsafe` `Buffer<T>` / `BufferMut<T>`
+//! `njvm::spirv`, `njvm::metal`) and the zero-`unsafe` `Buffer<T>` / `BufferMut<T>`
 //! / `Shared<T>` programming model.
 
 use std::collections::{HashMap, HashSet};

@@ -1,33 +1,127 @@
-//! Layered GPU execution runtime for Tachyon (`"tachyon:gpu"` + global `tachyonGpu`).
+//! Layered in-process GPU execution runtime for Tachyon (`"tachyon:gpu"` + global `tachyonGpu`).
 //!
-//! - Under `feature = "runtime"` alone: dispatches precompiled SPIR-V / Metal kernels
-//!   with zero NJVM compiler dependency.
+//! - Under `feature = "runtime"` alone: dispatches precompiled single-platform kernels
+//!   (SPIR-V 1.5 on Linux/Windows, native MSL 3.x on macOS) directly in-process via
+//!   `njvm-gpu-rt` (`njvm_gpu_buf_t` / `njvm_gpu_dispatch`), with zero NJVM compiler deps.
 //! - Under `feature = "jit"`: compiles `//@tachyon kernel` TypeScript modules on first
-//!   dispatch (or `.toSpirv()` / `.toMetal()`) via `njvm-gpu-lower` + `njvm-spirv` +
-//!   `njvm-metal`, caching compiled binaries per `(source, kernel_name)`.
+//!   dispatch into the host platform's native shader format via `njvm::spirv` / `njvm::metal`.
+//! - Exposes `GpuBuffer` (explicit device-resident memory) interoperable with
+//!   `TypedArray`, `ArrayBuffer`, and `tachyon:unsafe` `StructArray`.
+
+#![allow(unsafe_code)]
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::ffi::c_void;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(feature = "jit")]
+use std::sync::{Mutex, OnceLock};
 
+#[cfg(feature = "jit")]
+use njvm_gpu_rt::NJVM_GPU_DESC_MAGIC;
+pub use njvm_gpu_rt::njvm_gpu_desc_t;
+use njvm_gpu_rt::{
+    NJVM_GPU_ERR_ALLOC, NJVM_GPU_ERR_COMPILE, NJVM_GPU_ERR_DISPATCH, NJVM_GPU_ERR_FORMAT,
+    NJVM_GPU_ERR_INVALID_ARG, NJVM_GPU_ERR_NO_DEVICE, NJVM_GPU_ERR_UNSUPPORTED, NJVM_GPU_OK,
+    njvm_gpu_available, njvm_gpu_buf_alloc, njvm_gpu_buf_download, njvm_gpu_buf_free,
+    njvm_gpu_buf_t, njvm_gpu_buf_upload, njvm_gpu_dispatch,
+};
 use tachyon::engine::api::core::{
     FunctionOptions, Js, JsString, NativeErrorKind, ObjectRef, OrdinaryPropertyDescriptor,
     PropertyKey, Runtime, RuntimeError, Scope, TypedArrayKind, Value,
 };
 
-static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+/// Returns `true` if the in-process `njvm-gpu-rt` backend found a usable Vulkan 1.2+ or Metal 3 device.
+#[must_use]
+pub fn gpu_available() -> bool {
+    njvm_gpu_available() != 0
+}
 
-/// Precompiled or JIT-compiled GPU kernel binary cache entry.
-#[derive(Clone, Debug)]
-pub struct CachedKernel {
-    pub name: String,
-    pub workgroup_size: [u32; 3],
-    pub spirv: Vec<u8>,
-    pub metal: Option<String>,
-    pub metal_error: Option<String>,
+fn gpu_err_str(code: i32) -> &'static str {
+    match code {
+        NJVM_GPU_OK => "ok",
+        NJVM_GPU_ERR_INVALID_ARG => "invalid argument",
+        NJVM_GPU_ERR_NO_DEVICE => "no compatible GPU device available",
+        NJVM_GPU_ERR_FORMAT => "incompatible shader format for target platform",
+        NJVM_GPU_ERR_COMPILE => "GPU compute pipeline compilation failed",
+        NJVM_GPU_ERR_ALLOC => "GPU buffer allocation failed",
+        NJVM_GPU_ERR_DISPATCH => "GPU compute dispatch failed",
+        NJVM_GPU_ERR_UNSUPPORTED => "GPU runtime unsupported on this platform",
+        _ => "unknown GPU runtime error",
+    }
+}
+
+/// Stable pointer to a `njvm_gpu_desc_t` followed inline at `blob_offset` by its shader blob.
+///
+/// `njvm-gpu-rt` caches compiled compute pipelines keyed by the descriptor address, so every
+/// pointer stored here must remain valid and never be reused for a different shader binary.
+#[derive(Clone, Copy, Debug)]
+struct StableKernelDesc {
+    desc_ptr: *const njvm_gpu_desc_t,
+}
+
+#[cfg(feature = "jit")]
+#[derive(Hash, Eq, PartialEq)]
+struct DescInternKey {
+    format: u32,
+    workgroup_size: [u32; 3],
+    param_size: u32,
+    blob_len: u64,
+    blob: Vec<u8>,
+}
+
+/// Interns a JIT-compiled `(njvm_gpu_desc_t, blob)` into a leaked, 8-byte-aligned static buffer
+/// so its address is stable and never reused across `Runtime` lifetimes in the same process.
+#[cfg(feature = "jit")]
+fn intern_jit_desc(
+    format: u32,
+    workgroup_size: [u32; 3],
+    param_size: u32,
+    blob: Vec<u8>,
+    blob_len: u64,
+) -> StableKernelDesc {
+    static INTERNED: OnceLock<Mutex<HashMap<DescInternKey, usize>>> = OnceLock::new();
+    let map = INTERNED.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = DescInternKey {
+        format,
+        workgroup_size,
+        param_size,
+        blob_len,
+        blob,
+    };
+    let mut guard = map.lock().expect("GPU descriptor interner poisoned");
+    if let Some(&addr) = guard.get(&key) {
+        return StableKernelDesc {
+            desc_ptr: addr as *const njvm_gpu_desc_t,
+        };
+    }
+
+    let desc_size = std::mem::size_of::<njvm_gpu_desc_t>();
+    debug_assert_eq!(desc_size, 40);
+    let total_bytes = desc_size + key.blob.len();
+    let word_count = total_bytes.div_ceil(8);
+    let mut words = vec![0u64; word_count].into_boxed_slice();
+    let desc = njvm_gpu_desc_t {
+        magic: NJVM_GPU_DESC_MAGIC,
+        format: key.format,
+        blob_len: key.blob_len,
+        blob_offset: desc_size as i64,
+        wg_x: key.workgroup_size[0],
+        wg_y: key.workgroup_size[1],
+        wg_z: key.workgroup_size[2],
+        param_size: key.param_size,
+    };
+    unsafe {
+        let base = words.as_mut_ptr().cast::<u8>();
+        std::ptr::copy_nonoverlapping((&raw const desc).cast::<u8>(), base, desc_size);
+        std::ptr::copy_nonoverlapping(key.blob.as_ptr(), base.add(desc_size), key.blob.len());
+    }
+    let leaked: &'static [u64] = Box::leak(words);
+    let addr = leaked.as_ptr() as usize;
+    guard.insert(key, addr);
+    StableKernelDesc {
+        desc_ptr: addr as *const njvm_gpu_desc_t,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -48,12 +142,10 @@ enum ParamMetaKind {
 
 #[derive(Default)]
 struct GpuState {
-    /// Cached compiled kernels keyed by `(module_source_or_id, kernel_name)`.
-    compiled: HashMap<(String, String), CachedKernel>,
-    /// Precompiled kernels registered by AOT images, keyed by kernel name.
-    precompiled: HashMap<String, CachedKernel>,
-    /// Cached path to the Vulkan compute runner executable.
-    vk_runner: Option<PathBuf>,
+    /// Cached JIT-compiled kernel descriptors keyed by `(module_source, kernel_name)`.
+    compiled: HashMap<(String, String), StableKernelDesc>,
+    /// Precompiled AOT kernel descriptors embedded in `.rodata`, keyed by kernel name.
+    precompiled: HashMap<String, StableKernelDesc>,
 }
 
 /// Host-side GPU runtime state attached to a Tachyon `Runtime`.
@@ -68,30 +160,30 @@ impl GpuRuntime {
         Self::default()
     }
 
-    /// Registers a precompiled SPIR-V / Metal kernel (used by AOT images without JIT).
-    pub fn register_precompiled(&self, kernel: CachedKernel) {
+    /// Registers a precompiled single-platform `njvm_gpu_desc_t` embedded in an AOT binary's
+    /// `.rodata.__njvm_gpu_<sym>` section (zero copy, zero JIT compiler dependency).
+    ///
+    /// # Safety
+    /// `desc_ptr` must point to a valid, 8-byte-aligned `njvm_gpu_desc_t` whose inline shader
+    /// blob remains readable for the lifetime of this runtime.
+    pub unsafe fn register_precompiled_desc(&self, name: &str, desc_ptr: *const njvm_gpu_desc_t) {
+        if desc_ptr.is_null() {
+            return;
+        }
         self.state
             .borrow_mut()
             .precompiled
-            .insert(kernel.name.clone(), kernel);
-    }
-
-    /// Attaches precompiled Metal MSL source to an already-registered kernel.
-    pub fn attach_precompiled_metal(&self, name: &str, msl: String) {
-        if let Some(k) = self.state.borrow_mut().precompiled.get_mut(name) {
-            k.metal = Some(msl);
-            k.metal_error = None;
-        }
+            .insert(name.to_owned(), StableKernelDesc { desc_ptr });
     }
 
     /// Ensures `kernel_name` from `source` is compiled (or found in precompiled cache).
-    fn get_or_compile(&self, source: &str, kernel_name: &str) -> Result<CachedKernel, String> {
+    fn get_or_compile(&self, source: &str, kernel_name: &str) -> Result<StableKernelDesc, String> {
         let key = (source.to_owned(), kernel_name.to_owned());
-        if let Some(k) = self.state.borrow().compiled.get(&key) {
-            return Ok(k.clone());
+        if let Some(&k) = self.state.borrow().compiled.get(&key) {
+            return Ok(k);
         }
-        if let Some(k) = self.state.borrow().precompiled.get(kernel_name) {
-            return Ok(k.clone());
+        if let Some(&k) = self.state.borrow().precompiled.get(kernel_name) {
+            return Ok(k);
         }
         #[cfg(feature = "jit")]
         {
@@ -99,18 +191,17 @@ impl GpuRuntime {
             let mut st = self.state.borrow_mut();
             let mut found = None;
             for k in compiled.kernels {
-                let entry = CachedKernel {
-                    name: k.spec.name.clone(),
-                    workgroup_size: k.spec.workgroup_size,
-                    spirv: k.spirv,
-                    metal: k.metal,
-                    metal_error: k.metal_error,
-                };
-                if entry.name == kernel_name {
-                    found = Some(entry.clone());
+                let desc = intern_jit_desc(
+                    k.format,
+                    k.spec.workgroup_size,
+                    k.param_size,
+                    k.blob,
+                    k.blob_len,
+                );
+                if k.spec.name == kernel_name {
+                    found = Some(desc);
                 }
-                st.compiled
-                    .insert((source.to_owned(), entry.name.clone()), entry);
+                st.compiled.insert((source.to_owned(), k.spec.name), desc);
             }
             found.ok_or_else(|| format!("GPU kernel '{kernel_name}' not found in module"))
         }
@@ -122,119 +213,249 @@ impl GpuRuntime {
             ))
         }
     }
+}
 
-    fn resolve_vk_runner(&self) -> Result<PathBuf, String> {
-        if let Some(p) = self.state.borrow().vk_runner.clone()
-            && p.exists()
-        {
-            return Ok(p);
+// ---------------- Explicit Device-Resident GpuBuffer ----------------
+
+struct GpuBufferInner {
+    raw: njvm_gpu_buf_t,
+    byte_len: usize,
+    elem_len: usize,
+    freed: bool,
+}
+
+impl Drop for GpuBufferInner {
+    fn drop(&mut self) {
+        if !self.freed && !self.raw.handle.is_null() {
+            unsafe {
+                njvm_gpu_buf_free(&raw mut self.raw);
+            }
+            self.freed = true;
         }
-        let runner = locate_or_build_vk_runner()?;
-        self.state.borrow_mut().vk_runner = Some(runner.clone());
-        Ok(runner)
     }
 }
 
-/// Locates `njvm-vk-run.exe` (via `NJVM_VK_RUN`, `/tmp/njvm-vk-run.exe`, or building from
-/// sibling NJVM checkout on WSL2 with Windows clang.exe).
-pub fn locate_or_build_vk_runner() -> Result<PathBuf, String> {
-    if let Ok(p) = std::env::var("NJVM_VK_RUN") {
-        let pb = PathBuf::from(p);
-        if pb.exists() {
-            return Ok(pb);
+/// Host object payload attached to every JS `GpuBuffer` instance.
+struct GpuBufferHandle {
+    inner: RefCell<GpuBufferInner>,
+}
+
+impl GpuBufferHandle {
+    fn alloc_zeroed(byte_len: usize, elem_len: usize) -> Result<Self, String> {
+        let alloc_size = byte_len.max(4) as u64;
+        let mut raw = njvm_gpu_buf_t::default();
+        let rc = unsafe { njvm_gpu_buf_alloc(alloc_size, &raw mut raw) };
+        if rc != NJVM_GPU_OK {
+            return Err(format!(
+                "GpuBuffer allocation failed ({rc}: {})",
+                gpu_err_str(rc)
+            ));
         }
+        if !raw.host_ptr.is_null() {
+            unsafe {
+                std::ptr::write_bytes(raw.host_ptr.cast::<u8>(), 0, alloc_size as usize);
+            }
+        }
+        Ok(Self {
+            inner: RefCell::new(GpuBufferInner {
+                raw,
+                byte_len,
+                elem_len,
+                freed: false,
+            }),
+        })
     }
-    let cached = PathBuf::from("/tmp/njvm-vk-run.exe");
-    if cached.exists() {
-        return Ok(cached);
+
+    fn alloc_and_upload(src: &[u8], elem_len: usize) -> Result<Self, String> {
+        let handle = Self::alloc_zeroed(src.len(), elem_len)?;
+        handle.upload_slice(src, 0)?;
+        Ok(handle)
     }
-    let win_clang = Path::new("/mnt/c/Program Files/LLVM/bin/clang.exe");
-    if win_clang.exists() {
-        let candidates = [
-            "/home/lemonhx/NJVM/tools/njvm-vk-run/njvm-vk-run.c",
-            "/home/lemonhx/NJVM-gpu-67/tools/njvm-vk-run/njvm-vk-run.c",
-            "/home/lemonhx/NJVM-gpu-66/tools/njvm-vk-run/njvm-vk-run.c",
-        ];
-        if let Some(src) = candidates.iter().find(|p| Path::new(p).exists()) {
-            let src_win = wslpath_w(Path::new(src))?;
-            let out_win = wslpath_w(&cached)?;
-            let out = Command::new(win_clang)
-                .args(["-O2", "-o", &out_win, &src_win])
-                .output()
-                .map_err(|e| format!("failed to run clang.exe: {e}"))?;
-            if !out.status.success() {
+
+    fn upload_slice(&self, src: &[u8], dst_offset: usize) -> Result<(), String> {
+        let mut inner = self.inner.borrow_mut();
+        if inner.freed || inner.raw.handle.is_null() {
+            return Err("GpuBuffer has been freed".to_owned());
+        }
+        let end = dst_offset
+            .checked_add(src.len())
+            .ok_or_else(|| "GpuBuffer.upload: offset overflow".to_owned())?;
+        if end > inner.byte_len {
+            return Err(format!(
+                "GpuBuffer.upload: write range {dst_offset}..{end} exceeds buffer byteLength {}",
+                inner.byte_len
+            ));
+        }
+        if !src.is_empty() {
+            let rc = unsafe {
+                njvm_gpu_buf_upload(
+                    &raw mut inner.raw,
+                    src.as_ptr().cast::<c_void>(),
+                    src.len() as u64,
+                    dst_offset as u64,
+                )
+            };
+            if rc != NJVM_GPU_OK {
                 return Err(format!(
-                    "failed to build njvm-vk-run.exe: {}",
-                    String::from_utf8_lossy(&out.stderr)
+                    "GpuBuffer.upload failed ({rc}: {})",
+                    gpu_err_str(rc)
                 ));
             }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&cached, std::fs::Permissions::from_mode(0o755));
+        }
+        Ok(())
+    }
+
+    unsafe fn upload_raw_ptr(
+        &self,
+        src_ptr: *const u8,
+        len: usize,
+        dst_offset: usize,
+    ) -> Result<(), String> {
+        let mut inner = self.inner.borrow_mut();
+        if inner.freed || inner.raw.handle.is_null() {
+            return Err("GpuBuffer has been freed".to_owned());
+        }
+        let end = dst_offset
+            .checked_add(len)
+            .ok_or_else(|| "GpuBuffer.upload: offset overflow".to_owned())?;
+        if end > inner.byte_len {
+            return Err(format!(
+                "GpuBuffer.upload: write range {dst_offset}..{end} exceeds buffer byteLength {}",
+                inner.byte_len
+            ));
+        }
+        if len > 0 {
+            let rc = unsafe {
+                njvm_gpu_buf_upload(
+                    &raw mut inner.raw,
+                    src_ptr.cast::<c_void>(),
+                    len as u64,
+                    dst_offset as u64,
+                )
+            };
+            if rc != NJVM_GPU_OK {
+                return Err(format!(
+                    "GpuBuffer.upload failed ({rc}: {})",
+                    gpu_err_str(rc)
+                ));
             }
-            return Ok(cached);
+        }
+        Ok(())
+    }
+
+    fn download_to_vec(&self, src_offset: usize, len: usize) -> Result<Vec<u8>, String> {
+        let inner = self.inner.borrow();
+        if inner.freed || inner.raw.handle.is_null() {
+            return Err("GpuBuffer has been freed".to_owned());
+        }
+        let end = src_offset
+            .checked_add(len)
+            .ok_or_else(|| "GpuBuffer.download: offset overflow".to_owned())?;
+        if end > inner.byte_len {
+            return Err(format!(
+                "GpuBuffer.download: read range {src_offset}..{end} exceeds buffer byteLength {}",
+                inner.byte_len
+            ));
+        }
+        let mut out = vec![0u8; len];
+        if len > 0 {
+            let rc = unsafe {
+                njvm_gpu_buf_download(
+                    &raw const inner.raw,
+                    out.as_mut_ptr().cast::<c_void>(),
+                    len as u64,
+                    src_offset as u64,
+                )
+            };
+            if rc != NJVM_GPU_OK {
+                return Err(format!(
+                    "GpuBuffer.download failed ({rc}: {})",
+                    gpu_err_str(rc)
+                ));
+            }
+        }
+        Ok(out)
+    }
+
+    unsafe fn download_raw_ptr(
+        &self,
+        dst_ptr: *mut u8,
+        len: usize,
+        src_offset: usize,
+    ) -> Result<(), String> {
+        let inner = self.inner.borrow();
+        if inner.freed || inner.raw.handle.is_null() {
+            return Err("GpuBuffer has been freed".to_owned());
+        }
+        let end = src_offset
+            .checked_add(len)
+            .ok_or_else(|| "GpuBuffer.download: offset overflow".to_owned())?;
+        if end > inner.byte_len {
+            return Err(format!(
+                "GpuBuffer.download: read range {src_offset}..{end} exceeds buffer byteLength {}",
+                inner.byte_len
+            ));
+        }
+        if len > 0 {
+            let rc = unsafe {
+                njvm_gpu_buf_download(
+                    &raw const inner.raw,
+                    dst_ptr.cast::<c_void>(),
+                    len as u64,
+                    src_offset as u64,
+                )
+            };
+            if rc != NJVM_GPU_OK {
+                return Err(format!(
+                    "GpuBuffer.download failed ({rc}: {})",
+                    gpu_err_str(rc)
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn free_now(&self) {
+        let mut inner = self.inner.borrow_mut();
+        if !inner.freed && !inner.raw.handle.is_null() {
+            unsafe {
+                njvm_gpu_buf_free(&raw mut inner.raw);
+            }
+        }
+        inner.freed = true;
+        inner.byte_len = 0;
+        inner.elem_len = 0;
+    }
+
+    fn device_info(&self) -> Result<(u64, usize), String> {
+        let inner = self.inner.borrow();
+        if inner.freed || inner.raw.handle.is_null() {
+            return Err("GpuBuffer has been freed".to_owned());
+        }
+        Ok((inner.raw.device_addr, inner.byte_len))
+    }
+}
+
+/// RAII temporary GPU buffer used for automatic H2D/D2H on host arrays (`TypedArray`,
+/// `ArrayBuffer`, `StructArray`) passed directly to `kernel.dispatch`.
+struct TempGpuBuf {
+    raw: njvm_gpu_buf_t,
+    byte_len: usize,
+    mutable: bool,
+    backing: HostBufferBacking,
+}
+
+impl Drop for TempGpuBuf {
+    fn drop(&mut self) {
+        if !self.raw.handle.is_null() {
+            unsafe {
+                njvm_gpu_buf_free(&raw mut self.raw);
+            }
         }
     }
-    Err("no Vulkan compute runner found (set NJVM_VK_RUN)".to_owned())
 }
 
-fn wslpath_w(p: &Path) -> Result<String, String> {
-    let out = Command::new("wslpath")
-        .arg("-w")
-        .arg(p)
-        .output()
-        .map_err(|e| format!("wslpath failed: {e}"))?;
-    if !out.status.success() {
-        return Err(format!(
-            "wslpath -w {} failed: {}",
-            p.display(),
-            String::from_utf8_lossy(&out.stderr)
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
-}
-
-fn is_windows_exe(p: &Path) -> bool {
-    p.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
-}
-
-fn runner_path_arg(runner: &Path, path: &Path) -> Result<String, String> {
-    if cfg!(unix) && is_windows_exe(runner) {
-        wslpath_w(path)
-    } else {
-        Ok(path.to_string_lossy().into_owned())
-    }
-}
-
-/// Query GPU device availability via the active runner.
-pub fn query_gpu_info(gpu_rt: &GpuRuntime) -> Result<String, String> {
-    let runner = gpu_rt.resolve_vk_runner()?;
-    let out = Command::new(&runner)
-        .arg("--info")
-        .output()
-        .map_err(|e| format!("failed to run {}: {e}", runner.display()))?;
-    if !out.status.success() {
-        return Err(format!(
-            "GPU info query failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        ));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
-}
-
-/// A buffer argument prepared for GPU dispatch.
-struct BufferArg {
-    name: String,
-    bytes: Vec<u8>,
-    elem_count: u32,
-    mutable: bool,
-    backing: BufferBacking,
-}
-
-enum BufferBacking {
+enum HostBufferBacking {
     TypedArray {
         buffer: ObjectRef,
         byte_offset: usize,
@@ -245,7 +466,7 @@ enum BufferBacking {
         byte_len: usize,
     },
     StructArray {
-        obj: ObjectRef,
+        ptr: *mut u8,
         byte_len: usize,
     },
 }
@@ -261,111 +482,61 @@ enum ScalarDispatchArg {
 
 enum DispatchArg {
     Scalar(ScalarDispatchArg),
-    Buffer(usize), // index into buffers vec
+    Buffer { device_addr: u64, elem_count: u32 },
 }
 
-fn dispatch_spirv(
-    runner: &Path,
-    spv: &[u8],
-    entry: &str,
-    grid: [u32; 3],
-    buffers: &mut [BufferArg],
-    args: &[DispatchArg],
-) -> Result<(), String> {
-    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let work_dir = std::env::temp_dir().join(format!("tachyon-gpu-{}-{seq}", std::process::id()));
-    std::fs::create_dir_all(&work_dir)
-        .map_err(|e| format!("failed to create GPU temp dir: {e}"))?;
-
-    let res = (|| -> Result<(), String> {
-        let spv_path = work_dir.join("kernel.spv");
-        std::fs::write(&spv_path, spv).map_err(|e| format!("failed to write kernel.spv: {e}"))?;
-
-        let mut cmd = Command::new(runner);
-        cmd.arg(runner_path_arg(runner, &spv_path)?)
-            .arg("--entry")
-            .arg(entry)
-            .arg("--grid")
-            .arg(grid[0].to_string())
-            .arg(grid[1].to_string())
-            .arg(grid[2].to_string());
-
-        let mut out_paths: Vec<Option<PathBuf>> = Vec::with_capacity(buffers.len());
-        for (i, b) in buffers.iter().enumerate() {
-            let in_path = work_dir.join(format!("buf_{i}_in.bin"));
-            let byte_size = b.bytes.len().max(4);
-            let mut padded = b.bytes.clone();
-            if padded.len() < byte_size {
-                padded.resize(byte_size, 0);
-            }
-            std::fs::write(&in_path, &padded)
-                .map_err(|e| format!("failed to write buffer input: {e}"))?;
-            let in_arg = runner_path_arg(runner, &in_path)?;
-            let mut spec = format!("{}:{}:in={in_arg}", b.name, byte_size);
-            if b.mutable {
-                let out_path = work_dir.join(format!("buf_{i}_out.bin"));
-                let out_arg = runner_path_arg(runner, &out_path)?;
-                spec.push_str(&format!(",out={out_arg}"));
-                out_paths.push(Some(out_path));
-            } else {
-                out_paths.push(None);
-            }
-            cmd.arg("--buf").arg(spec);
-        }
-
-        for a in args {
-            match a {
-                DispatchArg::Scalar(s) => {
-                    let s_arg = match s {
-                        ScalarDispatchArg::I32(v) => format!("i32:{v}"),
-                        ScalarDispatchArg::U32(v) => format!("u32:{v}"),
-                        ScalarDispatchArg::I64(v) => format!("u64:{}", *v as u64),
-                        ScalarDispatchArg::U64(v) => format!("u64:{v}"),
-                        ScalarDispatchArg::F32(v) => format!("f32:{v}"),
-                        ScalarDispatchArg::F64(v) => format!("u64:{}", v.to_bits()),
-                    };
-                    cmd.arg("--arg").arg(s_arg);
-                }
-                DispatchArg::Buffer(bi) => {
-                    let b = &buffers[*bi];
-                    cmd.arg("--arg")
-                        .arg(format!("ptr:{}", b.name))
-                        .arg("--arg")
-                        .arg(format!("u32:{}", b.elem_count));
-                }
-            }
-        }
-
-        let out = cmd
-            .output()
-            .map_err(|e| format!("failed to invoke GPU runner {}: {e}", runner.display()))?;
-        if !out.status.success() {
-            return Err(format!(
-                "GPU dispatch failed (status {:?}):
-stdout: {}
-stderr: {}",
-                out.status.code(),
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr),
-            ));
-        }
-
-        for (i, b) in buffers.iter_mut().enumerate() {
-            if let Some(ref out_path) = out_paths[i] {
-                let got = std::fs::read(out_path)
-                    .map_err(|e| format!("failed to read GPU output buffer: {e}"))?;
-                let copy_len = b.bytes.len().min(got.len());
-                b.bytes[..copy_len].copy_from_slice(&got[..copy_len]);
-            }
-        }
-        Ok(())
-    })();
-
-    let _ = std::fs::remove_dir_all(&work_dir);
-    res
+fn push_aligned(out: &mut Vec<u8>, align: usize, bytes: &[u8]) {
+    let rem = out.len() % align;
+    if rem != 0 {
+        out.resize(out.len() + (align - rem), 0);
+    }
+    out.extend_from_slice(bytes);
 }
 
-// ---------------- JS Binding Installation ----------------
+/// Packs kernel arguments into the exact natural-alignment byte layout expected by
+/// `njvm-gpu-lower`, `njvm::spirv`, `njvm::metal`, and `njvm-gpu-rt`.
+fn pack_dispatch_params(args: &[DispatchArg]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut max_align = 4usize;
+    for a in args {
+        match a {
+            DispatchArg::Scalar(s) => match s {
+                ScalarDispatchArg::I32(v) => push_aligned(&mut out, 4, &v.to_le_bytes()),
+                ScalarDispatchArg::U32(v) => push_aligned(&mut out, 4, &v.to_le_bytes()),
+                ScalarDispatchArg::F32(v) => push_aligned(&mut out, 4, &v.to_le_bytes()),
+                ScalarDispatchArg::I64(v) => {
+                    max_align = 8;
+                    push_aligned(&mut out, 8, &v.to_le_bytes());
+                }
+                ScalarDispatchArg::U64(v) => {
+                    max_align = 8;
+                    push_aligned(&mut out, 8, &v.to_le_bytes());
+                }
+                ScalarDispatchArg::F64(v) => {
+                    max_align = 8;
+                    push_aligned(&mut out, 8, &v.to_le_bytes());
+                }
+            },
+            DispatchArg::Buffer {
+                device_addr,
+                elem_count,
+            } => {
+                max_align = 8;
+                push_aligned(&mut out, 8, &device_addr.to_le_bytes());
+                push_aligned(&mut out, 4, &elem_count.to_le_bytes());
+            }
+        }
+    }
+    // Pad tail to struct alignment (4 or 8) so Metal `sizeof(NjvmParams)` matches without
+    // ever crossing the 128-byte Vulkan push-constant limit (128 is a multiple of 8).
+    let rem = out.len() % max_align;
+    if rem != 0 {
+        out.resize(out.len() + (max_align - rem), 0);
+    }
+    out
+}
+
+// ---------------- JS Binding Helpers ----------------
 
 fn set_data_prop(
     ctx: &mut impl Js,
@@ -389,6 +560,23 @@ fn get_prop_str(scope: &mut Scope<'_>, obj: &ObjectRef, name: &str) -> Result<Va
 
 fn js_throw(scope: &mut Scope<'_>, msg: &str) -> RuntimeError {
     scope.throw_error(NativeErrorKind::Internal, msg)
+}
+
+fn js_range_error(scope: &mut Scope<'_>, msg: &str) -> RuntimeError {
+    scope.throw_error(NativeErrorKind::Range, msg)
+}
+
+fn js_type_error(scope: &mut Scope<'_>, msg: &str) -> RuntimeError {
+    scope.throw_error(NativeErrorKind::Type, msg)
+}
+
+fn typed_array_elem_bytes(kind: TypedArrayKind) -> usize {
+    match kind {
+        TypedArrayKind::Int8 | TypedArrayKind::Uint8 | TypedArrayKind::Uint8Clamped => 1,
+        TypedArrayKind::Int16 | TypedArrayKind::Uint16 | TypedArrayKind::Float16 => 2,
+        TypedArrayKind::Int32 | TypedArrayKind::Uint32 | TypedArrayKind::Float32 => 4,
+        TypedArrayKind::Float64 | TypedArrayKind::BigInt64 | TypedArrayKind::BigUint64 => 8,
+    }
 }
 
 fn parse_grid(scope: &mut Scope<'_>, val: &Value) -> Result<[u32; 3], RuntimeError> {
@@ -469,163 +657,648 @@ fn parse_params_meta(
     Ok(out)
 }
 
-fn read_js_buffer(
+/// Inspects a JS object as a `tachyon:unsafe` `StructArray`, returning
+/// `(raw_host_ptr, byte_len, elem_count)` when valid.
+fn inspect_struct_array(
     scope: &mut Scope<'_>,
     val: &Value,
+    obj: &ObjectRef,
+    fallback_elem_size: Option<u32>,
+) -> Result<Option<(*mut u8, usize, usize)>, RuntimeError> {
+    let global = scope.global_object()?;
+    let unsafe_val = get_prop_str(scope, &global, "tachyonUnsafe")?;
+    let Some(uobj) = unsafe_val.as_object() else {
+        return Ok(None);
+    };
+    let length_val = get_prop_str(scope, obj, "length")?;
+    let Some(n_f64) = length_val.as_number() else {
+        return Ok(None);
+    };
+    if !n_f64.is_finite() || n_f64 < 0.0 {
+        return Ok(None);
+    }
+    let elem_len = n_f64 as usize;
+    let byte_len_val = get_prop_str(scope, obj, "byteLength")?;
+    let byte_len = if let Some(bl) = byte_len_val.as_number()
+        && bl.is_finite()
+        && bl >= 0.0
+    {
+        bl as usize
+    } else if let Some(es) = fallback_elem_size {
+        elem_len.saturating_mul(es as usize)
+    } else {
+        return Ok(None);
+    };
+    let addr_fn = get_prop_str(scope, uobj, "addrOf")?;
+    let Some(addr_obj) = addr_fn.as_object() else {
+        return Ok(None);
+    };
+    let Some(addr_callable) = scope.as_callable(addr_obj)? else {
+        return Ok(None);
+    };
+    let Ok(addr_val) = scope.call(&addr_callable, unsafe_val, std::slice::from_ref(val)) else {
+        return Ok(None);
+    };
+    let Some(addr_f64) = addr_val.as_number() else {
+        return Ok(None);
+    };
+    if !addr_f64.is_finite() || addr_f64 < 0.0 {
+        return Ok(None);
+    }
+    let ptr = addr_f64 as u64 as usize as *mut u8;
+    if ptr.is_null() && byte_len > 0 {
+        return Ok(None);
+    }
+    Ok(Some((ptr, byte_len, elem_len)))
+}
+
+/// Inspects a host array (`TypedArray`, `ArrayBuffer`, or `StructArray`) and stages it into
+/// a temporary `njvm_gpu_buf_t` (H2D) for `kernel.dispatch`.
+fn stage_host_buffer_for_dispatch(
+    scope: &mut Scope<'_>,
+    val: &Value,
+    obj: &ObjectRef,
     elem_size: u32,
     mutable: bool,
     arg_name: &str,
-) -> Result<BufferArg, RuntimeError> {
-    let Some(obj) = val.as_object() else {
-        return Err(js_throw(
-            scope,
-            &format!(
-                "gpu.dispatch: buffer argument '{arg_name}' must be a TypedArray, ArrayBuffer, or StructArray"
-            ),
-        ));
-    };
-
+) -> Result<(TempGpuBuf, u32), RuntimeError> {
     // 1. TypedArray
     if let Some(view) = scope.typed_array_view(obj)? {
-        let elem_bytes = match view.kind {
-            TypedArrayKind::Int8 | TypedArrayKind::Uint8 | TypedArrayKind::Uint8Clamped => 1,
-            TypedArrayKind::Int16 | TypedArrayKind::Uint16 => 2,
-            TypedArrayKind::Int32 | TypedArrayKind::Uint32 | TypedArrayKind::Float32 => 4,
-            TypedArrayKind::Float64 | TypedArrayKind::BigInt64 | TypedArrayKind::BigUint64 => 8,
-            #[allow(unreachable_patterns)]
-            _ => 4,
-        };
+        let elem_bytes = typed_array_elem_bytes(view.kind);
         let len_elems = view.length.unwrap_or(0);
         let byte_len = len_elems * elem_bytes;
         let byte_offset = view.byte_offset;
-        let bytes = scope.with_array_buffer_bytes(&view.buffer, |all| {
-            all.get(byte_offset..byte_offset + byte_len)
-                .unwrap_or(&[])
-                .to_vec()
-        })?;
-        let elem_count = (byte_len as u32) / elem_size.max(1);
-        return Ok(BufferArg {
-            name: arg_name.to_owned(),
-            bytes,
-            elem_count,
+        let alloc_size = byte_len.max(4) as u64;
+        let mut raw = njvm_gpu_buf_t::default();
+        let rc = unsafe { njvm_gpu_buf_alloc(alloc_size, &raw mut raw) };
+        if rc != NJVM_GPU_OK {
+            return Err(js_throw(
+                scope,
+                &format!(
+                    "gpu.dispatch: GPU buffer allocation failed for '{arg_name}' ({rc}: {})",
+                    gpu_err_str(rc)
+                ),
+            ));
+        }
+        let mut temp = TempGpuBuf {
+            raw,
+            byte_len,
             mutable,
-            backing: BufferBacking::TypedArray {
-                buffer: view.buffer,
+            backing: HostBufferBacking::TypedArray {
+                buffer: view.buffer.clone(),
                 byte_offset,
                 byte_len,
             },
-        });
+        };
+        if byte_len > 0 {
+            let upload_rc = scope.with_array_buffer_bytes(&view.buffer, |all| {
+                let slice = all.get(byte_offset..byte_offset + byte_len).unwrap_or(&[]);
+                if slice.is_empty() {
+                    NJVM_GPU_OK
+                } else {
+                    unsafe {
+                        njvm_gpu_buf_upload(
+                            &raw mut temp.raw,
+                            slice.as_ptr().cast::<c_void>(),
+                            slice.len() as u64,
+                            0,
+                        )
+                    }
+                }
+            })?;
+            if upload_rc != NJVM_GPU_OK {
+                return Err(js_throw(
+                    scope,
+                    &format!(
+                        "gpu.dispatch: H2D upload failed for '{arg_name}' ({upload_rc}: {})",
+                        gpu_err_str(upload_rc)
+                    ),
+                ));
+            }
+        }
+        let elem_count = (byte_len as u32) / elem_size.max(1);
+        return Ok((temp, elem_count));
     }
 
     // 2. ArrayBuffer
     if let Some(byte_len) = scope.array_buffer_len(obj)? {
-        let bytes = scope.with_array_buffer_bytes(obj, |all| all.to_vec())?;
-        let elem_count = (byte_len as u32) / elem_size.max(1);
-        return Ok(BufferArg {
-            name: arg_name.to_owned(),
-            bytes,
-            elem_count,
+        let alloc_size = byte_len.max(4) as u64;
+        let mut raw = njvm_gpu_buf_t::default();
+        let rc = unsafe { njvm_gpu_buf_alloc(alloc_size, &raw mut raw) };
+        if rc != NJVM_GPU_OK {
+            return Err(js_throw(
+                scope,
+                &format!(
+                    "gpu.dispatch: GPU buffer allocation failed for '{arg_name}' ({rc}: {})",
+                    gpu_err_str(rc)
+                ),
+            ));
+        }
+        let mut temp = TempGpuBuf {
+            raw,
+            byte_len,
             mutable,
-            backing: BufferBacking::ArrayBuffer {
+            backing: HostBufferBacking::ArrayBuffer {
                 buffer: obj.clone(),
                 byte_len,
             },
-        });
-    }
-
-    // 3. StructArray (from tachyon:unsafe allocArray<T>(n)) via tachyonUnsafe.addrOf + length
-    let global = scope.global_object()?;
-    let unsafe_val = get_prop_str(scope, &global, "tachyonUnsafe")?;
-    if let Some(uobj) = unsafe_val.as_object() {
-        let length_val = get_prop_str(scope, obj, "length")?;
-        if let Some(n) = length_val.as_number() {
-            let addr_fn = get_prop_str(scope, uobj, "addrOf")?;
-            let read_u8 = get_prop_str(scope, uobj, "readU8")?;
-            if let (Some(addr_obj), Some(read_obj)) = (addr_fn.as_object(), read_u8.as_object())
-                && let (Some(addr_fn_c), Some(read_fn_c)) =
-                    (scope.as_callable(addr_obj)?, scope.as_callable(read_obj)?)
-            {
-                let addr_val =
-                    scope.call(&addr_fn_c, unsafe_val.clone(), std::slice::from_ref(val))?;
-                let byte_len = (n as usize) * (elem_size as usize);
-                let mut bytes = Vec::with_capacity(byte_len);
-                for off in 0..byte_len {
-                    let b = scope.call(
-                        &read_fn_c,
-                        unsafe_val.clone(),
-                        &[addr_val.clone(), Value::number(off as f64)],
-                    )?;
-                    bytes.push(b.as_number().unwrap_or(0.0) as u8);
-                }
-                return Ok(BufferArg {
-                    name: arg_name.to_owned(),
-                    bytes,
-                    elem_count: n as u32,
-                    mutable,
-                    backing: BufferBacking::StructArray {
-                        obj: obj.clone(),
-                        byte_len,
-                    },
-                });
+        };
+        if byte_len > 0 {
+            let upload_rc = scope.with_array_buffer_bytes(obj, |all| unsafe {
+                njvm_gpu_buf_upload(
+                    &raw mut temp.raw,
+                    all.as_ptr().cast::<c_void>(),
+                    all.len() as u64,
+                    0,
+                )
+            })?;
+            if upload_rc != NJVM_GPU_OK {
+                return Err(js_throw(
+                    scope,
+                    &format!(
+                        "gpu.dispatch: H2D upload failed for '{arg_name}' ({upload_rc}: {})",
+                        gpu_err_str(upload_rc)
+                    ),
+                ));
             }
         }
+        let elem_count = (byte_len as u32) / elem_size.max(1);
+        return Ok((temp, elem_count));
     }
 
-    Err(js_throw(
+    // 3. StructArray (from tachyon:unsafe allocArray<T>(n) / castArray<T>(ptr, n))
+    if let Some((ptr, byte_len, _elem_len)) =
+        inspect_struct_array(scope, val, obj, Some(elem_size))?
+    {
+        let alloc_size = byte_len.max(4) as u64;
+        let mut raw = njvm_gpu_buf_t::default();
+        let rc = unsafe { njvm_gpu_buf_alloc(alloc_size, &raw mut raw) };
+        if rc != NJVM_GPU_OK {
+            return Err(js_throw(
+                scope,
+                &format!(
+                    "gpu.dispatch: GPU buffer allocation failed for '{arg_name}' ({rc}: {})",
+                    gpu_err_str(rc)
+                ),
+            ));
+        }
+        let mut temp = TempGpuBuf {
+            raw,
+            byte_len,
+            mutable,
+            backing: HostBufferBacking::StructArray { ptr, byte_len },
+        };
+        if byte_len > 0 {
+            let upload_rc = unsafe {
+                njvm_gpu_buf_upload(&raw mut temp.raw, ptr.cast::<c_void>(), byte_len as u64, 0)
+            };
+            if upload_rc != NJVM_GPU_OK {
+                return Err(js_throw(
+                    scope,
+                    &format!(
+                        "gpu.dispatch: H2D upload failed for '{arg_name}' ({upload_rc}: {})",
+                        gpu_err_str(upload_rc)
+                    ),
+                ));
+            }
+        }
+        let elem_count = (byte_len as u32) / elem_size.max(1);
+        return Ok((temp, elem_count));
+    }
+
+    Err(js_type_error(
         scope,
         &format!(
-            "gpu.dispatch: argument '{arg_name}' is not a valid TypedArray, ArrayBuffer, or StructArray"
+            "gpu.dispatch: buffer argument '{arg_name}' must be a GpuBuffer, TypedArray, ArrayBuffer, or StructArray"
         ),
     ))
 }
 
-fn write_js_buffer(scope: &mut Scope<'_>, b: &BufferArg) -> Result<(), RuntimeError> {
-    if !b.mutable {
+/// Copies a mutable temporary GPU buffer back to its JS host array (D2H).
+fn download_temp_buffer(scope: &mut Scope<'_>, temp: &TempGpuBuf) -> Result<(), RuntimeError> {
+    if !temp.mutable || temp.byte_len == 0 {
         return Ok(());
     }
-    match &b.backing {
-        BufferBacking::TypedArray {
+    match &temp.backing {
+        HostBufferBacking::TypedArray {
             buffer,
             byte_offset,
             byte_len,
         } => {
-            let len = (*byte_len).min(b.bytes.len());
-            scope.write_array_buffer(buffer, *byte_offset, &b.bytes[..len])?;
+            let mut host = vec![0u8; *byte_len];
+            let rc = unsafe {
+                njvm_gpu_buf_download(
+                    &raw const temp.raw,
+                    host.as_mut_ptr().cast::<c_void>(),
+                    *byte_len as u64,
+                    0,
+                )
+            };
+            if rc != NJVM_GPU_OK {
+                return Err(js_throw(
+                    scope,
+                    &format!(
+                        "gpu.dispatch: D2H download failed ({rc}: {})",
+                        gpu_err_str(rc)
+                    ),
+                ));
+            }
+            scope.write_array_buffer(buffer, *byte_offset, &host)?;
         }
-        BufferBacking::ArrayBuffer { buffer, byte_len } => {
-            let len = (*byte_len).min(b.bytes.len());
-            scope.write_array_buffer(buffer, 0, &b.bytes[..len])?;
+        HostBufferBacking::ArrayBuffer { buffer, byte_len } => {
+            let mut host = vec![0u8; *byte_len];
+            let rc = unsafe {
+                njvm_gpu_buf_download(
+                    &raw const temp.raw,
+                    host.as_mut_ptr().cast::<c_void>(),
+                    *byte_len as u64,
+                    0,
+                )
+            };
+            if rc != NJVM_GPU_OK {
+                return Err(js_throw(
+                    scope,
+                    &format!(
+                        "gpu.dispatch: D2H download failed ({rc}: {})",
+                        gpu_err_str(rc)
+                    ),
+                ));
+            }
+            scope.write_array_buffer(buffer, 0, &host)?;
         }
-        BufferBacking::StructArray { obj, byte_len } => {
-            let global = scope.global_object()?;
-            let unsafe_val = get_prop_str(scope, &global, "tachyonUnsafe")?;
-            if let Some(uobj) = unsafe_val.as_object() {
-                let addr_fn = get_prop_str(scope, uobj, "addrOf")?;
-                let write_u8 = get_prop_str(scope, uobj, "writeU8")?;
-                if let (Some(addr_obj), Some(write_obj)) =
-                    (addr_fn.as_object(), write_u8.as_object())
-                    && let (Some(addr_fn_c), Some(write_fn_c)) =
-                        (scope.as_callable(addr_obj)?, scope.as_callable(write_obj)?)
-                {
-                    let obj_val = Value::Object(obj.clone());
-                    let addr_val = scope.call(&addr_fn_c, unsafe_val.clone(), &[obj_val])?;
-                    let len = (*byte_len).min(b.bytes.len());
-                    for (off, &byte) in b.bytes[..len].iter().enumerate() {
-                        scope.call(
-                            &write_fn_c,
-                            unsafe_val.clone(),
-                            &[
-                                addr_val.clone(),
-                                Value::number(off as f64),
-                                Value::number(f64::from(byte)),
-                            ],
-                        )?;
-                    }
-                }
+        HostBufferBacking::StructArray { ptr, byte_len } => {
+            let rc = unsafe {
+                njvm_gpu_buf_download(
+                    &raw const temp.raw,
+                    ptr.cast::<c_void>(),
+                    *byte_len as u64,
+                    0,
+                )
+            };
+            if rc != NJVM_GPU_OK {
+                return Err(js_throw(
+                    scope,
+                    &format!(
+                        "gpu.dispatch: D2H download failed ({rc}: {})",
+                        gpu_err_str(rc)
+                    ),
+                ));
             }
         }
     }
     Ok(())
+}
+
+/// Uploads a JS host array (`TypedArray`, `ArrayBuffer`, or `StructArray`) into `handle` at `dst_offset`.
+fn upload_js_source_to_gpu_buf(
+    scope: &mut Scope<'_>,
+    handle: &GpuBufferHandle,
+    src_val: &Value,
+    dst_offset: usize,
+) -> Result<(), RuntimeError> {
+    let Some(obj) = src_val.as_object() else {
+        return Err(js_type_error(
+            scope,
+            "GpuBuffer.upload: source must be a TypedArray, ArrayBuffer, or StructArray",
+        ));
+    };
+    if let Some(view) = scope.typed_array_view(obj)? {
+        let elem_bytes = typed_array_elem_bytes(view.kind);
+        let byte_len = view.length.unwrap_or(0) * elem_bytes;
+        let byte_offset = view.byte_offset;
+        let res = scope.with_array_buffer_bytes(&view.buffer, |all| {
+            let slice = all.get(byte_offset..byte_offset + byte_len).unwrap_or(&[]);
+            handle.upload_slice(slice, dst_offset)
+        })?;
+        return res.map_err(|e| js_throw(scope, &e));
+    }
+    if scope.array_buffer_len(obj)?.is_some() {
+        let res = scope.with_array_buffer_bytes(obj, |all| handle.upload_slice(all, dst_offset))?;
+        return res.map_err(|e| js_throw(scope, &e));
+    }
+    if let Some((ptr, byte_len, _)) = inspect_struct_array(scope, src_val, obj, None)? {
+        return unsafe { handle.upload_raw_ptr(ptr, byte_len, dst_offset) }
+            .map_err(|e| js_throw(scope, &e));
+    }
+    Err(js_type_error(
+        scope,
+        "GpuBuffer.upload: source must be a TypedArray, ArrayBuffer, or StructArray",
+    ))
+}
+
+/// Allocates a new `GpuBuffer` JS object from a `byteLength` or host array (`TypedArray`,
+/// `ArrayBuffer`, `StructArray`).
+fn construct_gpu_buffer(
+    scope: &mut Scope<'_>,
+    proto: &ObjectRef,
+    arg: &Value,
+    allow_number: bool,
+) -> Result<Value, RuntimeError> {
+    let handle = if allow_number && let Some(n) = arg.as_number() {
+        if !n.is_finite() || n <= 0.0 {
+            return Err(js_range_error(
+                scope,
+                "GpuBuffer: byteLength must be a positive finite number",
+            ));
+        }
+        let byte_len = n as usize;
+        GpuBufferHandle::alloc_zeroed(byte_len, byte_len).map_err(|e| js_throw(scope, &e))?
+    } else if let Some(obj) = arg.as_object() {
+        if let Some(view) = scope.typed_array_view(obj)? {
+            let elem_bytes = typed_array_elem_bytes(view.kind);
+            let elem_len = view.length.unwrap_or(0);
+            let byte_len = elem_len * elem_bytes;
+            let byte_offset = view.byte_offset;
+            scope
+                .with_array_buffer_bytes(&view.buffer, |all| {
+                    let slice = all.get(byte_offset..byte_offset + byte_len).unwrap_or(&[]);
+                    GpuBufferHandle::alloc_and_upload(slice, elem_len)
+                })?
+                .map_err(|e| js_throw(scope, &e))?
+        } else if scope.array_buffer_len(obj)?.is_some() {
+            scope
+                .with_array_buffer_bytes(obj, |all| {
+                    GpuBufferHandle::alloc_and_upload(all, all.len())
+                })?
+                .map_err(|e| js_throw(scope, &e))?
+        } else if let Some((ptr, byte_len, elem_len)) = inspect_struct_array(scope, arg, obj, None)?
+        {
+            let h = GpuBufferHandle::alloc_zeroed(byte_len, elem_len)
+                .map_err(|e| js_throw(scope, &e))?;
+            unsafe { h.upload_raw_ptr(ptr, byte_len, 0) }.map_err(|e| js_throw(scope, &e))?;
+            h
+        } else {
+            return Err(js_type_error(
+                scope,
+                "GpuBuffer: expected byteLength, TypedArray, ArrayBuffer, or StructArray",
+            ));
+        }
+    } else {
+        return Err(js_type_error(
+            scope,
+            "GpuBuffer: expected byteLength, TypedArray, ArrayBuffer, or StructArray",
+        ));
+    };
+
+    let (byte_len, elem_len, device_addr) = {
+        let inner = handle.inner.borrow();
+        (inner.byte_len, inner.elem_len, inner.raw.device_addr)
+    };
+    let js_obj = scope.new_host_object(handle, Some(proto))?;
+    set_data_prop(scope, &js_obj, "byteLength", Value::number(byte_len as f64))?;
+    set_data_prop(scope, &js_obj, "length", Value::number(elem_len as f64))?;
+    set_data_prop(
+        scope,
+        &js_obj,
+        "deviceAddr",
+        Value::number(device_addr as f64),
+    )?;
+    set_data_prop(scope, &js_obj, "freed", Value::Bool(false))?;
+    Ok(Value::Object(js_obj))
+}
+
+fn parse_scalar_i64(val: &Value) -> i64 {
+    match val {
+        Value::Int(i) => i64::from(*i),
+        Value::Float(f) => *f as i64,
+        Value::BigInt(bi) => bi
+            .to_string_radix(10)
+            .ok()
+            .and_then(|s| s.parse::<i64>().ok())
+            .unwrap_or_else(|| bi.to_f64() as i64),
+        _ => 0,
+    }
+}
+
+fn parse_scalar_u64(val: &Value) -> u64 {
+    match val {
+        Value::Int(i) => *i as u64,
+        Value::Float(f) => *f as u64,
+        Value::BigInt(bi) => bi
+            .to_string_radix(10)
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or_else(|| bi.to_f64() as u64),
+        _ => 0,
+    }
+}
+
+fn install_gpu_buffer_class(ctx: &mut impl Js) -> Result<ObjectRef, RuntimeError> {
+    let proto = ctx.new_object()?;
+
+    // GpuBuffer.prototype.upload(src, dstOffset = 0) / .write(...)
+    let upload_fn = ctx.new_function(
+        FunctionOptions::new("upload").length(1),
+        |scope: &mut Scope<'_>| -> Result<Value, RuntimeError> {
+            let Some(handle) = scope.this_host_data::<GpuBufferHandle>()? else {
+                return Err(js_type_error(scope, "GpuBuffer.upload: invalid receiver"));
+            };
+            let src = scope.arg(0);
+            let dst_offset = if scope.argc() > 1 {
+                let off = scope.arg(1).as_number().unwrap_or(0.0);
+                if !off.is_finite() || off < 0.0 {
+                    return Err(js_range_error(
+                        scope,
+                        "GpuBuffer.upload: dstOffset must be >= 0",
+                    ));
+                }
+                off as usize
+            } else {
+                0
+            };
+            upload_js_source_to_gpu_buf(scope, &handle, &src, dst_offset)?;
+            Ok(Value::Undefined)
+        },
+    )?;
+    set_data_prop(
+        ctx,
+        &proto,
+        "upload",
+        Value::Object(upload_fn.as_object().clone()),
+    )?;
+    set_data_prop(ctx, &proto, "write", Value::Object(upload_fn.into_object()))?;
+
+    // GpuBuffer.prototype.download(dst?, srcOffset = 0) / .read(...)
+    let download_fn = ctx.new_function(
+        FunctionOptions::new("download").length(0),
+        |scope: &mut Scope<'_>| -> Result<Value, RuntimeError> {
+            let Some(handle) = scope.this_host_data::<GpuBufferHandle>()? else {
+                return Err(js_type_error(scope, "GpuBuffer.download: invalid receiver"));
+            };
+            let dst_val = if scope.argc() > 0 {
+                scope.arg(0)
+            } else {
+                Value::Undefined
+            };
+            let src_offset = if scope.argc() > 1 {
+                let off = scope.arg(1).as_number().unwrap_or(0.0);
+                if !off.is_finite() || off < 0.0 {
+                    return Err(js_range_error(
+                        scope,
+                        "GpuBuffer.download: srcOffset must be >= 0",
+                    ));
+                }
+                off as usize
+            } else {
+                0
+            };
+
+            if matches!(dst_val, Value::Undefined | Value::Null) {
+                let (_, total_len) = handle.device_info().map_err(|e| js_throw(scope, &e))?;
+                if src_offset > total_len {
+                    return Err(js_range_error(
+                        scope,
+                        "GpuBuffer.download: srcOffset exceeds buffer byteLength",
+                    ));
+                }
+                let bytes = handle
+                    .download_to_vec(src_offset, total_len - src_offset)
+                    .map_err(|e| js_throw(scope, &e))?;
+                let ab = scope.new_array_buffer(&bytes)?;
+                let u8arr =
+                    scope.new_typed_array(TypedArrayKind::Uint8, &ab, 0, Some(bytes.len()))?;
+                return Ok(Value::Object(u8arr));
+            }
+
+            let Some(dst_obj) = dst_val.as_object() else {
+                return Err(js_type_error(
+                    scope,
+                    "GpuBuffer.download: destination must be a TypedArray, ArrayBuffer, or StructArray",
+                ));
+            };
+
+            if let Some(view) = scope.typed_array_view(dst_obj)? {
+                let elem_bytes = typed_array_elem_bytes(view.kind);
+                let byte_len = view.length.unwrap_or(0) * elem_bytes;
+                let bytes = handle
+                    .download_to_vec(src_offset, byte_len)
+                    .map_err(|e| js_throw(scope, &e))?;
+                scope.write_array_buffer(&view.buffer, view.byte_offset, &bytes)?;
+                return Ok(dst_val);
+            }
+            if let Some(byte_len) = scope.array_buffer_len(dst_obj)? {
+                let bytes = handle
+                    .download_to_vec(src_offset, byte_len)
+                    .map_err(|e| js_throw(scope, &e))?;
+                scope.write_array_buffer(dst_obj, 0, &bytes)?;
+                return Ok(dst_val);
+            }
+            if let Some((ptr, byte_len, _)) =
+                inspect_struct_array(scope, &dst_val, dst_obj, None)?
+            {
+                unsafe { handle.download_raw_ptr(ptr, byte_len, src_offset) }
+                    .map_err(|e| js_throw(scope, &e))?;
+                return Ok(dst_val);
+            }
+            Err(js_type_error(
+                scope,
+                "GpuBuffer.download: destination must be a TypedArray, ArrayBuffer, or StructArray",
+            ))
+        },
+    )?;
+    set_data_prop(
+        ctx,
+        &proto,
+        "download",
+        Value::Object(download_fn.as_object().clone()),
+    )?;
+    set_data_prop(
+        ctx,
+        &proto,
+        "read",
+        Value::Object(download_fn.into_object()),
+    )?;
+
+    // GpuBuffer.prototype.free() / .destroy()
+    let free_fn = ctx.new_function(
+        FunctionOptions::new("free").length(0),
+        |scope: &mut Scope<'_>| -> Result<Value, RuntimeError> {
+            let Some(handle) = scope.this_host_data::<GpuBufferHandle>()? else {
+                return Err(js_type_error(scope, "GpuBuffer.free: invalid receiver"));
+            };
+            handle.free_now();
+            if let Value::Object(this_obj) = scope.this() {
+                set_data_prop(scope, &this_obj, "byteLength", Value::Int(0))?;
+                set_data_prop(scope, &this_obj, "length", Value::Int(0))?;
+                set_data_prop(scope, &this_obj, "deviceAddr", Value::Int(0))?;
+                set_data_prop(scope, &this_obj, "freed", Value::Bool(true))?;
+            }
+            Ok(Value::Undefined)
+        },
+    )?;
+    set_data_prop(
+        ctx,
+        &proto,
+        "free",
+        Value::Object(free_fn.as_object().clone()),
+    )?;
+    set_data_prop(ctx, &proto, "destroy", Value::Object(free_fn.into_object()))?;
+
+    // Constructor: new GpuBuffer(byteLength | TypedArray | ArrayBuffer | StructArray)
+    let ctor_fn = ctx.new_function(
+        FunctionOptions::new("GpuBuffer")
+            .length(1)
+            .constructor()
+            .data(vec![Value::Object(proto.clone())]),
+        |scope: &mut Scope<'_>| -> Result<Value, RuntimeError> {
+            let proto_val = scope.data(0);
+            let Some(proto_obj) = proto_val.as_object() else {
+                return Err(js_throw(scope, "GpuBuffer prototype missing"));
+            };
+            let arg = scope.arg(0);
+            construct_gpu_buffer(scope, proto_obj, &arg, true)
+        },
+    )?;
+    let ctor_obj = ctor_fn.into_object();
+
+    // Link prototype <-> constructor so `buf instanceof GpuBuffer` works
+    set_data_prop(ctx, &ctor_obj, "prototype", Value::Object(proto.clone()))?;
+    set_data_prop(ctx, &proto, "constructor", Value::Object(ctor_obj.clone()))?;
+
+    // GpuBuffer.alloc(byteLength)
+    let alloc_fn = ctx.new_function(
+        FunctionOptions::new("alloc")
+            .length(1)
+            .data(vec![Value::Object(proto.clone())]),
+        |scope: &mut Scope<'_>| -> Result<Value, RuntimeError> {
+            let proto_val = scope.data(0);
+            let Some(proto_obj) = proto_val.as_object() else {
+                return Err(js_throw(scope, "GpuBuffer prototype missing"));
+            };
+            let arg = scope.arg(0);
+            if arg.as_number().is_none() {
+                return Err(js_type_error(
+                    scope,
+                    "GpuBuffer.alloc: byteLength must be a number",
+                ));
+            }
+            construct_gpu_buffer(scope, proto_obj, &arg, true)
+        },
+    )?;
+    set_data_prop(
+        ctx,
+        &ctor_obj,
+        "alloc",
+        Value::Object(alloc_fn.into_object()),
+    )?;
+
+    // GpuBuffer.from(TypedArray | ArrayBuffer | StructArray)
+    let from_fn = ctx.new_function(
+        FunctionOptions::new("from")
+            .length(1)
+            .data(vec![Value::Object(proto)]),
+        |scope: &mut Scope<'_>| -> Result<Value, RuntimeError> {
+            let proto_val = scope.data(0);
+            let Some(proto_obj) = proto_val.as_object() else {
+                return Err(js_throw(scope, "GpuBuffer prototype missing"));
+            };
+            let arg = scope.arg(0);
+            construct_gpu_buffer(scope, proto_obj, &arg, false)
+        },
+    )?;
+    set_data_prop(ctx, &ctor_obj, "from", Value::Object(from_fn.into_object()))?;
+
+    Ok(ctor_obj)
 }
 
 /// Installs the `"tachyon:gpu"` built-in module and `globalThis.tachyonGpu` on `runtime`.
@@ -633,6 +1306,14 @@ pub fn install_gpu_module(runtime: &Runtime) -> Result<GpuRuntime, RuntimeError>
     let gpu_rt = GpuRuntime::new();
     let mut ctx = runtime.context();
     let root_obj = ctx.new_object()?;
+
+    let gpu_buffer_ctor = install_gpu_buffer_class(&mut ctx)?;
+    set_data_prop(
+        &mut ctx,
+        &root_obj,
+        "GpuBuffer",
+        Value::Object(gpu_buffer_ctor.clone()),
+    )?;
 
     // gpu._registerModule(source)
     let rt_reg = gpu_rt.clone();
@@ -647,6 +1328,7 @@ pub fn install_gpu_module(runtime: &Runtime) -> Result<GpuRuntime, RuntimeError>
             let mod_obj = scope.new_object()?;
             let rt_k = rt_reg.clone();
             let src_rc = Rc::new(source);
+
             let kernel_fn = scope.new_function(
                 FunctionOptions::new("kernel").length(3),
                 move |scope: &mut Scope<'_>| -> Result<Value, RuntimeError> {
@@ -662,55 +1344,15 @@ pub fn install_gpu_module(runtime: &Runtime) -> Result<GpuRuntime, RuntimeError>
                         Vec::new()
                     };
                     let kobj = scope.new_object()?;
-                    set_data_prop(scope, &kobj, "name", Value::String(JsString::try_from_utf8(&kname)?))?;
+                    set_data_prop(
+                        scope,
+                        &kobj,
+                        "name",
+                        Value::String(JsString::try_from_utf8(&kname)?),
+                    )?;
                     set_data_prop(scope, &kobj, "workgroupSize", wg_val)?;
 
-                    // kernel.toSpirv()
-                    let rt_spv = rt_k.clone();
-                    let src_spv = Rc::clone(&src_rc);
-                    let name_spv = kname.clone();
-                    let to_spirv_fn = scope.new_function(
-                        FunctionOptions::new("toSpirv").length(0),
-                        move |scope: &mut Scope<'_>| -> Result<Value, RuntimeError> {
-                            let cached = rt_spv
-                                .get_or_compile(&src_spv, &name_spv)
-                                .map_err(|e| js_throw(scope, &e))?;
-                            let ab = scope.new_array_buffer(&cached.spirv)?;
-                            let ta = scope.new_typed_array(
-                                tachyon::engine::api::core::TypedArrayKind::Uint8,
-                                &ab,
-                                0,
-                                Some(cached.spirv.len()),
-                            )?;
-                            Ok(Value::Object(ta))
-                        },
-                    )?;
-                    set_data_prop(scope, &kobj, "toSpirv", Value::Object(to_spirv_fn.into_object()))?;
-
-                    // kernel.toMetal()
-                    let rt_msl = rt_k.clone();
-                    let src_msl = Rc::clone(&src_rc);
-                    let name_msl = kname.clone();
-                    let to_metal_fn = scope.new_function(
-                        FunctionOptions::new("toMetal").length(0),
-                        move |scope: &mut Scope<'_>| -> Result<Value, RuntimeError> {
-                            let cached = rt_msl
-                                .get_or_compile(&src_msl, &name_msl)
-                                .map_err(|e| js_throw(scope, &e))?;
-                            match cached.metal {
-                                Some(msl) => Ok(Value::String(JsString::try_from_utf8(&msl)?)),
-                                None => Err(js_throw(
-                                    scope,
-                                    &cached
-                                        .metal_error
-                                        .unwrap_or_else(|| "Metal MSL unavailable".to_owned()),
-                                )),
-                            }
-                        },
-                    )?;
-                    set_data_prop(scope, &kobj, "toMetal", Value::Object(to_metal_fn.into_object()))?;
-
-                    // kernel.dispatch(grid, ...args)
+                    // kernel.dispatch(grid, ...args) -> in-process njvm-gpu-rt dispatch
                     let rt_disp = rt_k.clone();
                     let src_disp = Rc::clone(&src_rc);
                     let name_disp = kname.clone();
@@ -734,25 +1376,33 @@ pub fn install_gpu_module(runtime: &Runtime) -> Result<GpuRuntime, RuntimeError>
                             let cached = rt_disp
                                 .get_or_compile(&src_disp, &name_disp)
                                 .map_err(|e| js_throw(scope, &e))?;
-                            let runner = rt_disp
-                                .resolve_vk_runner()
-                                .map_err(|e| js_throw(scope, &e))?;
 
-                            let mut buffers = Vec::new();
-                            let mut dispatch_args = Vec::new();
+                            let mut temp_buffers: Vec<TempGpuBuf> = Vec::new();
+                            let mut dispatch_args: Vec<DispatchArg> =
+                                Vec::with_capacity(params_rc.len());
+
                             for (i, p) in params_rc.iter().enumerate() {
                                 let val = scope.arg(1 + i);
                                 match &p.kind {
                                     ParamMetaKind::Scalar(tag) => {
-                                        let n = val.as_number().unwrap_or(0.0);
                                         let s = match tag.as_str() {
-                                            "i8" | "i16" | "i32" => ScalarDispatchArg::I32(n as i32),
-                                            "u8" | "u16" | "u32" => ScalarDispatchArg::U32(n as u32),
-                                            "bool" => ScalarDispatchArg::U32(u32::from(val.to_boolean())),
-                                            "i64" => ScalarDispatchArg::I64(n as i64),
-                                            "u64" => ScalarDispatchArg::U64(n as u64),
-                                            "f64" => ScalarDispatchArg::F64(n),
-                                            _ => ScalarDispatchArg::F32(n as f32),
+                                            "i8" | "i16" | "i32" => ScalarDispatchArg::I32(
+                                                val.as_number().unwrap_or(0.0) as i32,
+                                            ),
+                                            "u8" | "u16" | "u32" => ScalarDispatchArg::U32(
+                                                val.as_number().unwrap_or(0.0) as u32,
+                                            ),
+                                            "bool" => {
+                                                ScalarDispatchArg::U32(u32::from(val.to_boolean()))
+                                            }
+                                            "i64" => ScalarDispatchArg::I64(parse_scalar_i64(&val)),
+                                            "u64" => ScalarDispatchArg::U64(parse_scalar_u64(&val)),
+                                            "f64" => {
+                                                ScalarDispatchArg::F64(val.as_number().unwrap_or(0.0))
+                                            }
+                                            _ => ScalarDispatchArg::F32(
+                                                val.as_number().unwrap_or(0.0) as f32,
+                                            ),
                                         };
                                         dispatch_args.push(DispatchArg::Scalar(s));
                                     }
@@ -761,32 +1411,76 @@ pub fn install_gpu_module(runtime: &Runtime) -> Result<GpuRuntime, RuntimeError>
                                         elem_size,
                                         mutable,
                                     } => {
-                                        let buf = read_js_buffer(
-                                            scope,
-                                            &val,
-                                            *elem_size,
-                                            *mutable,
-                                            &p.name,
-                                        )?;
-                                        let bi = buffers.len();
-                                        buffers.push(buf);
-                                        dispatch_args.push(DispatchArg::Buffer(bi));
+                                        let Some(obj) = val.as_object() else {
+                                            return Err(js_type_error(
+                                                scope,
+                                                &format!(
+                                                    "gpu.dispatch: buffer argument '{}' must be a GpuBuffer, TypedArray, ArrayBuffer, or StructArray",
+                                                    p.name
+                                                ),
+                                            ));
+                                        };
+                                        // Fast path: explicit device-resident GpuBuffer (zero H2D/D2H)
+                                        if let Some(gpu_buf) =
+                                            scope.host_data::<GpuBufferHandle>(obj)?
+                                        {
+                                            let (device_addr, byte_len) = gpu_buf
+                                                .device_info()
+                                                .map_err(|e| js_throw(scope, &e))?;
+                                            let elem_count =
+                                                (byte_len as u32) / (*elem_size).max(1);
+                                            dispatch_args.push(DispatchArg::Buffer {
+                                                device_addr,
+                                                elem_count,
+                                            });
+                                        } else {
+                                            // Host array path: auto H2D before dispatch, auto D2H if mutable
+                                            let (temp, elem_count) = stage_host_buffer_for_dispatch(
+                                                scope,
+                                                &val,
+                                                obj,
+                                                *elem_size,
+                                                *mutable,
+                                                &p.name,
+                                            )?;
+                                            let device_addr = temp.raw.device_addr;
+                                            temp_buffers.push(temp);
+                                            dispatch_args.push(DispatchArg::Buffer {
+                                                device_addr,
+                                                elem_count,
+                                            });
+                                        }
                                     }
                                 }
                             }
 
-                            dispatch_spirv(
-                                &runner,
-                                &cached.spirv,
-                                &name_disp,
-                                grid,
-                                &mut buffers,
-                                &dispatch_args,
-                            )
-                            .map_err(|e| js_throw(scope, &e))?;
+                            let param_bytes = pack_dispatch_params(&dispatch_args);
+                            let rc = unsafe {
+                                njvm_gpu_dispatch(
+                                    cached.desc_ptr,
+                                    grid[0],
+                                    grid[1],
+                                    grid[2],
+                                    if param_bytes.is_empty() {
+                                        std::ptr::null()
+                                    } else {
+                                        param_bytes.as_ptr().cast::<c_void>()
+                                    },
+                                    param_bytes.len() as u32,
+                                )
+                            };
+                            if rc != NJVM_GPU_OK {
+                                return Err(js_throw(
+                                    scope,
+                                    &format!(
+                                        "GPU kernel '{name_disp}' dispatch failed ({rc}: {})",
+                                        gpu_err_str(rc)
+                                    ),
+                                ));
+                            }
 
-                            for b in &buffers {
-                                write_js_buffer(scope, b)?;
+                            for temp in &temp_buffers {
+                                download_temp_buffer(scope, temp)?;
                             }
                             Ok(Value::Undefined)
                         },
@@ -839,32 +1533,40 @@ pub fn install_gpu_module(runtime: &Runtime) -> Result<GpuRuntime, RuntimeError>
         Value::Object(shared_fn.into_object()),
     )?;
 
-    // gpu.info()
-    let rt_info = gpu_rt.clone();
+    // gpu.available() -> boolean
+    let avail_fn = ctx.new_function(
+        FunctionOptions::new("available").length(0),
+        |_scope: &mut Scope<'_>| -> Result<Value, RuntimeError> {
+            Ok(Value::Bool(gpu_available()))
+        },
+    )?;
+    set_data_prop(
+        &mut ctx,
+        &root_obj,
+        "available",
+        Value::Object(avail_fn.into_object()),
+    )?;
+
+    // gpu.info() -> { available: boolean, backend: string }
     let info_fn = ctx.new_function(
         FunctionOptions::new("info").length(0),
-        move |scope: &mut Scope<'_>| -> Result<Value, RuntimeError> {
+        |scope: &mut Scope<'_>| -> Result<Value, RuntimeError> {
             let o = scope.new_object()?;
-            match query_gpu_info(&rt_info) {
-                Ok(txt) => {
-                    set_data_prop(scope, &o, "available", Value::Bool(true))?;
-                    set_data_prop(
-                        scope,
-                        &o,
-                        "devices",
-                        Value::String(JsString::try_from_utf8(&txt)?),
-                    )?;
-                }
-                Err(e) => {
-                    set_data_prop(scope, &o, "available", Value::Bool(false))?;
-                    set_data_prop(
-                        scope,
-                        &o,
-                        "error",
-                        Value::String(JsString::try_from_utf8(&e)?),
-                    )?;
-                }
-            }
+            let avail = gpu_available();
+            let backend = if cfg!(target_os = "macos") {
+                "metal"
+            } else if cfg!(any(target_os = "linux", target_os = "windows")) {
+                "vulkan"
+            } else {
+                "unsupported"
+            };
+            set_data_prop(scope, &o, "available", Value::Bool(avail))?;
+            set_data_prop(
+                scope,
+                &o,
+                "backend",
+                Value::String(JsString::try_from_utf8(backend)?),
+            )?;
             Ok(Value::Object(o))
         },
     )?;
@@ -875,7 +1577,7 @@ pub fn install_gpu_module(runtime: &Runtime) -> Result<GpuRuntime, RuntimeError>
         Value::Object(info_fn.into_object()),
     )?;
 
-    // Sub-namespaces for named imports: { gpu, sync, atomic } from "tachyon:gpu"
+    // Sub-namespaces for named imports: { gpu, GpuBuffer, sync, atomic } from "tachyon:gpu"
     let sync_obj = ctx.new_object()?;
     let atomic_obj = ctx.new_object()?;
     set_data_prop(&mut ctx, &root_obj, "gpu", Value::Object(root_obj.clone()))?;
@@ -902,6 +1604,7 @@ pub fn install_gpu_module(runtime: &Runtime) -> Result<GpuRuntime, RuntimeError>
         vec![
             ("default".to_owned(), Value::Object(root_obj.clone())),
             ("gpu".to_owned(), Value::Object(root_obj)),
+            ("GpuBuffer".to_owned(), Value::Object(gpu_buffer_ctor)),
             ("sync".to_owned(), Value::Object(sync_obj)),
             ("atomic".to_owned(), Value::Object(atomic_obj)),
         ],

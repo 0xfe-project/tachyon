@@ -135,6 +135,7 @@ pub(super) struct ModuleBuilder {
     pub(super) data_syms: Vec<(String, u64)>,
     pub(super) bss_len: u64,
     pub(super) bss_syms: Vec<(String, u64)>,
+    pub(super) extra_sections: Vec<StaticDataInput>,
     /// Index of the indirect call signature for `tachyon_aot_entry_fn`.
     pub(super) aot_entry_sig: u32,
 }
@@ -154,6 +155,7 @@ impl ModuleBuilder {
             data_syms: Vec::new(),
             bss_len: 0,
             bss_syms: Vec::new(),
+            extra_sections: Vec::new(),
             aot_entry_sig: 0,
         };
         b.aot_entry_sig = b.intern_sig(
@@ -198,6 +200,7 @@ impl ModuleBuilder {
         self.module.extern_funcs.push(ExternFunc {
             name: name.to_owned(),
             sig,
+            noreturn: false,
         });
         self.extern_fn_map.insert(name.to_owned(), id);
         id
@@ -286,6 +289,29 @@ impl ModuleBuilder {
         id
     }
 
+    /// Allocates a dedicated PIE-safe `.rodata.__njvm_gpu_<sym>` section (align 8) holding a
+    /// 40-byte `njvm_gpu_desc_t` at offset 0 (`__njvm_gpu_desc_<sym>`) followed inline by the
+    /// single-platform shader blob at offset 40 (`__njvm_gpu_blob_<sym>`).
+    pub(super) fn add_gpu_kernel_section(&mut self, sym_name: &str, bytes: Vec<u8>) -> u32 {
+        let sec_name = format!(".rodata.__njvm_gpu_{sym_name}");
+        let desc_sym = format!("__njvm_gpu_desc_{sym_name}");
+        let blob_sym = format!("__njvm_gpu_blob_{sym_name}");
+        let total_len = bytes.len() as u32;
+        let sec = StaticDataInput::rodata(sec_name, 8, bytes, Some(desc_sym.clone()))
+            .with_symbol(blob_sym, njvm::gpu_embed::NJVM_GPU_DESC_SIZE as u64);
+        self.extra_sections.push(sec);
+        let id = self.module.extern_globals.len() as u32;
+        self.module.extern_globals.push(ExternGlobal {
+            name: desc_sym.clone(),
+            ty: Type::U8,
+            mutable: false,
+            size: total_len,
+            align: 8,
+        });
+        self.extern_global_map.insert(desc_sym, id);
+        id
+    }
+
     /// Builds the `Vec<StaticDataInput>` for `njvm::compile_artifact_with_sections`.
     pub(super) fn build_static_sections(&self) -> Vec<StaticDataInput> {
         let mut sections = Vec::new();
@@ -310,6 +336,7 @@ impl ModuleBuilder {
             }
             sections.push(bss);
         }
+        sections.extend(self.extra_sections.iter().cloned());
         sections
     }
 
@@ -785,33 +812,14 @@ impl ModuleBuilder {
         self.intern_extern_fn("tachyon_rt_free", vec![AbiType::Ptr], AbiType::Void)
     }
 
-    pub(super) fn fn_gpu_register_spirv(&mut self) -> u32 {
-        self.intern_extern_fn(
-            "tachyon_gpu_register_spirv",
-            vec![
-                AbiType::Ptr,
-                AbiType::Ptr,
-                AbiType::U64,
-                AbiType::U32,
-                AbiType::U32,
-                AbiType::U32,
-                AbiType::Ptr,
-                AbiType::U64,
-            ],
-            AbiType::Void,
-        )
+    pub(super) fn fn_gpu_install(&mut self) -> u32 {
+        self.intern_extern_fn("tachyon_gpu_install", vec![AbiType::Ptr], AbiType::Void)
     }
 
-    pub(super) fn fn_gpu_register_metal(&mut self) -> u32 {
+    pub(super) fn fn_gpu_register_desc(&mut self) -> u32 {
         self.intern_extern_fn(
-            "tachyon_gpu_register_metal",
-            vec![
-                AbiType::Ptr,
-                AbiType::Ptr,
-                AbiType::U64,
-                AbiType::Ptr,
-                AbiType::U64,
-            ],
+            "tachyon_gpu_register_desc",
+            vec![AbiType::Ptr, AbiType::Ptr, AbiType::U64, AbiType::Ptr],
             AbiType::Void,
         )
     }
