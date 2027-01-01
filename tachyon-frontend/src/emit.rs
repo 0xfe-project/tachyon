@@ -1,8 +1,12 @@
-//! Single-file TypeScript and classic JSX emission using byte ranges from the parsed tree.
-use super::{Diagnostic, SourceKind};
+//! Single-file TypeScript and classic/automatic JSX emission using byte ranges from the parsed tree.
+use super::{Diagnostic, JsxRuntime, SourceKind};
+use std::cell::Cell;
 use tsrs_ast::{Kind as K, ModifierFlags as M, Node, SourceFile};
 use tsrs_core::P;
 type N = P<Node>;
+const JSX_USED_SINGLE: u8 = 1 << 0;
+const JSX_USED_MULTI: u8 = 1 << 1;
+const JSX_USED_FRAGMENT: u8 = 1 << 2;
 fn pos(n: N) -> usize {
     n.pos().source_offset().unwrap_or_default() as usize
 }
@@ -12,6 +16,8 @@ fn end(n: N) -> usize {
 struct Edits<'a> {
     source: &'a str,
     direct: bool,
+    jsx: &'a JsxRuntime,
+    jsx_usage: &'a Cell<u8>,
     structs: &'a [crate::struct_layout::StructLayout],
     gpu_kernels: &'a [crate::gpu::GpuKernelSpec],
     gpu_shared: &'a [crate::gpu::GpuSharedSpec],
@@ -24,12 +30,16 @@ pub(super) fn javascript(
     _kind: SourceKind,
     file: P<SourceFile>,
     reuse: bool,
+    jsx: &JsxRuntime,
     structs: &[crate::struct_layout::StructLayout],
     gpu_kernels: &[crate::gpu::GpuKernelSpec],
     gpu_shared: &[crate::gpu::GpuSharedSpec],
 ) -> Result<(String, Option<Vec<(u32, u32)>>), Diagnostic> {
+    let jsx_usage = Cell::new(0u8);
     let mut edits = Edits {
         source,
+        jsx,
+        jsx_usage: &jsx_usage,
         structs,
         gpu_kernels,
         gpu_shared,
@@ -81,12 +91,40 @@ pub(super) fn javascript(
         cuts = Some(offsets);
     }
     let mut rendered = edits.render(0, source.len());
+    let mut prelude = String::new();
+    if let JsxRuntime::Automatic { import_source } = jsx {
+        let used = jsx_usage.get();
+        if used != 0 {
+            let mut specs = Vec::new();
+            if used & JSX_USED_SINGLE != 0 {
+                specs.push("jsx as _jsx");
+            }
+            if used & JSX_USED_MULTI != 0 {
+                specs.push("jsxs as _jsxs");
+            }
+            if used & JSX_USED_FRAGMENT != 0 {
+                specs.push("Fragment as _Fragment");
+            }
+            prelude.push_str(&format!(
+                "import {{ {} }} from {import_source:?};
+",
+                specs.join(", ")
+            ));
+        }
+    }
     if !gpu_kernels.is_empty() {
-        let prelude = format!(
+        prelude.push_str(&format!(
             "const __tachyon_gpu_mod = tachyonGpu._registerModule({source:?});
 "
-        );
-        rendered.insert_str(0, &prelude);
+        ));
+    }
+    if !prelude.is_empty() {
+        let insert_at = if rendered.starts_with("#!") {
+            rendered.find('\n').map_or(rendered.len(), |i| i + 1)
+        } else {
+            0
+        };
+        rendered.insert_str(insert_at, &prelude);
     }
     Ok((rendered, cuts))
 }
@@ -116,6 +154,8 @@ impl<'a> Edits<'a> {
             source: self.source,
             changes: vec![],
             direct: false,
+            jsx: self.jsx,
+            jsx_usage: self.jsx_usage,
             structs: self.structs,
             gpu_kernels: self.gpu_kernels,
             gpu_shared: self.gpu_shared,
@@ -920,6 +960,8 @@ impl<'a> Edits<'a> {
                         source: self.source,
                         changes: vec![],
                         direct: false,
+                        jsx: self.jsx,
+                        jsx_usage: self.jsx_usage,
                         structs: self.structs,
                         gpu_kernels: self.gpu_kernels,
                         gpu_shared: self.gpu_shared,
@@ -1022,8 +1064,16 @@ impl<'a> Edits<'a> {
             }
             _ => (None, None, n.as_jsx_fragment().children.nodes()),
         };
+        let automatic = matches!(self.jsx, JsxRuntime::Automatic { .. });
         let tag = tag.map_or_else(
-            || "Fragment".to_owned(),
+            || {
+                if automatic {
+                    self.jsx_usage.set(self.jsx_usage.get() | JSX_USED_FRAGMENT);
+                    "_Fragment".to_owned()
+                } else {
+                    "Fragment".to_owned()
+                }
+            },
             |id| {
                 let key = self.text(id);
                 if !key.contains('.')
@@ -1036,14 +1086,17 @@ impl<'a> Edits<'a> {
                 }
             },
         );
-        let mut props = Vec::new();
+        let mut props: Vec<(Option<String>, String)> = Vec::new();
         if let Some(attrs) = attributes {
             attrs.for_each_child(&mut |a| {
                 if a.kind() == K::JsxSpreadAttribute {
-                    props.push(format!(
-                        "...({})",
-                        self.nested(a.as_jsx_spread_attribute().expression)
-                    ))
+                    props.push((
+                        None,
+                        format!(
+                            "...({})",
+                            self.nested(a.as_jsx_spread_attribute().expression)
+                        ),
+                    ));
                 } else {
                     let attr = a.as_jsx_attribute();
                     let key = self.text(attr.name);
@@ -1058,17 +1111,12 @@ impl<'a> Edits<'a> {
                             _ => self.nested(v),
                         },
                     );
-                    props.push(format!("{key:?}:{value}"))
+                    props.push((Some(key.to_owned()), value));
                 }
                 false
             });
         }
-        let props = if props.is_empty() {
-            "null".to_owned()
-        } else {
-            format!("{{{}}}", props.join(","))
-        };
-        let mut out = format!("h({tag}, {props}");
+        let mut rendered_children = Vec::new();
         for &c in children {
             let child = match c.kind() {
                 K::JsxText => {
@@ -1099,11 +1147,64 @@ impl<'a> Edits<'a> {
                 }
                 _ => self.jsx(c),
             };
-            out.push_str(", ");
-            out.push_str(&child)
+            rendered_children.push(child);
         }
-        out.push(')');
-        out
+        if !automatic {
+            let props = if props.is_empty() {
+                "null".to_owned()
+            } else {
+                let entries: Vec<String> = props
+                    .into_iter()
+                    .map(|(k, v)| match k {
+                        Some(key) => format!("{key:?}:{v}"),
+                        None => v,
+                    })
+                    .collect();
+                format!("{{{}}}", entries.join(","))
+            };
+            let mut out = format!("h({tag}, {props}");
+            for child in rendered_children {
+                out.push_str(", ");
+                out.push_str(&child);
+            }
+            out.push(')');
+            return out;
+        }
+        // Automatic JSX runtime (`jsx` / `jsxs` / `Fragment`).
+        let mut extracted_key: Option<String> = None;
+        let last_key_idx = props.iter().rposition(|(k, _)| k.as_deref() == Some("key"));
+        let has_spread_after_key =
+            last_key_idx.is_some_and(|idx| props[idx + 1..].iter().any(|(k, _)| k.is_none()));
+        let mut prop_entries = Vec::new();
+        for (idx, (k, v)) in props.into_iter().enumerate() {
+            if !has_spread_after_key && k.as_deref() == Some("key") {
+                if Some(idx) == last_key_idx {
+                    extracted_key = Some(v);
+                }
+                continue;
+            }
+            match k {
+                Some(key) => prop_entries.push(format!("{key:?}:{v}")),
+                None => prop_entries.push(v),
+            }
+        }
+        let callee = if rendered_children.len() > 1 {
+            self.jsx_usage.set(self.jsx_usage.get() | JSX_USED_MULTI);
+            prop_entries.push(format!("children:[{}]", rendered_children.join(", ")));
+            "_jsxs"
+        } else {
+            self.jsx_usage.set(self.jsx_usage.get() | JSX_USED_SINGLE);
+            if let Some(child) = rendered_children.into_iter().next() {
+                prop_entries.push(format!("children:{child}"));
+            }
+            "_jsx"
+        };
+        let props_obj = format!("{{{}}}", prop_entries.join(","));
+        if let Some(key_expr) = extracted_key {
+            format!("{callee}({tag}, {props_obj}, {key_expr})")
+        } else {
+            format!("{callee}({tag}, {props_obj})")
+        }
     }
 }
 fn quote(text: &str) -> String {

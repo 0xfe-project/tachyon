@@ -918,10 +918,20 @@ pub fn collect_struct_layouts_checked(
     source: &str,
     file: P<SourceFile>,
 ) -> Result<Vec<StructLayout>, StructLayoutError> {
+    collect_struct_layouts_checked_with_external(source, file, &[])
+}
+
+/// Like `collect_struct_layouts_checked`, but also makes `external` struct layouts
+/// (e.g. imported from other modules) visible for embedded fields and pointer targets.
+pub fn collect_struct_layouts_checked_with_external(
+    source: &str,
+    file: P<SourceFile>,
+    external: &[StructLayout],
+) -> Result<Vec<StructLayout>, StructLayoutError> {
     // Pass 1: discover all annotated struct names so forward/out-of-order references
     // and self-referential `Ptr<Self>` fields resolve cleanly.
     let mut struct_decls = Vec::new();
-    let mut known_names = HashSet::new();
+    let mut known_names: HashSet<String> = external.iter().map(|s| s.name.clone()).collect();
     for &stmt in file.statements().nodes() {
         let is_class = match stmt.kind() {
             K::InterfaceDeclaration => false,
@@ -1034,7 +1044,10 @@ pub fn collect_struct_layouts_checked(
         .enumerate()
         .map(|(i, p)| (p.name.clone(), i))
         .collect();
-    let mut resolved: HashMap<String, StructLayout> = HashMap::new();
+    let mut resolved: HashMap<String, StructLayout> = external
+        .iter()
+        .map(|s| (s.name.clone(), s.clone()))
+        .collect();
     let mut visiting: HashSet<String> = HashSet::new();
 
     fn resolve_one(
@@ -1063,6 +1076,9 @@ pub fn collect_struct_layouts_checked(
             let mut deps = Vec::new();
             fty.collect_embedded_structs(&mut deps);
             for dep in deps {
+                if resolved.contains_key(&dep) {
+                    continue;
+                }
                 let Some(&dep_idx) = pending_map.get(&dep) else {
                     return Err(StructLayoutError {
                         message: format!(

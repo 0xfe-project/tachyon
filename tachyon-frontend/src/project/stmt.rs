@@ -48,16 +48,32 @@ impl Project<'_> {
                 name: id.text().into(),
             })
         };
+        if n.modifier_flags().contains(ModifierFlags::Ambient) {
+            return Statement::EmptyStatement(Box::new(EmptyStatement { span }));
+        }
         match n.kind() {
+            Kind::InterfaceDeclaration
+            | Kind::TypeAliasDeclaration
+            | Kind::IndexSignature
+            | Kind::NotEmittedStatement => {
+                Statement::EmptyStatement(Box::new(EmptyStatement { span }))
+            }
             Kind::ImportDeclaration | Kind::ExportDeclaration | Kind::ExportAssignment => {
                 self.module_stmt(n)
             }
             Kind::VariableStatement | Kind::ClassDeclaration | Kind::FunctionDeclaration
                 if n.modifier_flags().contains(ModifierFlags::Export) =>
             {
-                self.module_stmt(n)
+                if n.kind() == Kind::FunctionDeclaration && n.body().is_none() {
+                    Statement::EmptyStatement(Box::new(EmptyStatement { span }))
+                } else {
+                    self.module_stmt(n)
+                }
             }
             Kind::VariableStatement => Statement::VariableDeclaration(Box::new(self.variable(n))),
+            Kind::FunctionDeclaration if n.body().is_none() => {
+                Statement::EmptyStatement(Box::new(EmptyStatement { span }))
+            }
             Kind::FunctionDeclaration => Statement::FunctionDeclaration(Box::new(self.function(n))),
             Kind::ClassDeclaration => Statement::ClassDeclaration(Box::new(self.class(n))),
             Kind::Block => Statement::BlockStatement(Box::new(self.block(n))),
@@ -335,6 +351,11 @@ impl Project<'_> {
         let mut items = Vec::with_capacity(n.parameters().len());
         let mut rest = None;
         for &p in n.parameters() {
+            if p.name()
+                .is_some_and(|id| id.kind() == Kind::Identifier && id.text() == "this")
+            {
+                continue;
+            }
             let span = self.span(p);
             if p.as_parameter_declaration().dot_dot_dot_token().is_some() {
                 rest = Some(BindingRestElement {

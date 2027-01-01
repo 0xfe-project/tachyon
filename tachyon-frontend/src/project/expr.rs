@@ -198,6 +198,13 @@ impl Project<'_> {
                 }))
             }
             K::CallExpression | K::NewExpression => {
+                if n.kind() == K::CallExpression
+                    && !self.structs.is_empty()
+                    && !n.type_arguments().is_empty()
+                    && let Some(lowered) = self.try_project_unsafe_generic_call(n, span)
+                {
+                    return lowered;
+                }
                 let callee = n.expression().unwrap();
                 if callee.kind() == K::ImportKeyword {
                     let Some(&src) = n.arguments().first() else {
@@ -275,8 +282,488 @@ impl Project<'_> {
                     quasi: self.template_expr(t.template),
                 }))
             }
+            K::JsxElement | K::JsxSelfClosingElement | K::JsxFragment => self.jsx_expr(n),
             _ => E::Unsupported(Box::new(Unsupported { span })),
         }
+    }
+    fn synth_str(&self, span: Span, s: &str) -> Expression {
+        E::StringLiteral(Box::new(StringLiteral {
+            span,
+            value: s.into(),
+            raw: Some(format!("{s:?}").as_str().into()),
+            lone_surrogates: false,
+        }))
+    }
+    fn synth_num(&self, span: Span, v: f64) -> Expression {
+        E::NumericLiteral(Box::new(NumericLiteral {
+            span,
+            value: v,
+            raw: None,
+        }))
+    }
+    fn synth_bool(&self, span: Span, v: bool) -> Expression {
+        E::BooleanLiteral(Box::new(BooleanLiteral { span, value: v }))
+    }
+    fn synth_prop(&self, span: Span, key: &str, value: Expression) -> ObjectPropertyKind {
+        ObjectPropertyKind::ObjectProperty(Box::new(ObjectProperty {
+            span,
+            key: PropertyKey::StaticIdentifier(Box::new(IdentifierName {
+                span,
+                name: key.into(),
+            })),
+            kind: PropertyKind::Init,
+            method: false,
+            shorthand: false,
+            computed: false,
+            value,
+        }))
+    }
+    fn synth_field_type_expr(
+        &self,
+        span: Span,
+        ty: &crate::struct_layout::StructFieldType,
+    ) -> Expression {
+        use crate::struct_layout::StructFieldType as SFT;
+        let scalar = |tag: &str, size: u32, align: u32| {
+            E::ObjectExpression(Box::new(ObjectExpression {
+                span,
+                properties: vec![
+                    self.synth_prop(span, "kind", self.synth_str(span, "scalar")),
+                    self.synth_prop(span, "tag", self.synth_str(span, tag)),
+                    self.synth_prop(span, "size", self.synth_num(span, f64::from(size))),
+                    self.synth_prop(span, "align", self.synth_num(span, f64::from(align))),
+                ],
+            }))
+        };
+        match ty {
+            SFT::I8 => scalar("i8", 1, 1),
+            SFT::U8 => scalar("u8", 1, 1),
+            SFT::I16 => scalar("i16", 2, 2),
+            SFT::U16 => scalar("u16", 2, 2),
+            SFT::I32 => scalar("i32", 4, 4),
+            SFT::U32 => scalar("u32", 4, 4),
+            SFT::I64 => scalar("i64", 8, 8),
+            SFT::U64 => scalar("u64", 8, 8),
+            SFT::F32 => scalar("f32", 4, 4),
+            SFT::F64 => scalar("f64", 8, 8),
+            SFT::Bool => scalar("bool", 1, 1),
+            SFT::Ptr => scalar("ptr", 8, 8),
+            SFT::TypedPtr(target) => E::ObjectExpression(Box::new(ObjectExpression {
+                span,
+                properties: vec![
+                    self.synth_prop(span, "kind", self.synth_str(span, "ptr")),
+                    self.synth_prop(span, "target", self.synth_str(span, target)),
+                    self.synth_prop(span, "size", self.synth_num(span, 8.0)),
+                    self.synth_prop(span, "align", self.synth_num(span, 8.0)),
+                ],
+            })),
+            SFT::FnPtr => scalar("fnptr", 8, 8),
+            SFT::TypedFnPtr(sig) => {
+                let dsl = sig.to_dsl();
+                E::ObjectExpression(Box::new(ObjectExpression {
+                    span,
+                    properties: vec![
+                        self.synth_prop(span, "kind", self.synth_str(span, "fnptr")),
+                        self.synth_prop(span, "sig", self.synth_str(span, &dsl)),
+                        self.synth_prop(span, "size", self.synth_num(span, 8.0)),
+                        self.synth_prop(span, "align", self.synth_num(span, 8.0)),
+                    ],
+                }))
+            }
+            SFT::Struct(name) => {
+                if let Some(sub) = self.structs.iter().find(|s| s.name == *name) {
+                    E::ObjectExpression(Box::new(ObjectExpression {
+                        span,
+                        properties: vec![
+                            self.synth_prop(span, "kind", self.synth_str(span, "struct")),
+                            self.synth_prop(span, "layout", self.synth_layout_expr(span, sub)),
+                        ],
+                    }))
+                } else {
+                    E::ObjectExpression(Box::new(ObjectExpression {
+                        span,
+                        properties: vec![
+                            self.synth_prop(span, "kind", self.synth_str(span, "struct")),
+                            self.synth_prop(span, "name", self.synth_str(span, name)),
+                        ],
+                    }))
+                }
+            }
+            SFT::FixedArray(elem, len) => E::ObjectExpression(Box::new(ObjectExpression {
+                span,
+                properties: vec![
+                    self.synth_prop(span, "kind", self.synth_str(span, "array")),
+                    self.synth_prop(span, "len", self.synth_num(span, f64::from(*len))),
+                    self.synth_prop(span, "elem", self.synth_field_type_expr(span, elem)),
+                ],
+            })),
+        }
+    }
+    fn synth_layout_expr(
+        &self,
+        span: Span,
+        layout: &crate::struct_layout::StructLayout,
+    ) -> Expression {
+        let fields = layout
+            .fields
+            .iter()
+            .map(|f| {
+                ArrayExpressionElement::Expression(E::ObjectExpression(Box::new(
+                    ObjectExpression {
+                        span,
+                        properties: vec![
+                            self.synth_prop(span, "name", self.synth_str(span, &f.name)),
+                            self.synth_prop(
+                                span,
+                                "offset",
+                                self.synth_num(span, f64::from(f.offset)),
+                            ),
+                            self.synth_prop(span, "size", self.synth_num(span, f64::from(f.size))),
+                            self.synth_prop(
+                                span,
+                                "align",
+                                self.synth_num(span, f64::from(f.align)),
+                            ),
+                            self.synth_prop(span, "type", self.synth_str(span, &f.ty.tag_name())),
+                            self.synth_prop(span, "spec", self.synth_field_type_expr(span, &f.ty)),
+                        ],
+                    },
+                )))
+            })
+            .collect();
+        E::ObjectExpression(Box::new(ObjectExpression {
+            span,
+            properties: vec![
+                self.synth_prop(span, "name", self.synth_str(span, &layout.name)),
+                self.synth_prop(span, "size", self.synth_num(span, f64::from(layout.size))),
+                self.synth_prop(span, "align", self.synth_num(span, f64::from(layout.align))),
+                self.synth_prop(span, "packed", self.synth_bool(span, layout.repr.packed)),
+                self.synth_prop(
+                    span,
+                    "fields",
+                    E::ArrayExpression(Box::new(ArrayExpression {
+                        span,
+                        elements: fields,
+                    })),
+                ),
+            ],
+        }))
+    }
+    fn synth_method_call(
+        &self,
+        span: Span,
+        recv: Expression,
+        method: &str,
+        args: Vec<Expression>,
+    ) -> Expression {
+        E::CallExpression(Box::new(CallExpression {
+            span,
+            callee: E::StaticMemberExpression(Box::new(StaticMemberExpression {
+                span,
+                object: recv,
+                property: IdentifierName {
+                    span,
+                    name: method.into(),
+                },
+                optional: false,
+            })),
+            arguments: args.into_iter().map(Argument::Expression).collect(),
+            optional: false,
+        }))
+    }
+    fn try_project_unsafe_generic_call(&self, n: N, span: Span) -> Option<Expression> {
+        use Kind as K;
+        let callee = n.expression()?;
+        if callee.kind() != K::PropertyAccessExpression {
+            return None;
+        }
+        let pa = callee.as_property_access_expression();
+        let recv_name = self.raw(pa.expression).trim();
+        if recv_name != "unsafe" && recv_name != "tachyonUnsafe" {
+            return None;
+        }
+        let method = pa.name.text();
+        let first_ta = *n.type_arguments().first()?;
+        let tname = self.raw(first_ta).trim();
+        let layout = self.structs.iter().find(|s| s.name == tname)?;
+        let args = n.arguments();
+        let recv_expr = || self.expr_node(pa.expression);
+        match method {
+            "sizeof" if args.is_empty() => Some(self.synth_num(span, f64::from(layout.size))),
+            "alignof" if args.is_empty() => Some(self.synth_num(span, f64::from(layout.align))),
+            "offsetof" if args.len() == 1 => {
+                let raw = self.raw(args[0]).trim();
+                let fname = raw.trim_matches(['"', '\'', '`']);
+                let field = layout.field(fname)?;
+                Some(self.synth_num(span, f64::from(field.offset)))
+            }
+            "layout" if args.is_empty() => {
+                let desc = self.synth_layout_expr(span, layout);
+                Some(self.synth_method_call(span, recv_expr(), "_layout", vec![desc]))
+            }
+            "alloc" if args.is_empty() => Some(self.synth_method_call(
+                span,
+                recv_expr(),
+                "alloc",
+                vec![
+                    self.synth_num(span, f64::from(layout.size)),
+                    self.synth_num(span, f64::from(layout.align)),
+                ],
+            )),
+            "alloc" if args.len() == 1 => {
+                let count = self.expr(args[0]);
+                let total = E::BinaryExpression(Box::new(BinaryExpression {
+                    span,
+                    left: self.synth_num(span, f64::from(layout.size)),
+                    operator: BinaryOperator::Multiplication,
+                    right: count,
+                }));
+                Some(self.synth_method_call(
+                    span,
+                    recv_expr(),
+                    "alloc",
+                    vec![total, self.synth_num(span, f64::from(layout.align))],
+                ))
+            }
+            "allocArray" if args.len() == 1 => {
+                let len = self.expr(args[0]);
+                let desc = self.synth_layout_expr(span, layout);
+                Some(self.synth_method_call(span, recv_expr(), "_allocArray", vec![desc, len]))
+            }
+            "cast" if args.len() == 1 => {
+                let ptr = self.expr(args[0]);
+                let desc = self.synth_layout_expr(span, layout);
+                Some(self.synth_method_call(span, recv_expr(), "_cast", vec![ptr, desc]))
+            }
+            "castArray" if args.len() == 2 => {
+                let ptr = self.expr(args[0]);
+                let len = self.expr(args[1]);
+                let desc = self.synth_layout_expr(span, layout);
+                Some(self.synth_method_call(span, recv_expr(), "_castArray", vec![ptr, desc, len]))
+            }
+            "castPtr" if args.len() == 1 => Some(self.expr(args[0])),
+            "readField" if args.len() == 2 => {
+                let ptr = self.expr(args[0]);
+                let raw = self.raw(args[1]).trim();
+                let fname = raw.trim_matches(['"', '\'', '`']);
+                let field = layout.field(fname)?;
+                let reader = match field.ty {
+                    crate::struct_layout::StructFieldType::I8 => "readI8",
+                    crate::struct_layout::StructFieldType::U8 => "readU8",
+                    crate::struct_layout::StructFieldType::I16 => "readI16",
+                    crate::struct_layout::StructFieldType::U16 => "readU16",
+                    crate::struct_layout::StructFieldType::I32 => "readI32",
+                    crate::struct_layout::StructFieldType::U32 => "readU32",
+                    crate::struct_layout::StructFieldType::I64 => "readI64",
+                    crate::struct_layout::StructFieldType::U64 => "readU64",
+                    crate::struct_layout::StructFieldType::F32 => "readF32",
+                    crate::struct_layout::StructFieldType::F64 => "readF64",
+                    crate::struct_layout::StructFieldType::Bool => "readBool",
+                    crate::struct_layout::StructFieldType::Ptr
+                    | crate::struct_layout::StructFieldType::TypedPtr(_)
+                    | crate::struct_layout::StructFieldType::FnPtr
+                    | crate::struct_layout::StructFieldType::TypedFnPtr(_) => "readPtr",
+                    crate::struct_layout::StructFieldType::Struct(_)
+                    | crate::struct_layout::StructFieldType::FixedArray(_, _) => return None,
+                };
+                Some(self.synth_method_call(
+                    span,
+                    recv_expr(),
+                    reader,
+                    vec![ptr, self.synth_num(span, f64::from(field.offset))],
+                ))
+            }
+            "writeField" if args.len() == 3 => {
+                let ptr = self.expr(args[0]);
+                let raw = self.raw(args[1]).trim();
+                let fname = raw.trim_matches(['"', '\'', '`']);
+                let field = layout.field(fname)?;
+                let val = self.expr(args[2]);
+                let writer = match field.ty {
+                    crate::struct_layout::StructFieldType::I8 => "writeI8",
+                    crate::struct_layout::StructFieldType::U8 => "writeU8",
+                    crate::struct_layout::StructFieldType::I16 => "writeI16",
+                    crate::struct_layout::StructFieldType::U16 => "writeU16",
+                    crate::struct_layout::StructFieldType::I32 => "writeI32",
+                    crate::struct_layout::StructFieldType::U32 => "writeU32",
+                    crate::struct_layout::StructFieldType::I64 => "writeI64",
+                    crate::struct_layout::StructFieldType::U64 => "writeU64",
+                    crate::struct_layout::StructFieldType::F32 => "writeF32",
+                    crate::struct_layout::StructFieldType::F64 => "writeF64",
+                    crate::struct_layout::StructFieldType::Bool => "writeBool",
+                    crate::struct_layout::StructFieldType::Ptr
+                    | crate::struct_layout::StructFieldType::TypedPtr(_)
+                    | crate::struct_layout::StructFieldType::FnPtr
+                    | crate::struct_layout::StructFieldType::TypedFnPtr(_) => "writePtr",
+                    crate::struct_layout::StructFieldType::Struct(_)
+                    | crate::struct_layout::StructFieldType::FixedArray(_, _) => return None,
+                };
+                Some(self.synth_method_call(
+                    span,
+                    recv_expr(),
+                    writer,
+                    vec![ptr, self.synth_num(span, f64::from(field.offset)), val],
+                ))
+            }
+            _ => None,
+        }
+    }
+    fn jsx_expr(&self, n: N) -> Expression {
+        use Kind as K;
+        let span = self.span(n);
+        let (tag, attributes, children) = match n.kind() {
+            K::JsxElement => {
+                let e = n.as_jsx_element();
+                let open = e.opening_element.as_jsx_opening_element();
+                (
+                    Some(open.tag_name),
+                    Some(open.attributes),
+                    e.children.nodes(),
+                )
+            }
+            K::JsxSelfClosingElement => {
+                let open = n.as_jsx_self_closing_element();
+                (Some(open.tag_name), Some(open.attributes), &[][..])
+            }
+            _ => (None, None, n.as_jsx_fragment().children.nodes()),
+        };
+        let tag_expr = match tag {
+            None => E::Identifier(Box::new(IdentifierReference {
+                span,
+                name: "Fragment".into(),
+                reference_id: Default::default(),
+            })),
+            Some(id) => {
+                let tag_span = self.span(id);
+                let key = self.raw(id);
+                if !key.contains('.')
+                    && (key.starts_with(|c: char| c.is_ascii_lowercase())
+                        || key.contains(['-', ':']))
+                {
+                    E::StringLiteral(Box::new(StringLiteral {
+                        span: tag_span,
+                        value: key.into(),
+                        raw: Some(format!("{key:?}").as_str().into()),
+                        lone_surrogates: false,
+                    }))
+                } else {
+                    self.expr(id)
+                }
+            }
+        };
+        let mut props = Vec::new();
+        if let Some(attrs) = attributes {
+            attrs.for_each_child(&mut |a| {
+                let aspan = self.span(a);
+                if a.kind() == K::JsxSpreadAttribute {
+                    props.push(ObjectPropertyKind::SpreadProperty(Box::new(
+                        SpreadElement {
+                            span: aspan,
+                            argument: self.expr(a.as_jsx_spread_attribute().expression),
+                        },
+                    )));
+                } else {
+                    let attr = a.as_jsx_attribute();
+                    let key_str = self.raw(attr.name);
+                    let key = PropertyKey::StringLiteral(Box::new(StringLiteral {
+                        span: self.span(attr.name),
+                        value: key_str.into(),
+                        raw: Some(format!("{key_str:?}").as_str().into()),
+                        lone_surrogates: false,
+                    }));
+                    let value = match attr.initializer {
+                        None => E::BooleanLiteral(Box::new(BooleanLiteral {
+                            span: aspan,
+                            value: true,
+                        })),
+                        Some(v) => match v.kind() {
+                            K::JsxExpression => match v.as_jsx_expression().expression {
+                                Some(e) => self.expr(e),
+                                None => E::Identifier(Box::new(IdentifierReference {
+                                    span: self.span(v),
+                                    name: "undefined".into(),
+                                    reference_id: Default::default(),
+                                })),
+                            },
+                            K::StringLiteral => E::StringLiteral(Box::new(self.text_literal(v))),
+                            _ => self.expr(v),
+                        },
+                    };
+                    props.push(ObjectPropertyKind::ObjectProperty(Box::new(
+                        ObjectProperty {
+                            span: aspan,
+                            key,
+                            kind: PropertyKind::Init,
+                            method: false,
+                            shorthand: false,
+                            computed: false,
+                            value,
+                        },
+                    )));
+                }
+                false
+            });
+        }
+        let props_expr = if props.is_empty() {
+            E::NullLiteral(Box::new(NullLiteral { span }))
+        } else {
+            E::ObjectExpression(Box::new(ObjectExpression {
+                span,
+                properties: props,
+            }))
+        };
+        let mut arguments = Vec::with_capacity(2 + children.len());
+        arguments.push(Argument::Expression(tag_expr));
+        arguments.push(Argument::Expression(props_expr));
+        for &c in children {
+            let cspan = self.span(c);
+            match c.kind() {
+                K::JsxText => {
+                    let raw = self.raw(c);
+                    let mut lines = raw.lines().enumerate().peekable();
+                    let mut parts = Vec::new();
+                    while let Some((i, line)) = lines.next() {
+                        let line = if i > 0 { line.trim_start() } else { line };
+                        let line = if lines.peek().is_some() || raw.ends_with('\n') {
+                            line.trim_end()
+                        } else {
+                            line
+                        };
+                        if !line.is_empty() {
+                            parts.push(line);
+                        }
+                    }
+                    if parts.is_empty() {
+                        continue;
+                    }
+                    let joined = parts.join(" ");
+                    arguments.push(Argument::Expression(E::StringLiteral(Box::new(
+                        StringLiteral {
+                            span: cspan,
+                            raw: Some(format!("{joined:?}").as_str().into()),
+                            value: joined.as_str().into(),
+                            lone_surrogates: false,
+                        },
+                    ))));
+                }
+                K::JsxExpression => {
+                    if let Some(e) = c.as_jsx_expression().expression {
+                        arguments.push(Argument::Expression(self.expr(e)));
+                    }
+                }
+                _ => arguments.push(Argument::Expression(self.jsx_expr(c))),
+            }
+        }
+        E::CallExpression(Box::new(CallExpression {
+            span,
+            callee: E::Identifier(Box::new(IdentifierReference {
+                span,
+                name: "h".into(),
+                reference_id: Default::default(),
+            })),
+            arguments,
+            optional: false,
+        }))
     }
     fn binary(&self, n: N) -> Expression {
         use Kind as K;

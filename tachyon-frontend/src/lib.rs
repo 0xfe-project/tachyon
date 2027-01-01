@@ -71,6 +71,29 @@ pub enum ParseGoal {
     Eval,
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum JsxRuntime {
+    /// Classic JSX runtime (`h(tag, props, ...children)` and `Fragment`).
+    #[default]
+    Classic,
+    /// Automatic JSX runtime (`_jsx` / `_jsxs` / `_Fragment` imported from `import_source`).
+    Automatic { import_source: String },
+}
+
+impl JsxRuntime {
+    #[must_use]
+    pub fn automatic(import_source: impl Into<String>) -> Self {
+        Self::Automatic {
+            import_source: import_source.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn react_automatic() -> Self {
+        Self::automatic("react/jsx-runtime")
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Diagnostic {
     pub filename: String,
@@ -246,7 +269,22 @@ fn prepare<'a, T>(
     source: &'a str,
     kind: SourceKind,
     goal: ParseGoal,
+    jsx: &JsxRuntime,
     stack: bool,
+    visitor: Option<impl FnOnce(ProgramView<'_>, &TachyonMetadata) -> T>,
+) -> Result<(Cow<'a, str>, TachyonMetadata, Option<T>), Diagnostic> {
+    prepare_inner(filename, source, kind, goal, jsx, stack, &[], visitor)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_inner<'a, T>(
+    filename: &str,
+    source: &'a str,
+    kind: SourceKind,
+    goal: ParseGoal,
+    jsx: &JsxRuntime,
+    stack: bool,
+    external_structs: &[StructLayout],
     visitor: Option<impl FnOnce(ProgramView<'_>, &TachyonMetadata) -> T>,
 ) -> Result<(Cow<'a, str>, TachyonMetadata, Option<T>), Diagnostic> {
     // This request owns every tsrs object. No cross-region lookups are needed.
@@ -285,7 +323,7 @@ fn prepare<'a, T>(
         analysis::run(file, source, filename, goal, !transformed, true, false)?;
     metadata.transformed = transformed;
     if transformed {
-        metadata.struct_layouts = struct_layout::collect_struct_layouts_checked(source, file)
+        metadata.struct_layouts = struct_layout::collect_struct_layouts_checked_with_external(source, file, external_structs)
             .map_err(|err| {
                 let (line, column) = position(source, err.offset);
                 Diagnostic {
@@ -299,8 +337,14 @@ fn prepare<'a, T>(
                     column,
                 }
             })?;
+        let mut all_structs = external_structs.to_vec();
+        for s in &metadata.struct_layouts {
+            if !all_structs.iter().any(|e| e.name == s.name) {
+                all_structs.push(s.clone());
+            }
+        }
         let (gpu_kernels, gpu_shared_vars) =
-            gpu::collect_gpu_metadata_checked(source, file, &metadata.struct_layouts).map_err(
+            gpu::collect_gpu_metadata_checked(source, file, &all_structs).map_err(
                 |err| {
                     let (line, column) = position(source, err.offset);
                     Diagnostic {
@@ -334,6 +378,7 @@ fn prepare<'a, T>(
                 kind,
                 file,
                 reuse,
+                jsx,
                 &metadata.struct_layouts,
                 &metadata.gpu_kernels,
                 &metadata.gpu_shared_vars,
@@ -406,6 +451,111 @@ fn prepare<'a, T>(
     };
     Ok((code, metadata, Some(result)))
 }
+/// Single-pass, zero-erasure entry point for AOT lowering.
+///
+/// Parses `source` once with `tsrs`, runs semantic analysis + struct/GPU metadata
+/// collection once, and projects `ProgramView` directly from the first-pass AST
+/// without emitting erased JS or re-parsing. Callers that need erased JS for
+/// interpreter fallback (e.g. `eval`/`with`) can invoke `lower()` lazily on demand.
+pub fn with_direct_program<T>(
+    filename: &str,
+    source: &str,
+    kind: SourceKind,
+    goal: ParseGoal,
+    visitor: impl FnOnce(ProgramView<'_>, &TachyonMetadata) -> T,
+) -> Result<(TachyonMetadata, T), Diagnostic> {
+    with_direct_program_with_structs(filename, source, kind, goal, &[], visitor)
+}
+
+/// Single-pass, zero-erasure entry point with externally imported `//@tachyon struct` layouts.
+pub fn with_direct_program_with_structs<T>(
+    filename: &str,
+    source: &str,
+    kind: SourceKind,
+    goal: ParseGoal,
+    external_structs: &[StructLayout],
+    visitor: impl FnOnce(ProgramView<'_>, &TachyonMetadata) -> T,
+) -> Result<(TachyonMetadata, T), Diagnostic> {
+    let region = tsrs_core::arena::Region::new_scratch(65536);
+    let _scope = region.enter();
+    let sanitized = sanitize_comments(
+        source,
+        kind == SourceKind::JavaScript && goal != ParseGoal::Module,
+    );
+    let text = sanitized.as_deref().unwrap_or(source);
+    let mut file = phase!(0, parse(text, kind));
+    if kind == SourceKind::JavaScript
+        && goal != ParseGoal::Module
+        && (!file.diagnostics().is_empty() || text.contains("let\n") || text.contains("let\r"))
+        && let Some(recovered) = checks::recover(file, text)
+    {
+        file = phase!(0, parse(&recovered, kind));
+    }
+
+    let transformed = kind != SourceKind::JavaScript;
+    if transformed && let Some(d) = file.diagnostics().first() {
+        let span = d
+            .pos()
+            .zip(d.end())
+            .map(|(start, end)| SourceSpan { start, end });
+        let (line, column) = position(source, span.map_or(0, |s| s.start as usize));
+        return Err(Diagnostic {
+            message: d.localize(),
+            filename: filename.into(),
+            span,
+            line,
+            column,
+        });
+    }
+    let (mut metadata, symbols) =
+        analysis::run(file, source, filename, goal, !transformed, true, false)?;
+    metadata.transformed = transformed;
+    let mut all_structs: Vec<StructLayout> = external_structs.to_vec();
+    if transformed {
+        metadata.struct_layouts = struct_layout::collect_struct_layouts_checked_with_external(
+            source,
+            file,
+            external_structs,
+        )
+            .map_err(|err| {
+                let (line, column) = position(source, err.offset);
+                Diagnostic {
+                    message: err.message,
+                    filename: filename.into(),
+                    span: Some(SourceSpan {
+                        start: err.offset as u32,
+                        end: err.offset as u32,
+                    }),
+                    line,
+                    column,
+                }
+            })?;
+        all_structs.extend(metadata.struct_layouts.iter().cloned());
+        let (gpu_kernels, gpu_shared_vars) =
+            gpu::collect_gpu_metadata_checked(source, file, &all_structs).map_err(
+                |err| {
+                    let (line, column) = position(source, err.offset);
+                    Diagnostic {
+                        message: err.message,
+                        filename: filename.into(),
+                        span: Some(SourceSpan {
+                            start: err.offset as u32,
+                            end: err.offset as u32,
+                        }),
+                        line,
+                        column,
+                    }
+                },
+            )?;
+        metadata.gpu_kernels = gpu_kernels;
+        metadata.gpu_shared_vars = gpu_shared_vars;
+    }
+    let view = ProgramView::with_structs(file, text, &symbols, &all_structs);
+    drop(_scope);
+    let result = visitor(view, &metadata);
+    Ok((metadata, result))
+}
+
 /// Consume projected statements while the underlying syntax arena is alive.
 pub fn with_program<'a, T>(
     filename: &str,
@@ -414,7 +564,19 @@ pub fn with_program<'a, T>(
     goal: ParseGoal,
     visitor: impl FnOnce(ProgramView<'_>, &TachyonMetadata) -> T,
 ) -> Result<(Cow<'a, str>, TachyonMetadata, T), Diagnostic> {
-    let (code, metadata, result) = prepare(filename, source, kind, goal, false, Some(visitor))?;
+    with_program_with_jsx(filename, source, kind, goal, &JsxRuntime::Classic, visitor)
+}
+/// Consume projected statements using an explicit JSX runtime mode.
+pub fn with_program_with_jsx<'a, T>(
+    filename: &str,
+    source: &'a str,
+    kind: SourceKind,
+    goal: ParseGoal,
+    jsx: &JsxRuntime,
+    visitor: impl FnOnce(ProgramView<'_>, &TachyonMetadata) -> T,
+) -> Result<(Cow<'a, str>, TachyonMetadata, T), Diagnostic> {
+    let (code, metadata, result) =
+        prepare(filename, source, kind, goal, jsx, false, Some(visitor))?;
     Ok((code, metadata, result.unwrap()))
 }
 /// Stack IR resolves names independently. Emitted JS has no projected IDs;
@@ -426,7 +588,15 @@ pub fn with_stack_program<T>(
     goal: ParseGoal,
     visitor: impl FnOnce(ProgramView<'_>, &TachyonMetadata) -> T,
 ) -> Result<(TachyonMetadata, T), Diagnostic> {
-    let (_, metadata, result) = prepare(filename, source, kind, goal, true, Some(visitor))?;
+    let (_, metadata, result) = prepare(
+        filename,
+        source,
+        kind,
+        goal,
+        &JsxRuntime::Classic,
+        true,
+        Some(visitor),
+    )?;
     Ok((metadata, result.unwrap()))
 }
 /// Return execution syntax and its exact backing text for source-sensitive lowering.
@@ -436,8 +606,18 @@ pub fn execution_source(
     kind: SourceKind,
     goal: ParseGoal,
 ) -> Result<(LoweredSource, syntax::Program), Diagnostic> {
+    execution_source_with_jsx(filename, source, kind, goal, &JsxRuntime::Classic)
+}
+/// Return execution syntax and its exact backing text using an explicit JSX runtime mode.
+pub fn execution_source_with_jsx(
+    filename: &str,
+    source: &str,
+    kind: SourceKind,
+    goal: ParseGoal,
+    jsx: &JsxRuntime,
+) -> Result<(LoweredSource, syntax::Program), Diagnostic> {
     let (code, metadata, program) =
-        with_program(filename, source, kind, goal, |v, _| v.into_program())?;
+        with_program_with_jsx(filename, source, kind, goal, jsx, |v, _| v.into_program())?;
     Ok((
         LoweredSource {
             code: code.into_owned(),
@@ -463,12 +643,46 @@ pub fn lower(
     kind: SourceKind,
     goal: ParseGoal,
 ) -> Result<LoweredSource, Diagnostic> {
+    lower_with_jsx(filename, source, kind, goal, &JsxRuntime::Classic)
+}
+pub fn lower_with_jsx(
+    filename: &str,
+    source: &str,
+    kind: SourceKind,
+    goal: ParseGoal,
+    jsx: &JsxRuntime,
+) -> Result<LoweredSource, Diagnostic> {
     let (code, metadata, _) = prepare(
         filename,
         source,
         kind,
         goal,
+        jsx,
         false,
+        None::<fn(ProgramView, &TachyonMetadata)>,
+    )?;
+    Ok(LoweredSource {
+        code: code.into_owned(),
+        transformed: metadata.transformed,
+        metadata,
+    })
+}
+
+pub fn lower_with_structs(
+    filename: &str,
+    source: &str,
+    kind: SourceKind,
+    goal: ParseGoal,
+    external_structs: &[StructLayout],
+) -> Result<LoweredSource, Diagnostic> {
+    let (code, metadata, _) = prepare_inner(
+        filename,
+        source,
+        kind,
+        goal,
+        &JsxRuntime::Classic,
+        false,
+        external_structs,
         None::<fn(ProgramView, &TachyonMetadata)>,
     )?;
     Ok(LoweredSource {
@@ -550,6 +764,150 @@ mod tests {
             assert!(output.code.contains("h("), "{}", output.code);
             assert!(!output.code.contains("<div"));
         }
+    }
+
+    #[test]
+    fn automatic_jsx_emits_jsx_jsxs_fragment_and_key() {
+        let source = r#"
+            type Props = { title: string; items: string[] };
+            export function Card({ title, items }: Props) {
+                return (
+                    <>
+                        <div className="card" key="main" disabled>
+                            <h1>{title}</h1>
+                            <span data-id="x" />
+                        </div>
+                        <p>hello</p>
+                    </>
+                );
+            }
+        "#;
+        let output = lower_with_jsx(
+            "Card.tsx",
+            source,
+            SourceKind::Tsx,
+            ParseGoal::Module,
+            &JsxRuntime::react_automatic(),
+        )
+        .unwrap();
+        assert!(
+            output.code.starts_with(
+                concat!(r#"import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-runtime";"#, "
+")
+            ),
+            "{}",
+            output.code
+        );
+        assert!(
+            output.code.contains(r#"_jsxs(_Fragment, {children:["#),
+            "{}",
+            output.code
+        );
+        assert!(
+            output
+                .code
+                .contains(r#"_jsxs("div", {"className":"card","disabled":true,children:["#),
+            "{}",
+            output.code
+        );
+        assert!(output.code.contains(r#"}, "main")"#), "{}", output.code);
+        assert!(
+            output.code.contains(r#"_jsx("h1", {children:(title)})"#),
+            "{}",
+            output.code
+        );
+        assert!(
+            output.code.contains(r#"_jsx("span", {"data-id":"x"})"#),
+            "{}",
+            output.code
+        );
+        assert!(
+            output.code.contains(r#"_jsx("p", {children:"hello"})"#),
+            "{}",
+            output.code
+        );
+        assert!(!output.code.contains("h("), "{}", output.code);
+    }
+
+    #[test]
+    fn automatic_jsx_custom_import_source_and_spread_key_order() {
+        let source = r#"
+            export const a = <div {...p} key="k1" />;
+            export const b = <div key="k2" {...p} />;
+        "#;
+        let output = lower_with_jsx(
+            "comp.tsx",
+            source,
+            SourceKind::Tsx,
+            ParseGoal::Module,
+            &JsxRuntime::automatic("preact/jsx-runtime"),
+        )
+        .unwrap();
+        assert!(
+            output.code.starts_with(concat!(
+                r#"import { jsx as _jsx } from "preact/jsx-runtime";"#,
+                "
+"
+            )),
+            "{}",
+            output.code
+        );
+        // Spread before key -> key extracted as 3rd argument
+        assert!(
+            output.code.contains(r#"_jsx("div", {...(p)}, "k1")"#),
+            "{}",
+            output.code
+        );
+        // Spread after key -> key kept inside props object so spread can override it
+        assert!(
+            output.code.contains(r#"_jsx("div", {"key":"k2",...(p)})"#),
+            "{}",
+            output.code
+        );
+    }
+
+    #[test]
+    fn automatic_jsx_skips_import_when_no_jsx_present() {
+        let output = lower_with_jsx(
+            "plain.tsx",
+            "export const x: number = 42;",
+            SourceKind::Tsx,
+            ParseGoal::Module,
+            &JsxRuntime::react_automatic(),
+        )
+        .unwrap();
+        assert!(!output.code.contains("jsx-runtime"), "{}", output.code);
+        assert!(output.code.contains("42"), "{}", output.code);
+    }
+
+    #[test]
+    fn with_direct_program_handles_module_tsx_struct_and_kernel_in_one_pass() {
+        let src = r#"
+            import { helper, type OnlyType } from "./dep";
+            //@tachyon struct
+            export interface Vec2 { x: number; y: number; }
+            //@tachyon kernel workgroup(64, 1, 1)
+            export function scale(a: number): void {}
+            export const view: OnlyType = <div id="root"><span>{helper(1)}</span></div>;
+        "#;
+        let (meta, stmt_count) = with_direct_program(
+            "view.tsx",
+            src,
+            SourceKind::Tsx,
+            ParseGoal::Module,
+            |view, m| {
+                assert_eq!(m.struct_layouts.len(), 1);
+                assert_eq!(m.struct_layouts[0].name, "Vec2");
+                assert_eq!(m.gpu_kernels.len(), 1);
+                assert_eq!(m.gpu_kernels[0].name, "scale");
+                let stmts: Vec<_> = view.statements().collect();
+                assert!(!stmts.is_empty());
+                stmts.len()
+            },
+        )
+        .unwrap();
+        assert!(meta.transformed);
+        assert!(stmt_count >= 4);
     }
 
     #[test]

@@ -14,7 +14,7 @@ use tachyon_frontend::gpu::{
     collect_gpu_metadata_checked,
 };
 use tachyon_frontend::struct_layout::{
-    StructFieldType, StructLayout, collect_struct_layouts_checked,
+    StructFieldType, StructLayout, collect_struct_layouts_checked_with_external,
 };
 use tsrs_ast::{Kind as K, ModifierFlags as M, Node, SourceFile, SourceFileParseOptions};
 use tsrs_core::{P, ScriptKind};
@@ -42,6 +42,15 @@ pub struct CompiledGpuModule {
 /// Compile a TypeScript source file containing `//@tachyon kernel` declarations
 /// into NJVM-IR (`Gpu64`), validated SPIR-V 1.5, and native Metal MSL 3.x.
 pub fn compile_ts_gpu_module(filename: &str, source: &str) -> Result<CompiledGpuModule, String> {
+    compile_ts_gpu_module_with_structs(filename, source, &[])
+}
+
+/// Compile a TypeScript GPU module with externally imported `//@tachyon struct` layouts.
+pub fn compile_ts_gpu_module_with_structs(
+    filename: &str,
+    source: &str,
+    external_structs: &[StructLayout],
+) -> Result<CompiledGpuModule, String> {
     let region = tsrs_core::arena::Region::new_scratch(65536);
     let _scope = region.enter();
     let file = tsrs_parser::parse_source_file(
@@ -56,8 +65,10 @@ pub fn compile_ts_gpu_module(filename: &str, source: &str) -> Result<CompiledGpu
         return Err(format!("parse error in {filename}: {}", d.localize()));
     }
 
-    let structs = collect_struct_layouts_checked(source, file)
+    let mut structs = external_structs.to_vec();
+    let local_structs = collect_struct_layouts_checked_with_external(source, file, external_structs)
         .map_err(|e| format!("{filename}: {}", e.message))?;
+    structs.extend(local_structs);
     let (kernels, shared_vars) = collect_gpu_metadata_checked(source, file, &structs)
         .map_err(|e| format!("{filename}: {}", e.message))?;
     if kernels.is_empty() {

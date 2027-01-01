@@ -7,7 +7,10 @@
 
 mod expr;
 mod helpers;
+mod multi;
 mod stmt;
+
+pub use multi::{ModuleGraph, ModuleInput, MultiModuleMetadata, lower_modules, lower_modules_direct, topo_sort_modules};
 
 use std::collections::HashMap;
 
@@ -28,32 +31,57 @@ use helpers::{
     ts_hint_to_val_type,
 };
 
-/// Parse, analyze via `tachyon-frontend`, lower to AOT IR, and run safepoint rooting.
+/// Parse, analyze via `tachyon-frontend` in a single pass (zero erasure, zero re-parse),
+/// lower to AOT IR, and run safepoint rooting.
 pub fn lower_source(
     filename: &str,
     source: &str,
     kind: SourceKind,
     goal: ParseGoal,
 ) -> Result<AotModule, Diagnostic> {
-    Ok(lower_with_source(filename, source, kind, goal)?.1)
+    Ok(lower_direct(filename, source, kind, goal)?.1)
 }
+
 use std::borrow::Cow;
+
+/// Single-pass lowering returning both `TachyonMetadata` (including struct layouts and GPU
+/// kernel specs) and the lowered `AotModule` without emitting JS or re-parsing.
+pub fn lower_direct(
+    filename: &str,
+    source: &str,
+    kind: SourceKind,
+    goal: ParseGoal,
+) -> Result<(TachyonMetadata, AotModule), Diagnostic> {
+    tachyon_frontend::with_direct_program(filename, source, kind, goal, |view, metadata| {
+        let mut l = ModuleLowerer::new(metadata);
+        let entry = l.lower_top_level(
+            view.function_headers(),
+            |i| Cow::Owned(view.function_at(i)),
+            view.non_functions().map(Cow::Owned),
+        );
+        finish(l, entry)
+    })
+}
+
+#[allow(dead_code)]
 pub(crate) fn lower_with_source<'s>(
     filename: &str,
     source: &'s str,
     kind: SourceKind,
     goal: ParseGoal,
 ) -> Result<(Cow<'s, str>, AotModule), Diagnostic> {
-    let (code, _, module) =
-        tachyon_frontend::with_program(filename, source, kind, goal, |view, metadata| {
-            let mut l = ModuleLowerer::new(metadata);
-            let entry = l.lower_top_level(
-                view.function_headers(),
-                |i| Cow::Owned(view.function_at(i)),
-                view.non_functions().map(Cow::Owned),
-            );
-            finish(l, entry)
-        })?;
+    let (metadata, module) = lower_direct(filename, source, kind, goal)?;
+    let needs_fallback = module.functions.iter().any(|f| !f.is_compiled())
+        || !metadata.struct_layouts.is_empty()
+        || !metadata.gpu_kernels.is_empty()
+        || !metadata.gpu_shared_vars.is_empty()
+        || source.contains("tachyon:unsafe")
+        || source.contains("tachyon:gpu");
+    let code = if needs_fallback {
+        Cow::Owned(tachyon_frontend::lower(filename, source, kind, goal)?.code)
+    } else {
+        Cow::Borrowed(source)
+    };
     Ok((code, module))
 }
 
@@ -459,10 +487,19 @@ pub(super) struct ModuleLowerer<'a> {
     bindings: BindingIndex<'a>,
     module: AotModule,
     named_funcs: HashMap<String, (FuncId, ValType)>,
+    pub(super) imported_consts: HashMap<String, ConstValue>,
+    pub(super) imported_slots: HashMap<String, crate::ir::StringId>,
+    pub(super) module_slot_renames: HashMap<String, crate::ir::StringId>,
+    pub(super) static_imports: std::collections::HashSet<String>,
+    pub(super) pre_hoisted_funcs: HashMap<String, FuncId>,
 }
 
 impl<'a> ModuleLowerer<'a> {
     fn new(metadata: &'a TachyonMetadata) -> Self {
+        Self::new_with_module(metadata, AotModule::new())
+    }
+
+    pub(super) fn new_with_module(metadata: &'a TachyonMetadata, module: AotModule) -> Self {
         Self {
             returns: metadata
                 .functions
@@ -479,9 +516,28 @@ impl<'a> ModuleLowerer<'a> {
                 })
                 .collect(),
             bindings: BindingIndex::build(metadata),
-            module: AotModule::new(),
+            module,
             named_funcs: HashMap::new(),
+            imported_consts: HashMap::new(),
+            imported_slots: HashMap::new(),
+            module_slot_renames: HashMap::new(),
+            static_imports: std::collections::HashSet::new(),
+            pre_hoisted_funcs: HashMap::new(),
         }
+    }
+
+    pub(super) fn is_static_import(&self, specifier: &str) -> bool {
+        self.static_imports.contains(specifier)
+    }
+
+    pub(super) fn global_sid(&mut self, name: &str) -> crate::ir::StringId {
+        if let Some(&sid) = self.imported_slots.get(name) {
+            return sid;
+        }
+        if let Some(&sid) = self.module_slot_renames.get(name) {
+            return sid;
+        }
+        self.module.intern_string(name)
     }
 
     pub(super) fn alloc_func_slot(&mut self, name: Option<String>, return_type: ValType) -> FuncId {
