@@ -16,8 +16,6 @@ env:
   WRANGLER_VERSION: "4.147.0"
   # The custom domain of the Worker apps/web/wrangler.jsonc configures.
   SITE_URL: https://tachyon.0xfe.tech/
-  # The former GitHub Pages address, which now redirects to SITE_URL.
-  OLD_SITE_PATH: /quickjs-oxide
 
 jobs:
   build:
@@ -66,9 +64,6 @@ jobs:
 
       - name: Test the homepage demo and the docs in a real browser
         run: npm run test:browser
-
-      - name: Test the non-cancelling Pages deploy client
-        run: node scripts/web/test-deploy-pages.mjs
 
       - name: Hash the deployed assets
         id: pages_hashes
@@ -144,37 +139,3 @@ jobs:
           TACHYON_WASM_SHA256: ${{ needs.build.outputs.wasm_sha256 }}
         run: node scripts/web/test-live-pages.mjs
 
-  # GitHub Pages serves only a page that sends every path under the old
-  # address to the same path on the new domain.
-  redirect:
-    needs: deploy
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    permissions:
-      contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-    steps:
-      - name: Check out non-cancelling deployment client
-        uses: actions/checkout@v6
-        with:
-          persist-credentials: false
-
-      - name: Write the redirect page
-        run: node scripts/web/build-redirect.mjs target/redirect "${SITE_URL}" "${OLD_SITE_PATH}"
-
-      - name: Upload the redirect page
-        id: redirect_artifact
-        uses: actions/upload-pages-artifact@v5
-        with:
-          path: target/redirect
-
-      - name: Create and observe the GitHub Pages deployment
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          TACHYON_PAGES_ARTIFACT_ID: ${{ steps.redirect_artifact.outputs.artifact_id }}
-          TACHYON_PAGES_POLL_INTERVAL_MS: "5000"
-          TACHYON_PAGES_POLL_TIMEOUT_MS: "1500000"
-        run: node scripts/web/deploy-pages.mjs
