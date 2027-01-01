@@ -23,3 +23,11 @@ default = []
 # Exposes the thread-local allocation-failure hooks of the case and
 # normalization buffers, for the root crate's String tests.
 test-hooks = []
+# Optional NJVM native JIT fast path for simple backtrack-free ASCII regexes.
+jit = ["dep:njvm", "dep:njvm-ir", "dep:codegen-core", "dep:jit-core"]
+
+[dependencies]
+njvm = { git = "https://github.com/0xfe-project/NJVM.git", rev = "30023bf3c9d6b47af0d4619a4d815cd5e540a494", optional = true }
+njvm-ir = { git = "https://github.com/0xfe-project/NJVM.git", rev = "30023bf3c9d6b47af0d4619a4d815cd5e540a494", optional = true }
+codegen-core = { git = "https://github.com/0xfe-project/NJVM.git", rev = "30023bf3c9d6b47af0d4619a4d815cd5e540a494", optional = true }
+jit-core = { git = "https://github.com/0xfe-project/NJVM.git", rev = "30023bf3c9d6b47af0d4619a4d815cd5e540a494", optional = true }
