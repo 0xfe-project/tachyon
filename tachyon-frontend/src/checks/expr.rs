@@ -170,6 +170,84 @@ pub(crate) fn expression_error(n: Node, source: &str) -> Option<Issue> {
                 );
             }
         }
+        K::CallExpression => {
+            if n.expression().is_some_and(|e| e.kind() == K::ImportKeyword) {
+                let args = n.arguments();
+                if args.is_empty() {
+                    let (_, end) = bounds(n, source);
+                    return Some((
+                        end.saturating_sub(1),
+                        end,
+                        "unexpected token in expression: ')'".into(),
+                    ));
+                }
+                for &arg in args {
+                    if arg.kind() == K::SpreadElement {
+                        return issue(arg, "unexpected token in expression: '...'");
+                    }
+                }
+                if args.len() > 2 {
+                    return issue(args[2], "expecting ')'");
+                }
+            }
+        }
+        K::ArrayBindingPattern | K::ObjectBindingPattern => {
+            let elements = n.elements();
+            for (i, &el) in elements.iter().enumerate() {
+                if el.kind() != K::BindingElement {
+                    continue;
+                }
+                let be = el.as_binding_element();
+                if be.dot_dot_dot_token().is_some() {
+                    if i + 1 != elements.len() {
+                        return issue(el, "rest element must be the last one");
+                    }
+                    let (_, el_end) = bounds(el, source);
+                    let next = tsrs_scanner::skip_trivia(source, el_end) as usize;
+                    if source.as_bytes().get(next) == Some(&b',') {
+                        return issue(el, "rest element must be the last one");
+                    }
+                    if let Some(init) = be.initializer() {
+                        let name = be.name()?;
+                        let (_, name_end) = bounds(name, source);
+                        let eq_pos = tsrs_scanner::skip_trivia(source, name_end);
+                        if name.kind() == K::Identifier {
+                            return Some((
+                                eq_pos,
+                                bounds(init, source).1,
+                                "rest element must be the last one".into(),
+                            ));
+                        }
+                        return issue(name, "rest element cannot have a default value");
+                    }
+                }
+            }
+        }
+        K::FunctionDeclaration
+        | K::FunctionExpression
+        | K::ArrowFunction
+        | K::MethodDeclaration
+        | K::Constructor
+        | K::GetAccessor
+        | K::SetAccessor => {
+            let params = n.parameters();
+            for (i, &p) in params.iter().enumerate() {
+                let decl = p.as_parameter_declaration();
+                if decl.dot_dot_dot_token().is_some() {
+                    if i + 1 != params.len() {
+                        return issue(p, "rest element must be the last one");
+                    }
+                    let (_, p_end) = bounds(p, source);
+                    let next = tsrs_scanner::skip_trivia(source, p_end) as usize;
+                    if source.as_bytes().get(next) == Some(&b',') {
+                        return issue(p, "rest element must be the last one");
+                    }
+                    if decl.initializer().is_some() {
+                        return issue(p, "rest element cannot have a default value");
+                    }
+                }
+            }
+        }
         K::ClassDeclaration | K::ClassExpression => {
             let mut names = std::collections::HashMap::new();
             for &member in n.members() {
