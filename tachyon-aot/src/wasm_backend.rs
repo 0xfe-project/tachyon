@@ -1,4 +1,4 @@
-//! Direct Wasm32 AOT backend targeting NJVM-IR v2 + `njvm-link`.
+//! Direct Wasm32 AOT backend targeting NJVM-IR v2 + `njvm::wasm`.
 //!
 //! Compiles numeric / linear-memory JS/TS functions from a validated `AotModule`
 //! into a standalone WebAssembly (`.wasm`) binary with zero external linker.
@@ -34,7 +34,7 @@ impl fmt::Display for WasmBackendError {
         match self {
             Self::Lower(s) => write!(f, "lower error: {s}"),
             Self::Unsupported(s) => write!(f, "unsupported in wasm32 AOT: {s}"),
-            Self::Emit(s) => write!(f, "njvm-link emit error: {s}"),
+            Self::Emit(s) => write!(f, "njvm::wasm emit error: {s}"),
         }
     }
 }
@@ -59,7 +59,7 @@ impl Default for Wasm32Config {
     }
 }
 
-/// Compile JS/TS source directly to a standalone Wasm32 binary via Tachyon AOT IR + `njvm-link`.
+/// Compile JS/TS source directly to a standalone Wasm32 binary via Tachyon AOT IR + `njvm::wasm`.
 pub fn compile_source_to_wasm32(
     filename: &str,
     source: &str,
@@ -72,7 +72,7 @@ pub fn compile_source_to_wasm32(
     compile_module_to_wasm32(&aot, config)
 }
 
-/// Compile a validated `AotModule` into a standalone Wasm32 binary via `njvm-link`.
+/// Compile a validated `AotModule` into a standalone Wasm32 binary via `njvm::wasm`.
 pub fn compile_module_to_wasm32(
     aot: &AotModule,
     config: &Wasm32Config,
@@ -140,7 +140,7 @@ pub fn compile_module_to_wasm32(
         }
     }
 
-    njvm_link::emit(&nmod).map_err(WasmBackendError::Emit)
+    njvm::wasm::emit(&nmod).map_err(WasmBackendError::Emit)
 }
 
 fn collect_globals_stmts(stmts: &[Stmt], map: &mut HashMap<StringId, u32>, nmod: &mut NModule) {
