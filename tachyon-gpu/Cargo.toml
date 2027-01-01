@@ -32,10 +32,10 @@ tachyon = { workspace = true }
 tachyon-core = { workspace = true }
 tachyon-frontend = { workspace = true }
 
-njvm-gpu-rt = { git = "https://github.com/0xfe-project/NJVM.git", rev = "cc1e2a4f541fad8464a088b3f1f8afd6d9318198", optional = true }
-njvm = { git = "https://github.com/0xfe-project/NJVM.git", rev = "cc1e2a4f541fad8464a088b3f1f8afd6d9318198", default-features = false, features = ["gpu"], optional = true }
-njvm-ir = { git = "https://github.com/0xfe-project/NJVM.git", rev = "cc1e2a4f541fad8464a088b3f1f8afd6d9318198", optional = true }
-njvm-gpu-lower = { git = "https://github.com/0xfe-project/NJVM.git", rev = "cc1e2a4f541fad8464a088b3f1f8afd6d9318198", optional = true }
+njvm-gpu-rt = { git = "https://github.com/0xfe-project/NJVM.git", rev = "f3f768f72c1118c5d4a6680f949b88134ff07548", optional = true }
+njvm = { git = "https://github.com/0xfe-project/NJVM.git", rev = "f3f768f72c1118c5d4a6680f949b88134ff07548", default-features = false, features = ["gpu"], optional = true }
+njvm-ir = { git = "https://github.com/0xfe-project/NJVM.git", rev = "f3f768f72c1118c5d4a6680f949b88134ff07548", optional = true }
+njvm-gpu-lower = { git = "https://github.com/0xfe-project/NJVM.git", rev = "f3f768f72c1118c5d4a6680f949b88134ff07548", optional = true }
 
 tsrs_ast = { version = "=7.1.0-rc.5", optional = true }
 tsrs_core = { version = "=7.1.0-rc.5", optional = true }

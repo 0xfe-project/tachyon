@@ -14,11 +14,10 @@ workspace = true
 [dependencies]
 tachyon-frontend = { workspace = true }
 tachyon-gpu = { workspace = true, features = ["runtime", "jit"] }
-njvm = { git = "https://github.com/0xfe-project/NJVM.git", rev = "cc1e2a4f541fad8464a088b3f1f8afd6d9318198", default-features = false, features = ["gpu"] }
-njvm-ir = { git = "https://github.com/0xfe-project/NJVM.git", rev = "cc1e2a4f541fad8464a088b3f1f8afd6d9318198" }
-codegen-core = { git = "https://github.com/0xfe-project/NJVM.git", rev = "cc1e2a4f541fad8464a088b3f1f8afd6d9318198" }
-aot-core = { git = "https://github.com/0xfe-project/NJVM.git", rev = "cc1e2a4f541fad8464a088b3f1f8afd6d9318198" }
-njvm-link = { git = "https://github.com/0xfe-project/NJVM.git", rev = "cc1e2a4f541fad8464a088b3f1f8afd6d9318198" }
+njvm = { git = "https://github.com/0xfe-project/NJVM.git", rev = "f3f768f72c1118c5d4a6680f949b88134ff07548", default-features = false, features = ["gpu", "wasm"] }
+njvm-ir = { git = "https://github.com/0xfe-project/NJVM.git", rev = "f3f768f72c1118c5d4a6680f949b88134ff07548" }
+codegen-core = { git = "https://github.com/0xfe-project/NJVM.git", rev = "f3f768f72c1118c5d4a6680f949b88134ff07548" }
+aot-core = { git = "https://github.com/0xfe-project/NJVM.git", rev = "f3f768f72c1118c5d4a6680f949b88134ff07548" }
 
 [dev-dependencies]
 tachyon = { workspace = true }
