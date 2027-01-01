@@ -535,6 +535,24 @@ impl Heap {
             if !self.shapes.is_marked(header.shape.0) {
                 shapes.push(header.shape);
                 self.mark_shapes(&mut shapes, &mut stack);
+            } else {
+                // An already-marked dictionary shape can be mutated in place by
+                // `dictionary_add` or `set_prototype`, inserting young keys or a
+                // young prototype without changing `header.shape`.
+                let shape = self.shapes.get(header.shape.0);
+                if let Some(prototype) = shape.prototype {
+                    stack.push(Value::object(prototype));
+                }
+                if shape.validity.0 != NONE {
+                    self.cells.mark(shape.validity.0);
+                }
+                if let Some(dictionary) = &shape.dictionary {
+                    stack.extend(
+                        dictionary
+                            .entries()
+                            .filter_map(|entry| entry.key.heap_value()),
+                    );
+                }
             }
             push_heap_values(&mut stack, self.values.slice(header.slots()));
             push_heap_values(&mut stack, self.values.slice(header.elements()));

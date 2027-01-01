@@ -594,6 +594,7 @@ impl Heap {
             shape = self.transition(shape, key, flags.with(PropertyFlags::AUTOINIT));
         }
         self.objects.get_mut(function.0).shape = shape;
+        self.write_barrier(function);
         Ok(shape)
     }
 
@@ -618,7 +619,9 @@ impl Heap {
         let header = self.objects.get_mut(function.0);
         header.shape = shape;
         header.set_slots(slots);
-        if header.has(flags::USED_AS_PROTOTYPE) {
+        let used_as_proto = header.has(flags::USED_AS_PROTOTYPE);
+        self.write_barrier(function);
+        if used_as_proto {
             self.invalidate(function);
         }
         Ok(())
@@ -882,6 +885,7 @@ impl Heap {
         let header = self.objects.get_mut(object.0);
         header.shape = shape;
         header.flags |= flags::DICTIONARY;
+        self.write_barrier(object);
         Ok(())
     }
 
@@ -1058,6 +1062,7 @@ impl Heap {
             shape = self.transition(shape, key, flags);
         }
         self.objects.get_mut(object.0).shape = shape;
+        self.write_barrier(object);
         Ok(())
     }
 

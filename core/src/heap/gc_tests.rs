@@ -238,3 +238,28 @@ fn sticky_minor_gc_preserves_young_via_add_property_and_weakmap() {
     assert!(!heap.is_live(Value::object(weak_key)), "unrooted WeakMap key must be collected by minor GC");
     heap.verify();
 }
+
+#[test]
+fn sticky_minor_gc_preserves_young_dictionary_key_on_old_object() {
+    let mut heap = Heap::default();
+    heap.set_gc_manual(true);
+    let old = heap.alloc_object(ObjectKind::Ordinary, None, 2).unwrap();
+    heap.roots().push(Value::object(old));
+    heap.enter_dictionary(old, &[]).unwrap();
+    // Promote both `old` and its dictionary shape into sticky-marked old gen.
+    heap.collect();
+
+    // Insert a brand-new young string key into the old dictionary shape.
+    let young_key = heap.alloc_string("young_dict_key").unwrap();
+    let key = crate::PropertyKey::atom(young_key);
+    heap.add_property(old, key, crate::PropertyFlags::DEFAULT, Value::NULL)
+        .unwrap();
+
+    // Minor GC must retain `young_key` even though `old`'s dictionary shape was already marked.
+    heap.collect_minor();
+    assert!(
+        heap.is_live(Value::string(young_key)),
+        "young key inserted into old dictionary shape must survive minor GC"
+    );
+    heap.verify();
+}
