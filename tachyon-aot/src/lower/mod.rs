@@ -28,32 +28,57 @@ use helpers::{
     ts_hint_to_val_type,
 };
 
-/// Parse, analyze via `tachyon-frontend`, lower to AOT IR, and run safepoint rooting.
+/// Parse, analyze via `tachyon-frontend` in a single pass (zero erasure, zero re-parse),
+/// lower to AOT IR, and run safepoint rooting.
 pub fn lower_source(
     filename: &str,
     source: &str,
     kind: SourceKind,
     goal: ParseGoal,
 ) -> Result<AotModule, Diagnostic> {
-    Ok(lower_with_source(filename, source, kind, goal)?.1)
+    Ok(lower_direct(filename, source, kind, goal)?.1)
 }
+
 use std::borrow::Cow;
+
+/// Single-pass lowering returning both `TachyonMetadata` (including struct layouts and GPU
+/// kernel specs) and the lowered `AotModule` without emitting JS or re-parsing.
+pub fn lower_direct(
+    filename: &str,
+    source: &str,
+    kind: SourceKind,
+    goal: ParseGoal,
+) -> Result<(TachyonMetadata, AotModule), Diagnostic> {
+    tachyon_frontend::with_direct_program(filename, source, kind, goal, |view, metadata| {
+        let mut l = ModuleLowerer::new(metadata);
+        let entry = l.lower_top_level(
+            view.function_headers(),
+            |i| Cow::Owned(view.function_at(i)),
+            view.non_functions().map(Cow::Owned),
+        );
+        finish(l, entry)
+    })
+}
+
+#[allow(dead_code)]
 pub(crate) fn lower_with_source<'s>(
     filename: &str,
     source: &'s str,
     kind: SourceKind,
     goal: ParseGoal,
 ) -> Result<(Cow<'s, str>, AotModule), Diagnostic> {
-    let (code, _, module) =
-        tachyon_frontend::with_program(filename, source, kind, goal, |view, metadata| {
-            let mut l = ModuleLowerer::new(metadata);
-            let entry = l.lower_top_level(
-                view.function_headers(),
-                |i| Cow::Owned(view.function_at(i)),
-                view.non_functions().map(Cow::Owned),
-            );
-            finish(l, entry)
-        })?;
+    let (metadata, module) = lower_direct(filename, source, kind, goal)?;
+    let needs_fallback = module.functions.iter().any(|f| !f.is_compiled())
+        || !metadata.struct_layouts.is_empty()
+        || !metadata.gpu_kernels.is_empty()
+        || !metadata.gpu_shared_vars.is_empty()
+        || source.contains("tachyon:unsafe")
+        || source.contains("tachyon:gpu");
+    let code = if needs_fallback {
+        Cow::Owned(tachyon_frontend::lower(filename, source, kind, goal)?.code)
+    } else {
+        Cow::Borrowed(source)
+    };
     Ok((code, module))
 }
 

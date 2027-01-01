@@ -107,6 +107,9 @@ impl Project<'_> {
                 ));
             } else {
                 for &item in bindings.as_named_imports().elements.nodes() {
+                    if item.is_type_only() {
+                        continue;
+                    }
                     let spec = item.as_import_specifier();
                     specs.push(ImportDeclarationSpecifier::ImportSpecifier(Box::new(
                         ImportSpecifier {
@@ -167,6 +170,9 @@ impl Project<'_> {
                     .filter(|c| c.kind() == Kind::NamedExports)
                 {
                     for &item in clause.as_named_exports().elements.nodes() {
+                        if item.is_type_only() {
+                            continue;
+                        }
                         let spec = item.as_export_specifier();
                         specifiers.push(ExportSpecifier {
                             span: self.span(item),

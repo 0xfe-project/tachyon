@@ -13,6 +13,7 @@ struct Project<'a> {
     cuts: &'a [(u32, u32)],
     cursor: std::cell::Cell<usize>,
     symbols: &'a HashMap<u32, u32>,
+    structs: &'a [crate::struct_layout::StructLayout],
 }
 impl Project<'_> {
     fn translated(&self, p: u32) -> u32 {
@@ -79,7 +80,15 @@ impl<'a> ProgramView<'a> {
         source: &'a str,
         symbols: &'a HashMap<u32, u32>,
     ) -> Self {
-        Self::from_tree(file, source, symbols, source, &[])
+        Self::from_tree_with_structs(file, source, symbols, source, &[], &[])
+    }
+    pub(super) fn with_structs(
+        file: P<tsrs_ast::SourceFile>,
+        source: &'a str,
+        symbols: &'a HashMap<u32, u32>,
+        structs: &'a [crate::struct_layout::StructLayout],
+    ) -> Self {
+        Self::from_tree_with_structs(file, source, symbols, source, &[], structs)
     }
     pub(super) fn from_tree(
         file: P<tsrs_ast::SourceFile>,
@@ -88,12 +97,23 @@ impl<'a> ProgramView<'a> {
         original: &'a str,
         cuts: &'a [(u32, u32)],
     ) -> Self {
+        Self::from_tree_with_structs(file, source, symbols, original, cuts, &[])
+    }
+    fn from_tree_with_structs(
+        file: P<tsrs_ast::SourceFile>,
+        source: &'a str,
+        symbols: &'a HashMap<u32, u32>,
+        original: &'a str,
+        cuts: &'a [(u32, u32)],
+        structs: &'a [crate::struct_layout::StructLayout],
+    ) -> Self {
         let p = Project {
             source,
             symbols,
             original,
             cuts,
             cursor: std::cell::Cell::new(0),
+            structs,
         };
         let nodes = file.statements().nodes();
         let nodes = if !cuts.is_empty()
@@ -153,4 +173,8 @@ impl<'a> ProgramView<'a> {
 fn hoisted(n: N) -> bool {
     n.kind() == Kind::FunctionDeclaration
         && !n.modifier_flags().contains(tsrs_ast::ModifierFlags::Export)
+        && !n
+            .modifier_flags()
+            .contains(tsrs_ast::ModifierFlags::Ambient)
+        && n.body().is_some()
 }

@@ -431,6 +431,93 @@ fn prepare<'a, T>(
     };
     Ok((code, metadata, Some(result)))
 }
+/// Single-pass, zero-erasure entry point for AOT lowering.
+///
+/// Parses `source` once with `tsrs`, runs semantic analysis + struct/GPU metadata
+/// collection once, and projects `ProgramView` directly from the first-pass AST
+/// without emitting erased JS or re-parsing. Callers that need erased JS for
+/// interpreter fallback (e.g. `eval`/`with`) can invoke `lower()` lazily on demand.
+pub fn with_direct_program<T>(
+    filename: &str,
+    source: &str,
+    kind: SourceKind,
+    goal: ParseGoal,
+    visitor: impl FnOnce(ProgramView<'_>, &TachyonMetadata) -> T,
+) -> Result<(TachyonMetadata, T), Diagnostic> {
+    let region = tsrs_core::arena::Region::new_scratch(65536);
+    let _scope = region.enter();
+    let sanitized = sanitize_comments(
+        source,
+        kind == SourceKind::JavaScript && goal != ParseGoal::Module,
+    );
+    let text = sanitized.as_deref().unwrap_or(source);
+    let mut file = phase!(0, parse(text, kind));
+    if kind == SourceKind::JavaScript
+        && goal != ParseGoal::Module
+        && (!file.diagnostics().is_empty() || text.contains("let\n") || text.contains("let\r"))
+        && let Some(recovered) = checks::recover(file, text)
+    {
+        file = phase!(0, parse(&recovered, kind));
+    }
+
+    let transformed = kind != SourceKind::JavaScript;
+    if transformed && let Some(d) = file.diagnostics().first() {
+        let span = d
+            .pos()
+            .zip(d.end())
+            .map(|(start, end)| SourceSpan { start, end });
+        let (line, column) = position(source, span.map_or(0, |s| s.start as usize));
+        return Err(Diagnostic {
+            message: d.localize(),
+            filename: filename.into(),
+            span,
+            line,
+            column,
+        });
+    }
+    let (mut metadata, symbols) =
+        analysis::run(file, source, filename, goal, !transformed, true, false)?;
+    metadata.transformed = transformed;
+    if transformed {
+        metadata.struct_layouts = struct_layout::collect_struct_layouts_checked(source, file)
+            .map_err(|err| {
+                let (line, column) = position(source, err.offset);
+                Diagnostic {
+                    message: err.message,
+                    filename: filename.into(),
+                    span: Some(SourceSpan {
+                        start: err.offset as u32,
+                        end: err.offset as u32,
+                    }),
+                    line,
+                    column,
+                }
+            })?;
+        let (gpu_kernels, gpu_shared_vars) =
+            gpu::collect_gpu_metadata_checked(source, file, &metadata.struct_layouts).map_err(
+                |err| {
+                    let (line, column) = position(source, err.offset);
+                    Diagnostic {
+                        message: err.message,
+                        filename: filename.into(),
+                        span: Some(SourceSpan {
+                            start: err.offset as u32,
+                            end: err.offset as u32,
+                        }),
+                        line,
+                        column,
+                    }
+                },
+            )?;
+        metadata.gpu_kernels = gpu_kernels;
+        metadata.gpu_shared_vars = gpu_shared_vars;
+    }
+    let view = ProgramView::with_structs(file, text, &symbols, &metadata.struct_layouts);
+    drop(_scope);
+    let result = visitor(view, &metadata);
+    Ok((metadata, result))
+}
+
 /// Consume projected statements while the underlying syntax arena is alive.
 pub fn with_program<'a, T>(
     filename: &str,
@@ -729,6 +816,36 @@ mod tests {
         .unwrap();
         assert!(!output.code.contains("jsx-runtime"), "{}", output.code);
         assert!(output.code.contains("42"), "{}", output.code);
+    }
+
+    #[test]
+    fn with_direct_program_handles_module_tsx_struct_and_kernel_in_one_pass() {
+        let src = r#"
+            import { helper, type OnlyType } from "./dep";
+            //@tachyon struct
+            export interface Vec2 { x: number; y: number; }
+            //@tachyon kernel workgroup(64, 1, 1)
+            export function scale(a: number): void {}
+            export const view: OnlyType = <div id="root"><span>{helper(1)}</span></div>;
+        "#;
+        let (meta, stmt_count) = with_direct_program(
+            "view.tsx",
+            src,
+            SourceKind::Tsx,
+            ParseGoal::Module,
+            |view, m| {
+                assert_eq!(m.struct_layouts.len(), 1);
+                assert_eq!(m.struct_layouts[0].name, "Vec2");
+                assert_eq!(m.gpu_kernels.len(), 1);
+                assert_eq!(m.gpu_kernels[0].name, "scale");
+                let stmts: Vec<_> = view.statements().collect();
+                assert!(!stmts.is_empty());
+                stmts.len()
+            },
+        )
+        .unwrap();
+        assert!(meta.transformed);
+        assert!(stmt_count >= 4);
     }
 
     #[test]

@@ -12,7 +12,7 @@ use codegen_core::OptimizationLevel;
 use tachyon_frontend::{ParseGoal, SourceKind};
 
 use crate::backend::compile_with_backend;
-use crate::lower::lower_with_source;
+use crate::lower::lower_direct;
 use crate::njvm_backend::{
     NjvmBackend, NjvmBackendConfig, NjvmBackendOutput, PrecompiledGpuKernel, host_target_spec,
 };
@@ -106,19 +106,9 @@ impl std::error::Error for NativeBuildError {}
 fn compile_precompiled_gpu_kernels(
     filename: &str,
     source: &str,
-    source_kind: SourceKind,
+    metadata: &tachyon_frontend::TachyonMetadata,
 ) -> Result<Vec<PrecompiledGpuKernel>, NativeBuildError> {
-    if !matches!(source_kind, SourceKind::TypeScript | SourceKind::Tsx)
-        || !source.contains("@tachyon")
-    {
-        return Ok(Vec::new());
-    }
-    // Only compile if the file actually has GPU kernels
-    let lowered = tachyon_frontend::lower(filename, source, source_kind, ParseGoal::Script)
-        .map_err(|e| NativeBuildError {
-            message: format!("frontend lower failed: {e}"),
-        })?;
-    if lowered.metadata.gpu_kernels.is_empty() {
+    if metadata.gpu_kernels.is_empty() {
         return Ok(Vec::new());
     }
     let compiled =
@@ -137,6 +127,31 @@ fn compile_precompiled_gpu_kernels(
         .collect())
 }
 
+fn maybe_emit_fallback_js(
+    filename: &str,
+    source: &str,
+    source_kind: SourceKind,
+    goal: ParseGoal,
+    metadata: &tachyon_frontend::TachyonMetadata,
+    module: &crate::module::AotModule,
+) -> Result<Option<String>, NativeBuildError> {
+    let needs_fallback = module.functions.iter().any(|f| !f.is_compiled())
+        || !metadata.struct_layouts.is_empty()
+        || !metadata.gpu_kernels.is_empty()
+        || !metadata.gpu_shared_vars.is_empty()
+        || source.contains("tachyon:unsafe")
+        || source.contains("tachyon:gpu");
+    if !needs_fallback {
+        return Ok(None);
+    }
+    let lowered = tachyon_frontend::lower(filename, source, source_kind, goal).map_err(|e| {
+        NativeBuildError {
+            message: format!("fallback JS emit failed: {e}"),
+        }
+    })?;
+    Ok(Some(lowered.code))
+}
+
 pub fn compile_source_to_image(
     filename: &str,
     source: &str,
@@ -145,15 +160,17 @@ pub fn compile_source_to_image(
     opt_level: OptimizationLevel,
     gc_stress_interval: u32,
 ) -> Result<(Vec<u8>, NjvmBackendOutput), NativeBuildError> {
-    let (fallback_js, module) =
-        lower_with_source(filename, source, source_kind, goal).map_err(|e| NativeBuildError {
+    let (metadata, module) =
+        lower_direct(filename, source, source_kind, goal).map_err(|e| NativeBuildError {
             message: format!("AOT IR lowering failed: {e}"),
         })?;
 
-    let precompiled_gpu_kernels = compile_precompiled_gpu_kernels(filename, source, source_kind)?;
+    let precompiled_gpu_kernels = compile_precompiled_gpu_kernels(filename, source, &metadata)?;
+    let fallback_js_source =
+        maybe_emit_fallback_js(filename, source, source_kind, goal, &metadata, &module)?;
     let njvm_cfg = NjvmBackendConfig {
         emit_main: true,
-        fallback_js_source: Some(fallback_js.into_owned()),
+        fallback_js_source,
         precompiled_gpu_kernels,
         gc_stress_interval,
         target: host_target_spec(),
@@ -181,15 +198,17 @@ pub fn compile_source_to_native(
     output_exe: &Path,
     config: &NativeBuildConfig,
 ) -> Result<NativeBuildArtifact, NativeBuildError> {
-    let (fallback_js, module) =
-        lower_with_source(filename, source, source_kind, goal).map_err(|e| NativeBuildError {
+    let (metadata, module) =
+        lower_direct(filename, source, source_kind, goal).map_err(|e| NativeBuildError {
             message: format!("AOT IR lowering failed: {e}"),
         })?;
 
-    let precompiled_gpu_kernels = compile_precompiled_gpu_kernels(filename, source, source_kind)?;
+    let precompiled_gpu_kernels = compile_precompiled_gpu_kernels(filename, source, &metadata)?;
+    let fallback_js_source =
+        maybe_emit_fallback_js(filename, source, source_kind, goal, &metadata, &module)?;
     let njvm_cfg = NjvmBackendConfig {
         emit_main: true,
-        fallback_js_source: Some(fallback_js.into_owned()),
+        fallback_js_source,
         precompiled_gpu_kernels,
         gc_stress_interval: config.gc_stress_interval,
         target: host_target_spec(),
