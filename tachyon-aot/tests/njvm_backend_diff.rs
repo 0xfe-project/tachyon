@@ -732,3 +732,54 @@ fn diff_json_fastpath_and_fallbacks() {
     "#;
     assert_diff("json_fastpath_and_fallbacks", src, SourceKind::JavaScript);
 }
+
+#[test]
+fn diff_multi_stmt_inline_and_fixed_point_sra() {
+    assert_diff(
+        "multi_stmt_inline_and_sra",
+        r#"
+function clampAdd(a, b, hi) {
+    let s = a + b;
+    if (s > hi) {
+        return hi;
+    }
+    let adj = s * 2;
+    return adj - 1;
+}
+
+function makePair(x, y) {
+    let inner = { v: x + y };
+    let outer = { a: inner, b: y - x };
+    return outer.a.v + outer.b;
+}
+
+function swapAndTuple(n) {
+    let p = { x: 1, y: 2 };
+    let acc = 0;
+    for (let i = 0; i < n; i++) {
+        p = { x: p.y + 1, y: p.x + i };
+        let tup = [p.x, p.y, i];
+        tup[0] = tup[0] + tup[2];
+        acc += tup[0] + tup[1] + tup.length;
+    }
+    return acc + p.x + p.y;
+}
+
+function closureInline(k) {
+    let f = (x) => {
+        let t = x + k;
+        if (t > 20) return t - 5;
+        return t * 3;
+    };
+    return f(4) + f(18);
+}
+
+let s1 = 0;
+for (let i = 0; i < 10; i++) {
+    s1 += clampAdd(i, i + 3, 12) + makePair(i, i * 2);
+}
+console.log(s1, swapAndTuple(12), closureInline(7));
+"#,
+        SourceKind::JavaScript,
+    );
+}

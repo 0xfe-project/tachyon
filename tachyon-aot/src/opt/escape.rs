@@ -1,25 +1,1159 @@
-//! Escape analysis and scalar replacement pass (target-independent IR pass).
+//! Escape analysis and fixed-point scalar replacement of aggregates (SRA).
 //!
-//! 1. **Non-escaping numeric-string scalar replacement**:
+//! 1. **Fixed-point aggregate SRA** (iterated up to `MAX_SRA_ROUNDS` per function):
+//!    - Non-escaping `NewObj` locals (uniform shape, distinct keys, no `__proto__`,
+//!      definitely initialized before use, only accessed via named `PropGet` / `PropSet`
+//!      on known shape keys) -> one scalar local per read/written field.
+//!    - Non-escaping fixed-length `NewArray` locals (uniform constant length, definitely
+//!      initialized before use, only accessed at in-bounds constant indices or `.length`)
+//!      -> one scalar local per element.
+//!    - Non-escaping dead `MakeClosure` / `NewObj` / `NewArray` locals with zero uses
+//!      (e.g. left behind after closure inlining) -> eliminated while preserving any
+//!      side-effecting subexpressions.
+//! 2. **Non-escaping numeric-string scalar replacement**:
 //!    When a non-param local `t` is only assigned `<num> + ""` (or `"" + <num>`)
 //!    and every read of `t` is exclusively `t.length` or `t.charCodeAt(idx)`, `t`
-//!    never escapes. We replace `t` with a stack `F64` local holding `<num>` and
-//!    rewrite its uses to `NumStrLen` / `NumStrCharCodeAt`, eliminating heap
-//!    string allocations on the hot path while keeping full JS fallback.
+//!    never escapes and is replaced with an unboxed `F64` local.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::ir::{
-    BinOp, ConstLit, ConvertOp, Effects, Expr, ExprKind, LocalId, PropKey, Stmt, StmtKind, ValType,
+    BinOp, ConstLit, ConvertOp, Effects, Expr, ExprKind, LocalId, PropKey, ShapeDescId, Stmt,
+    StmtKind, StringId, ValType,
 };
-use crate::module::{AotFunction, AotModule, FunctionLowering};
+use crate::module::{AotFunction, AotModule, FunctionLowering, LocalDecl, ShapeDescriptor};
+
+const MAX_SRA_ROUNDS: usize = 6;
+const MAX_SRA_FIELDS: usize = 16;
 
 pub fn run(module: &mut AotModule) {
     let strings = module.strings.clone();
+    let shapes = module.shapes.clone();
     for func in &mut module.functions {
+        scalar_replace_aggregates(func, &shapes, &strings);
         scalar_replace_num_strings(func, &strings);
     }
 }
+
+// ============================================================================
+// Part 1: Fixed-point aggregate SRA (NewObj / fixed NewArray / dead MakeClosure)
+// ============================================================================
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AggKind {
+    Object(ShapeDescId),
+    Array(usize),
+    DeadClosure,
+}
+
+#[derive(Default)]
+struct AggInfo {
+    kind: Option<AggKind>,
+    defs: usize,
+    uses: usize,
+    escaped: bool,
+    read_slots: HashSet<usize>,
+    written_slots: HashSet<usize>,
+}
+
+fn const_array_index(e: &Expr, len: usize) -> Option<usize> {
+    match e.kind {
+        ExprKind::Const(ConstLit::I32(v)) if v >= 0 && (v as usize) < len => Some(v as usize),
+        ExprKind::Const(ConstLit::U32(v)) if (v as usize) < len => Some(v as usize),
+        ExprKind::Const(ConstLit::F64(f))
+            if f.is_finite() && f >= 0.0 && f.fract() == 0.0 && (f as usize) < len =>
+        {
+            Some(f as usize)
+        }
+        _ => None,
+    }
+}
+
+fn shape_key_index(shapes: &[ShapeDescriptor], strings: &[String], shape: ShapeDescId, key: StringId) -> Option<usize> {
+    let desc = shapes.get(shape.0 as usize)?;
+    if desc.keys.len() > MAX_SRA_FIELDS {
+        return None;
+    }
+    desc.keys.iter().position(|&k| k == key).filter(|_| {
+        // Reject shapes with duplicate keys or __proto__
+        let mut seen = HashSet::with_capacity(desc.keys.len());
+        for &k in &desc.keys {
+            if strings.get(k.0 as usize).map(String::as_str) == Some("__proto__") {
+                return false;
+            }
+            if !seen.insert(k) {
+                return false;
+            }
+        }
+        true
+    })
+}
+
+fn shape_is_sra_eligible(shapes: &[ShapeDescriptor], strings: &[String], shape: ShapeDescId, val_len: usize) -> bool {
+    let Some(desc) = shapes.get(shape.0 as usize) else {
+        return false;
+    };
+    if desc.keys.len() != val_len || desc.keys.len() > MAX_SRA_FIELDS {
+        return false;
+    }
+    let mut seen = HashSet::with_capacity(desc.keys.len());
+    for &k in &desc.keys {
+        if strings.get(k.0 as usize).map(String::as_str) == Some("__proto__") {
+            return false;
+        }
+        if !seen.insert(k) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Pass 1: discover candidate locals based solely on their definitions.
+fn discover_agg_defs(
+    stmts: &[Stmt],
+    shapes: &[ShapeDescriptor],
+    strings: &[String],
+    info: &mut HashMap<LocalId, AggInfo>,
+) {
+    for s in stmts {
+        match &s.kind {
+            StmtKind::AssignLocal { local, value } => {
+                let entry = info.entry(*local).or_default();
+                entry.defs += 1;
+                let def_kind = match &value.kind {
+                    ExprKind::NewObj { shape, values, .. }
+                        if shape_is_sra_eligible(shapes, strings, *shape, values.len()) =>
+                    {
+                        Some(AggKind::Object(*shape))
+                    }
+                    ExprKind::NewArray { elements, .. }
+                        if !elements.is_empty() && elements.len() <= MAX_SRA_FIELDS =>
+                    {
+                        Some(AggKind::Array(elements.len()))
+                    }
+                    ExprKind::MakeClosure { .. } => Some(AggKind::DeadClosure),
+                    _ => None,
+                };
+                match (&entry.kind, def_kind) {
+                    (None, Some(k)) if !entry.escaped => entry.kind = Some(k),
+                    (Some(existing), Some(k)) if *existing == k && !entry.escaped => {}
+                    _ => {
+                        entry.escaped = true;
+                        entry.kind = None;
+                    }
+                }
+            }
+            StmtKind::Block { body, .. } => discover_agg_defs(body, shapes, strings, info),
+            StmtKind::If {
+                then_body,
+                else_body,
+                ..
+            } => {
+                discover_agg_defs(then_body, shapes, strings, info);
+                if let Some(eb) = else_body {
+                    discover_agg_defs(eb, shapes, strings, info);
+                }
+            }
+            StmtKind::Loop { body, update, .. } => {
+                discover_agg_defs(body, shapes, strings, info);
+                if let Some(u) = update {
+                    discover_agg_defs(u, shapes, strings, info);
+                }
+            }
+            StmtKind::Switch {
+                cases,
+                default_body,
+                ..
+            } => {
+                for c in cases {
+                    discover_agg_defs(&c.body, shapes, strings, info);
+                }
+                if let Some(d) = default_body {
+                    discover_agg_defs(d, shapes, strings, info);
+                }
+            }
+            StmtKind::Try {
+                try_body,
+                catch_local,
+                catch_body,
+                finally_body,
+            } => {
+                if let Some(cl) = catch_local {
+                    let entry = info.entry(*cl).or_default();
+                    entry.escaped = true;
+                    entry.kind = None;
+                }
+                discover_agg_defs(try_body, shapes, strings, info);
+                if let Some(cb) = catch_body {
+                    discover_agg_defs(cb, shapes, strings, info);
+                }
+                if let Some(fb) = finally_body {
+                    discover_agg_defs(fb, shapes, strings, info);
+                }
+            }
+            StmtKind::Suspend { result_local, .. } => {
+                let entry = info.entry(*result_local).or_default();
+                entry.escaped = true;
+                entry.kind = None;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Pass 2: verify every use of candidate locals is non-escaping and definitely initialized.
+fn analyze_agg_uses_stmts(
+    stmts: &[Stmt],
+    shapes: &[ShapeDescriptor],
+    strings: &[String],
+    info: &mut HashMap<LocalId, AggInfo>,
+    must_init: &mut HashSet<LocalId>,
+) {
+    for s in stmts {
+        match &s.kind {
+            StmtKind::AssignLocal { local, value } => {
+                analyze_agg_uses_expr(value, shapes, strings, info, must_init);
+                must_init.insert(*local);
+            }
+            StmtKind::Expr(e)
+            | StmtKind::AssignGlobal { value: e, .. }
+            | StmtKind::AssignUpvalue { value: e, .. }
+            | StmtKind::Throw { value: e, .. }
+            | StmtKind::Suspend { value: e, .. } => {
+                analyze_agg_uses_expr(e, shapes, strings, info, must_init);
+            }
+            StmtKind::PropSet {
+                object, key, value, ..
+            } => {
+                let mut handled_obj = false;
+                if let ExprKind::Local(lid) = object.kind
+                    && let PropKey::Named(k) = key
+                    && let Some(entry) = info.get_mut(&lid)
+                    && !entry.escaped
+                    && let Some(AggKind::Object(shape)) = entry.kind
+                {
+                    if must_init.contains(&lid)
+                        && let Some(slot) = shape_key_index(shapes, strings, shape, *k)
+                    {
+                        entry.uses += 1;
+                        entry.written_slots.insert(slot);
+                        handled_obj = true;
+                    } else {
+                        entry.escaped = true;
+                    }
+                }
+                if !handled_obj {
+                    analyze_agg_uses_expr(object, shapes, strings, info, must_init);
+                }
+                if let PropKey::Computed(k) = key {
+                    analyze_agg_uses_expr(k, shapes, strings, info, must_init);
+                }
+                analyze_agg_uses_expr(value, shapes, strings, info, must_init);
+            }
+            StmtKind::ElemSet {
+                container,
+                index,
+                value,
+                typed,
+                ..
+            } => {
+                let mut handled_arr = false;
+                if typed.is_none()
+                    && let ExprKind::Local(lid) = container.kind
+                    && let Some(entry) = info.get_mut(&lid)
+                    && !entry.escaped
+                    && let Some(AggKind::Array(len)) = entry.kind
+                {
+                    if must_init.contains(&lid)
+                        && let Some(slot) = const_array_index(index, len)
+                    {
+                        entry.uses += 1;
+                        entry.written_slots.insert(slot);
+                        handled_arr = true;
+                    } else {
+                        entry.escaped = true;
+                    }
+                }
+                if !handled_arr {
+                    analyze_agg_uses_expr(container, shapes, strings, info, must_init);
+                }
+                analyze_agg_uses_expr(index, shapes, strings, info, must_init);
+                analyze_agg_uses_expr(value, shapes, strings, info, must_init);
+            }
+            StmtKind::SoaSet { index, value, .. } => {
+                analyze_agg_uses_expr(index, shapes, strings, info, must_init);
+                analyze_agg_uses_expr(value, shapes, strings, info, must_init);
+            }
+            StmtKind::Block { body, .. } => {
+                let mut sub_init = must_init.clone();
+                analyze_agg_uses_stmts(body, shapes, strings, info, &mut sub_init);
+                // Conservative: do not assume block completed without break
+            }
+            StmtKind::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                analyze_agg_uses_expr(cond, shapes, strings, info, must_init);
+                let mut then_init = must_init.clone();
+                analyze_agg_uses_stmts(then_body, shapes, strings, info, &mut then_init);
+                if let Some(eb) = else_body {
+                    let mut else_init = must_init.clone();
+                    analyze_agg_uses_stmts(eb, shapes, strings, info, &mut else_init);
+                    for &lid in &then_init {
+                        if else_init.contains(&lid) {
+                            must_init.insert(lid);
+                        }
+                    }
+                }
+            }
+            StmtKind::Loop {
+                cond, body, update, ..
+            } => {
+                if let Some(c) = cond {
+                    analyze_agg_uses_expr(c, shapes, strings, info, must_init);
+                }
+                let mut body_init = must_init.clone();
+                analyze_agg_uses_stmts(body, shapes, strings, info, &mut body_init);
+                if let Some(u) = update {
+                    let mut upd_init = must_init.clone();
+                    analyze_agg_uses_stmts(u, shapes, strings, info, &mut upd_init);
+                }
+            }
+            StmtKind::Switch {
+                subject,
+                cases,
+                default_body,
+                ..
+            } => {
+                analyze_agg_uses_expr(subject, shapes, strings, info, must_init);
+                for c in cases {
+                    analyze_agg_uses_expr(&c.test, shapes, strings, info, must_init);
+                    let mut case_init = must_init.clone();
+                    analyze_agg_uses_stmts(&c.body, shapes, strings, info, &mut case_init);
+                }
+                if let Some(d) = default_body {
+                    let mut def_init = must_init.clone();
+                    analyze_agg_uses_stmts(d, shapes, strings, info, &mut def_init);
+                }
+            }
+            StmtKind::Try {
+                try_body,
+                catch_body,
+                finally_body,
+                ..
+            } => {
+                let mut try_init = must_init.clone();
+                analyze_agg_uses_stmts(try_body, shapes, strings, info, &mut try_init);
+                if let Some(cb) = catch_body {
+                    let mut catch_init = must_init.clone();
+                    analyze_agg_uses_stmts(cb, shapes, strings, info, &mut catch_init);
+                }
+                if let Some(fb) = finally_body {
+                    let mut fin_init = must_init.clone();
+                    analyze_agg_uses_stmts(fb, shapes, strings, info, &mut fin_init);
+                }
+            }
+            StmtKind::Return { value } => {
+                if let Some(v) = value {
+                    analyze_agg_uses_expr(v, shapes, strings, info, must_init);
+                }
+            }
+            StmtKind::Break { .. } | StmtKind::Continue { .. } => {}
+        }
+    }
+}
+
+fn analyze_agg_uses_expr(
+    expr: &Expr,
+    shapes: &[ShapeDescriptor],
+    strings: &[String],
+    info: &mut HashMap<LocalId, AggInfo>,
+    must_init: &HashSet<LocalId>,
+) {
+    match &expr.kind {
+        ExprKind::PropGet { object, key, .. } => {
+            if let ExprKind::Local(lid) = object.kind
+                && let PropKey::Named(k) = key
+                && let Some(entry) = info.get_mut(&lid)
+                && !entry.escaped
+            {
+                match entry.kind {
+                    Some(AggKind::Object(shape)) => {
+                        if must_init.contains(&lid)
+                            && let Some(slot) = shape_key_index(shapes, strings, shape, *k)
+                        {
+                            entry.uses += 1;
+                            entry.read_slots.insert(slot);
+                            return;
+                        }
+                        entry.escaped = true;
+                        return;
+                    }
+                    Some(AggKind::Array(_))
+                        if strings.get(k.0 as usize).map(String::as_str) == Some("length") =>
+                    {
+                        if must_init.contains(&lid) {
+                            entry.uses += 1;
+                            return;
+                        }
+                        entry.escaped = true;
+                        return;
+                    }
+                    _ => {
+                        entry.escaped = true;
+                        return;
+                    }
+                }
+            }
+            analyze_agg_uses_expr(object, shapes, strings, info, must_init);
+            if let PropKey::Computed(k) = key {
+                analyze_agg_uses_expr(k, shapes, strings, info, must_init);
+            }
+        }
+        ExprKind::ElemGet {
+            container,
+            index,
+            typed,
+            ..
+        } => {
+            if typed.is_none()
+                && let ExprKind::Local(lid) = container.kind
+                && let Some(entry) = info.get_mut(&lid)
+                && !entry.escaped
+                && let Some(AggKind::Array(len)) = entry.kind
+            {
+                if must_init.contains(&lid)
+                    && let Some(slot) = const_array_index(index, len)
+                {
+                    entry.uses += 1;
+                    entry.read_slots.insert(slot);
+                    analyze_agg_uses_expr(index, shapes, strings, info, must_init);
+                    return;
+                }
+                entry.escaped = true;
+                analyze_agg_uses_expr(index, shapes, strings, info, must_init);
+                return;
+            }
+            analyze_agg_uses_expr(container, shapes, strings, info, must_init);
+            analyze_agg_uses_expr(index, shapes, strings, info, must_init);
+        }
+        ExprKind::LenGet { container } => {
+            if let ExprKind::Local(lid) = container.kind
+                && let Some(entry) = info.get_mut(&lid)
+                && !entry.escaped
+                && let Some(AggKind::Array(_)) = entry.kind
+            {
+                if must_init.contains(&lid) {
+                    entry.uses += 1;
+                    return;
+                }
+                entry.escaped = true;
+                return;
+            }
+            analyze_agg_uses_expr(container, shapes, strings, info, must_init);
+        }
+        ExprKind::Local(lid) => {
+            if let Some(entry) = info.get_mut(lid) {
+                entry.escaped = true;
+            }
+        }
+        ExprKind::Const(_)
+        | ExprKind::This
+        | ExprKind::GlobalGet { .. }
+        | ExprKind::UpvalueGet { .. }
+        | ExprKind::SoaReset { .. }
+        | ExprKind::SoaLen { .. } => {}
+        ExprKind::Unary { arg, .. }
+        | ExprKind::Convert { arg, .. }
+        | ExprKind::NewTypedArray { arg, .. }
+        | ExprKind::NumStrLen { value: arg, .. }
+        | ExprKind::SoaGet { index: arg, .. } => {
+            analyze_agg_uses_expr(arg, shapes, strings, info, must_init);
+        }
+        ExprKind::Binary { lhs, rhs, .. }
+        | ExprKind::Logical { lhs, rhs, .. }
+        | ExprKind::ArrayPush1 {
+            array: lhs,
+            value: rhs,
+            ..
+        }
+        | ExprKind::StrCharCodeAt {
+            string: lhs,
+            index: rhs,
+            ..
+        }
+        | ExprKind::RawMemLoad {
+            ptr: lhs,
+            offset: rhs,
+            ..
+        }
+        | ExprKind::NumStrCharCodeAt {
+            value: lhs,
+            index: rhs,
+            ..
+        } => {
+            analyze_agg_uses_expr(lhs, shapes, strings, info, must_init);
+            analyze_agg_uses_expr(rhs, shapes, strings, info, must_init);
+        }
+        ExprKind::Select {
+            cond,
+            then_expr,
+            else_expr,
+        }
+        | ExprKind::RawMemStore {
+            ptr: cond,
+            offset: then_expr,
+            value: else_expr,
+            ..
+        } => {
+            analyze_agg_uses_expr(cond, shapes, strings, info, must_init);
+            analyze_agg_uses_expr(then_expr, shapes, strings, info, must_init);
+            analyze_agg_uses_expr(else_expr, shapes, strings, info, must_init);
+        }
+        ExprKind::CallDirect { args, .. }
+        | ExprKind::CallAbi { args, .. }
+        | ExprKind::NewObj { values: args, .. }
+        | ExprKind::NewArray { elements: args, .. }
+        | ExprKind::MakeClosure { captures: args, .. }
+        | ExprKind::SoaPush { fields: args, .. } => {
+            for a in args {
+                analyze_agg_uses_expr(a, shapes, strings, info, must_init);
+            }
+        }
+        ExprKind::CallDynamic {
+            callee,
+            this_arg,
+            args,
+            ..
+        } => {
+            analyze_agg_uses_expr(callee, shapes, strings, info, must_init);
+            if let Some(t) = this_arg {
+                analyze_agg_uses_expr(t, shapes, strings, info, must_init);
+            }
+            for a in args {
+                analyze_agg_uses_expr(a, shapes, strings, info, must_init);
+            }
+        }
+        ExprKind::ArrayHoCall {
+            array,
+            captures,
+            init,
+            ..
+        } => {
+            analyze_agg_uses_expr(array, shapes, strings, info, must_init);
+            for c in captures {
+                analyze_agg_uses_expr(c, shapes, strings, info, must_init);
+            }
+            if let Some(i) = init {
+                analyze_agg_uses_expr(i, shapes, strings, info, must_init);
+            }
+        }
+        ExprKind::ArrayFilterMapReduce {
+            array,
+            filter_caps,
+            map_caps,
+            reduce_caps,
+            init,
+            ..
+        } => {
+            analyze_agg_uses_expr(array, shapes, strings, info, must_init);
+            for c in filter_caps
+                .iter()
+                .chain(map_caps.iter())
+                .chain(reduce_caps.iter())
+            {
+                analyze_agg_uses_expr(c, shapes, strings, info, must_init);
+            }
+            analyze_agg_uses_expr(init, shapes, strings, info, must_init);
+        }
+        ExprKind::ArrayFilterLen {
+            array, filter_caps, ..
+        } => {
+            analyze_agg_uses_expr(array, shapes, strings, info, must_init);
+            for c in filter_caps {
+                analyze_agg_uses_expr(c, shapes, strings, info, must_init);
+            }
+        }
+    }
+}
+
+struct AggReplacement {
+    kind: AggKind,
+    /// Slot index -> scalar LocalId (only for slots that are read).
+    slot_locals: HashMap<usize, LocalId>,
+}
+
+fn fresh_sra_local(locals: &mut Vec<LocalDecl>, ty: ValType, prefix: &str) -> LocalId {
+    let id = LocalId(locals.len() as u32);
+    locals.push(LocalDecl {
+        id,
+        name: format!("{prefix}_{}", id.0),
+        ty,
+        is_param: false,
+        symbol_id: None,
+    });
+    id
+}
+
+fn expr_mentions_any_local(e: &Expr, set: &HashSet<LocalId>) -> bool {
+    match &e.kind {
+        ExprKind::Local(id) => set.contains(id),
+        ExprKind::Const(_)
+        | ExprKind::This
+        | ExprKind::GlobalGet { .. }
+        | ExprKind::UpvalueGet { .. }
+        | ExprKind::SoaReset { .. }
+        | ExprKind::SoaLen { .. } => false,
+        ExprKind::Unary { arg, .. }
+        | ExprKind::Convert { arg, .. }
+        | ExprKind::LenGet { container: arg }
+        | ExprKind::NewTypedArray { arg, .. }
+        | ExprKind::NumStrLen { value: arg, .. }
+        | ExprKind::SoaGet { index: arg, .. } => expr_mentions_any_local(arg, set),
+        ExprKind::Binary { lhs, rhs, .. }
+        | ExprKind::Logical { lhs, rhs, .. }
+        | ExprKind::ElemGet {
+            container: lhs,
+            index: rhs,
+            ..
+        }
+        | ExprKind::ArrayPush1 {
+            array: lhs,
+            value: rhs,
+            ..
+        }
+        | ExprKind::StrCharCodeAt {
+            string: lhs,
+            index: rhs,
+            ..
+        }
+        | ExprKind::RawMemLoad {
+            ptr: lhs,
+            offset: rhs,
+            ..
+        }
+        | ExprKind::NumStrCharCodeAt {
+            value: lhs,
+            index: rhs,
+            ..
+        } => expr_mentions_any_local(lhs, set) || expr_mentions_any_local(rhs, set),
+        ExprKind::Select {
+            cond,
+            then_expr,
+            else_expr,
+        }
+        | ExprKind::RawMemStore {
+            ptr: cond,
+            offset: then_expr,
+            value: else_expr,
+            ..
+        } => {
+            expr_mentions_any_local(cond, set)
+                || expr_mentions_any_local(then_expr, set)
+                || expr_mentions_any_local(else_expr, set)
+        }
+        ExprKind::PropGet { object, key, .. } => {
+            expr_mentions_any_local(object, set)
+                || matches!(key, PropKey::Computed(k) if expr_mentions_any_local(k, set))
+        }
+        ExprKind::CallDirect { args, .. }
+        | ExprKind::CallAbi { args, .. }
+        | ExprKind::NewObj { values: args, .. }
+        | ExprKind::NewArray { elements: args, .. }
+        | ExprKind::MakeClosure { captures: args, .. }
+        | ExprKind::SoaPush { fields: args, .. } => {
+            args.iter().any(|a| expr_mentions_any_local(a, set))
+        }
+        ExprKind::CallDynamic {
+            callee,
+            this_arg,
+            args,
+            ..
+        } => {
+            expr_mentions_any_local(callee, set)
+                || this_arg
+                    .as_deref()
+                    .is_some_and(|t| expr_mentions_any_local(t, set))
+                || args.iter().any(|a| expr_mentions_any_local(a, set))
+        }
+        ExprKind::ArrayHoCall {
+            array,
+            captures,
+            init,
+            ..
+        } => {
+            expr_mentions_any_local(array, set)
+                || captures.iter().any(|c| expr_mentions_any_local(c, set))
+                || init
+                    .as_deref()
+                    .is_some_and(|i| expr_mentions_any_local(i, set))
+        }
+        ExprKind::ArrayFilterMapReduce {
+            array,
+            filter_caps,
+            map_caps,
+            reduce_caps,
+            init,
+            ..
+        } => {
+            expr_mentions_any_local(array, set)
+                || filter_caps
+                    .iter()
+                    .chain(map_caps.iter())
+                    .chain(reduce_caps.iter())
+                    .any(|c| expr_mentions_any_local(c, set))
+                || expr_mentions_any_local(init, set)
+        }
+        ExprKind::ArrayFilterLen {
+            array, filter_caps, ..
+        } => {
+            expr_mentions_any_local(array, set)
+                || filter_caps.iter().any(|c| expr_mentions_any_local(c, set))
+        }
+    }
+}
+
+fn rewrite_agg_stmts(
+    stmts: &mut Vec<Stmt>,
+    shapes: &[ShapeDescriptor],
+    strings: &[String],
+    repls: &HashMap<LocalId, AggReplacement>,
+    locals: &mut Vec<LocalDecl>,
+) {
+    let mut out = Vec::with_capacity(stmts.len());
+    for mut stmt in std::mem::take(stmts) {
+        match &mut stmt.kind {
+            StmtKind::AssignLocal { local, value } => {
+                rewrite_agg_expr(value, shapes, strings, repls);
+                if let Some(repl) = repls.get(local) {
+                    match &mut value.kind {
+                        ExprKind::NewObj { values, .. } | ExprKind::NewArray { elements: values, .. } => {
+                            let vals = std::mem::take(values);
+                            let slot_set: HashSet<LocalId> = repl.slot_locals.values().copied().collect();
+                            let needs_staging = !slot_set.is_empty()
+                                && vals.iter().any(|v| expr_mentions_any_local(v, &slot_set));
+                            if needs_staging {
+                                let mut staged: Vec<(LocalId, LocalId)> = Vec::new();
+                                for (idx, v) in vals.into_iter().enumerate() {
+                                    if let Some(&dst) = repl.slot_locals.get(&idx) {
+                                        let tmp = fresh_sra_local(locals, ValType::JsVal, "_sra_t");
+                                        out.push(Stmt::assign_local(tmp, v));
+                                        staged.push((dst, tmp));
+                                    } else if !v.fx.is_pure() {
+                                        out.push(Stmt::expr(v));
+                                    }
+                                }
+                                for (dst, tmp) in staged {
+                                    out.push(Stmt::assign_local(dst, Expr::local(tmp, ValType::JsVal)));
+                                }
+                            } else {
+                                for (idx, v) in vals.into_iter().enumerate() {
+                                    if let Some(&dst) = repl.slot_locals.get(&idx) {
+                                        out.push(Stmt::assign_local(dst, v));
+                                    } else if !v.fx.is_pure() {
+                                        out.push(Stmt::expr(v));
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        ExprKind::MakeClosure { captures, .. } => {
+                            for cap in std::mem::take(captures) {
+                                if !cap.fx.is_pure() {
+                                    out.push(Stmt::expr(cap));
+                                }
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            StmtKind::PropSet {
+                object, key, value, ..
+            } => {
+                rewrite_agg_expr(value, shapes, strings, repls);
+                if let ExprKind::Local(lid) = object.kind
+                    && let PropKey::Named(k) = key
+                    && let Some(repl) = repls.get(&lid)
+                    && let AggKind::Object(shape) = repl.kind
+                    && let Some(slot) = shape_key_index(shapes, strings, shape, *k)
+                {
+                    let val = value.clone();
+                    if let Some(&dst) = repl.slot_locals.get(&slot) {
+                        out.push(Stmt::assign_local(dst, val));
+                    } else if !val.fx.is_pure() {
+                        out.push(Stmt::expr(val));
+                    }
+                    continue;
+                }
+                rewrite_agg_expr(object, shapes, strings, repls);
+                if let PropKey::Computed(k) = key {
+                    rewrite_agg_expr(k, shapes, strings, repls);
+                }
+            }
+            StmtKind::ElemSet {
+                container,
+                index,
+                value,
+                typed,
+                ..
+            } => {
+                rewrite_agg_expr(index, shapes, strings, repls);
+                rewrite_agg_expr(value, shapes, strings, repls);
+                if typed.is_none()
+                    && let ExprKind::Local(lid) = container.kind
+                    && let Some(repl) = repls.get(&lid)
+                    && let AggKind::Array(len) = repl.kind
+                    && let Some(slot) = const_array_index(index, len)
+                {
+                    let val = value.clone();
+                    if let Some(&dst) = repl.slot_locals.get(&slot) {
+                        out.push(Stmt::assign_local(dst, val));
+                    } else if !val.fx.is_pure() {
+                        out.push(Stmt::expr(val));
+                    }
+                    continue;
+                }
+                rewrite_agg_expr(container, shapes, strings, repls);
+            }
+            StmtKind::Expr(e)
+            | StmtKind::AssignGlobal { value: e, .. }
+            | StmtKind::AssignUpvalue { value: e, .. }
+            | StmtKind::Throw { value: e, .. }
+            | StmtKind::Suspend { value: e, .. } => {
+                rewrite_agg_expr(e, shapes, strings, repls);
+            }
+            StmtKind::SoaSet { index, value, .. } => {
+                rewrite_agg_expr(index, shapes, strings, repls);
+                rewrite_agg_expr(value, shapes, strings, repls);
+            }
+            StmtKind::Block { body, .. } => {
+                rewrite_agg_stmts(body, shapes, strings, repls, locals);
+            }
+            StmtKind::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                rewrite_agg_expr(cond, shapes, strings, repls);
+                rewrite_agg_stmts(then_body, shapes, strings, repls, locals);
+                if let Some(eb) = else_body {
+                    rewrite_agg_stmts(eb, shapes, strings, repls, locals);
+                }
+            }
+            StmtKind::Loop {
+                cond, body, update, ..
+            } => {
+                if let Some(c) = cond {
+                    rewrite_agg_expr(c, shapes, strings, repls);
+                }
+                rewrite_agg_stmts(body, shapes, strings, repls, locals);
+                if let Some(u) = update {
+                    rewrite_agg_stmts(u, shapes, strings, repls, locals);
+                }
+            }
+            StmtKind::Switch {
+                subject,
+                cases,
+                default_body,
+                ..
+            } => {
+                rewrite_agg_expr(subject, shapes, strings, repls);
+                for c in cases {
+                    rewrite_agg_expr(&mut c.test, shapes, strings, repls);
+                    rewrite_agg_stmts(&mut c.body, shapes, strings, repls, locals);
+                }
+                if let Some(d) = default_body {
+                    rewrite_agg_stmts(d, shapes, strings, repls, locals);
+                }
+            }
+            StmtKind::Try {
+                try_body,
+                catch_body,
+                finally_body,
+                ..
+            } => {
+                rewrite_agg_stmts(try_body, shapes, strings, repls, locals);
+                if let Some(cb) = catch_body {
+                    rewrite_agg_stmts(cb, shapes, strings, repls, locals);
+                }
+                if let Some(fb) = finally_body {
+                    rewrite_agg_stmts(fb, shapes, strings, repls, locals);
+                }
+            }
+            StmtKind::Return { value } => {
+                if let Some(v) = value {
+                    rewrite_agg_expr(v, shapes, strings, repls);
+                }
+            }
+            StmtKind::Break { .. } | StmtKind::Continue { .. } => {}
+        }
+        out.push(stmt);
+    }
+    *stmts = out;
+}
+
+fn rewrite_agg_expr(
+    expr: &mut Expr,
+    shapes: &[ShapeDescriptor],
+    strings: &[String],
+    repls: &HashMap<LocalId, AggReplacement>,
+) {
+    match &mut expr.kind {
+        ExprKind::PropGet { object, key, .. } => {
+            if let ExprKind::Local(lid) = object.kind
+                && let PropKey::Named(k) = key
+                && let Some(repl) = repls.get(&lid)
+            {
+                match repl.kind {
+                    AggKind::Object(shape) => {
+                        if let Some(slot) = shape_key_index(shapes, strings, shape, *k)
+                            && let Some(&dst) = repl.slot_locals.get(&slot)
+                        {
+                            *expr = Expr::local(dst, ValType::JsVal);
+                            return;
+                        }
+                    }
+                    AggKind::Array(len)
+                        if strings.get(k.0 as usize).map(String::as_str) == Some("length") =>
+                    {
+                        *expr = Expr::convert(ConvertOp::BoxI32, Expr::const_i32(len as i32));
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            rewrite_agg_expr(object, shapes, strings, repls);
+            if let PropKey::Computed(k) = key {
+                rewrite_agg_expr(k, shapes, strings, repls);
+            }
+        }
+        ExprKind::ElemGet {
+            container,
+            index,
+            typed,
+            ..
+        } => {
+            rewrite_agg_expr(index, shapes, strings, repls);
+            if typed.is_none()
+                && let ExprKind::Local(lid) = container.kind
+                && let Some(repl) = repls.get(&lid)
+                && let AggKind::Array(len) = repl.kind
+                && let Some(slot) = const_array_index(index, len)
+                && let Some(&dst) = repl.slot_locals.get(&slot)
+            {
+                *expr = Expr::local(dst, ValType::JsVal);
+                return;
+            }
+            rewrite_agg_expr(container, shapes, strings, repls);
+        }
+        ExprKind::LenGet { container } => {
+            if let ExprKind::Local(lid) = container.kind
+                && let Some(repl) = repls.get(&lid)
+                && let AggKind::Array(len) = repl.kind
+            {
+                *expr = Expr::const_i32(len as i32);
+                return;
+            }
+            rewrite_agg_expr(container, shapes, strings, repls);
+        }
+        ExprKind::Const(_)
+        | ExprKind::Local(_)
+        | ExprKind::This
+        | ExprKind::GlobalGet { .. }
+        | ExprKind::UpvalueGet { .. }
+        | ExprKind::SoaReset { .. }
+        | ExprKind::SoaLen { .. } => {}
+        ExprKind::Unary { arg, .. }
+        | ExprKind::Convert { arg, .. }
+        | ExprKind::NewTypedArray { arg, .. }
+        | ExprKind::NumStrLen { value: arg, .. }
+        | ExprKind::SoaGet { index: arg, .. } => {
+            rewrite_agg_expr(arg, shapes, strings, repls);
+        }
+        ExprKind::Binary { lhs, rhs, .. }
+        | ExprKind::Logical { lhs, rhs, .. }
+        | ExprKind::ArrayPush1 {
+            array: lhs,
+            value: rhs,
+            ..
+        }
+        | ExprKind::StrCharCodeAt {
+            string: lhs,
+            index: rhs,
+            ..
+        }
+        | ExprKind::RawMemLoad {
+            ptr: lhs,
+            offset: rhs,
+            ..
+        }
+        | ExprKind::NumStrCharCodeAt {
+            value: lhs,
+            index: rhs,
+            ..
+        } => {
+            rewrite_agg_expr(lhs, shapes, strings, repls);
+            rewrite_agg_expr(rhs, shapes, strings, repls);
+        }
+        ExprKind::Select {
+            cond,
+            then_expr,
+            else_expr,
+        }
+        | ExprKind::RawMemStore {
+            ptr: cond,
+            offset: then_expr,
+            value: else_expr,
+            ..
+        } => {
+            rewrite_agg_expr(cond, shapes, strings, repls);
+            rewrite_agg_expr(then_expr, shapes, strings, repls);
+            rewrite_agg_expr(else_expr, shapes, strings, repls);
+        }
+        ExprKind::CallDirect { args, .. }
+        | ExprKind::CallAbi { args, .. }
+        | ExprKind::NewObj { values: args, .. }
+        | ExprKind::NewArray { elements: args, .. }
+        | ExprKind::MakeClosure { captures: args, .. }
+        | ExprKind::SoaPush { fields: args, .. } => {
+            for a in args {
+                rewrite_agg_expr(a, shapes, strings, repls);
+            }
+        }
+        ExprKind::CallDynamic {
+            callee,
+            this_arg,
+            args,
+            ..
+        } => {
+            rewrite_agg_expr(callee, shapes, strings, repls);
+            if let Some(t) = this_arg {
+                rewrite_agg_expr(t, shapes, strings, repls);
+            }
+            for a in args {
+                rewrite_agg_expr(a, shapes, strings, repls);
+            }
+        }
+        ExprKind::ArrayHoCall {
+            array,
+            captures,
+            init,
+            ..
+        } => {
+            rewrite_agg_expr(array, shapes, strings, repls);
+            for c in captures {
+                rewrite_agg_expr(c, shapes, strings, repls);
+            }
+            if let Some(i) = init {
+                rewrite_agg_expr(i, shapes, strings, repls);
+            }
+        }
+        ExprKind::ArrayFilterMapReduce {
+            array,
+            filter_caps,
+            map_caps,
+            reduce_caps,
+            init,
+            ..
+        } => {
+            rewrite_agg_expr(array, shapes, strings, repls);
+            for c in filter_caps
+                .iter_mut()
+                .chain(map_caps.iter_mut())
+                .chain(reduce_caps.iter_mut())
+            {
+                rewrite_agg_expr(c, shapes, strings, repls);
+            }
+            rewrite_agg_expr(init, shapes, strings, repls);
+        }
+        ExprKind::ArrayFilterLen {
+            array, filter_caps, ..
+        } => {
+            rewrite_agg_expr(array, shapes, strings, repls);
+            for c in filter_caps {
+                rewrite_agg_expr(c, shapes, strings, repls);
+            }
+        }
+    }
+}
+
+fn scalar_replace_aggregates(
+    func: &mut AotFunction,
+    shapes: &[ShapeDescriptor],
+    strings: &[String],
+) {
+    if func.coroutine.is_coroutine() {
+        return;
+    }
+    for _round in 0..MAX_SRA_ROUNDS {
+        let mut locals = std::mem::take(&mut func.locals);
+        let FunctionLowering::Compiled { body, .. } = &mut func.lowering else {
+            func.locals = locals;
+            return;
+        };
+        let mut info: HashMap<LocalId, AggInfo> = HashMap::new();
+        discover_agg_defs(body, shapes, strings, &mut info);
+        if info.values().all(|v| v.escaped || v.kind.is_none()) {
+            func.locals = locals;
+            return;
+        }
+        let mut must_init = HashSet::new();
+        analyze_agg_uses_stmts(body, shapes, strings, &mut info, &mut must_init);
+
+        let mut repls: HashMap<LocalId, AggReplacement> = HashMap::new();
+        let mut cand_ids: Vec<LocalId> = info.keys().copied().collect();
+        cand_ids.sort_unstable();
+        for lid in cand_ids {
+            let Some(decl) = locals.get(lid.0 as usize) else {
+                continue;
+            };
+            if decl.is_param {
+                continue;
+            }
+            let entry = &info[&lid];
+            if entry.escaped || entry.defs == 0 {
+                continue;
+            }
+            let Some(kind) = entry.kind.clone() else {
+                continue;
+            };
+            match kind {
+                AggKind::DeadClosure => {
+                    if entry.uses > 0 {
+                        continue;
+                    }
+                }
+                AggKind::Object(_) | AggKind::Array(_) => {
+                    if entry.uses == 0 {
+                        continue;
+                    }
+                }
+            }
+            let mut slot_locals = HashMap::new();
+            let mut sorted_slots: Vec<usize> = entry.read_slots.iter().copied().collect();
+            sorted_slots.sort_unstable();
+            for slot in sorted_slots {
+                let scalar = fresh_sra_local(&mut locals, ValType::JsVal, "_sra");
+                slot_locals.insert(slot, scalar);
+            }
+            repls.insert(lid, AggReplacement { kind, slot_locals });
+        }
+
+        if repls.is_empty() {
+            func.locals = locals;
+            return;
+        }
+        rewrite_agg_stmts(body, shapes, strings, &repls, &mut locals);
+        func.locals = locals;
+    }
+}
+
+// ============================================================================
+// Part 2: Non-escaping numeric-string scalar replacement
+// ============================================================================
 
 fn is_empty_string_expr(e: &Expr, strings: &[String]) -> bool {
     matches!(
