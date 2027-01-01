@@ -71,6 +71,29 @@ pub enum ParseGoal {
     Eval,
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum JsxRuntime {
+    /// Classic JSX runtime (`h(tag, props, ...children)` and `Fragment`).
+    #[default]
+    Classic,
+    /// Automatic JSX runtime (`_jsx` / `_jsxs` / `_Fragment` imported from `import_source`).
+    Automatic { import_source: String },
+}
+
+impl JsxRuntime {
+    #[must_use]
+    pub fn automatic(import_source: impl Into<String>) -> Self {
+        Self::Automatic {
+            import_source: import_source.into(),
+        }
+    }
+
+    #[must_use]
+    pub fn react_automatic() -> Self {
+        Self::automatic("react/jsx-runtime")
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Diagnostic {
     pub filename: String,
@@ -246,6 +269,7 @@ fn prepare<'a, T>(
     source: &'a str,
     kind: SourceKind,
     goal: ParseGoal,
+    jsx: &JsxRuntime,
     stack: bool,
     visitor: Option<impl FnOnce(ProgramView<'_>, &TachyonMetadata) -> T>,
 ) -> Result<(Cow<'a, str>, TachyonMetadata, Option<T>), Diagnostic> {
@@ -334,6 +358,7 @@ fn prepare<'a, T>(
                 kind,
                 file,
                 reuse,
+                jsx,
                 &metadata.struct_layouts,
                 &metadata.gpu_kernels,
                 &metadata.gpu_shared_vars,
@@ -414,7 +439,19 @@ pub fn with_program<'a, T>(
     goal: ParseGoal,
     visitor: impl FnOnce(ProgramView<'_>, &TachyonMetadata) -> T,
 ) -> Result<(Cow<'a, str>, TachyonMetadata, T), Diagnostic> {
-    let (code, metadata, result) = prepare(filename, source, kind, goal, false, Some(visitor))?;
+    with_program_with_jsx(filename, source, kind, goal, &JsxRuntime::Classic, visitor)
+}
+/// Consume projected statements using an explicit JSX runtime mode.
+pub fn with_program_with_jsx<'a, T>(
+    filename: &str,
+    source: &'a str,
+    kind: SourceKind,
+    goal: ParseGoal,
+    jsx: &JsxRuntime,
+    visitor: impl FnOnce(ProgramView<'_>, &TachyonMetadata) -> T,
+) -> Result<(Cow<'a, str>, TachyonMetadata, T), Diagnostic> {
+    let (code, metadata, result) =
+        prepare(filename, source, kind, goal, jsx, false, Some(visitor))?;
     Ok((code, metadata, result.unwrap()))
 }
 /// Stack IR resolves names independently. Emitted JS has no projected IDs;
@@ -426,7 +463,15 @@ pub fn with_stack_program<T>(
     goal: ParseGoal,
     visitor: impl FnOnce(ProgramView<'_>, &TachyonMetadata) -> T,
 ) -> Result<(TachyonMetadata, T), Diagnostic> {
-    let (_, metadata, result) = prepare(filename, source, kind, goal, true, Some(visitor))?;
+    let (_, metadata, result) = prepare(
+        filename,
+        source,
+        kind,
+        goal,
+        &JsxRuntime::Classic,
+        true,
+        Some(visitor),
+    )?;
     Ok((metadata, result.unwrap()))
 }
 /// Return execution syntax and its exact backing text for source-sensitive lowering.
@@ -436,8 +481,18 @@ pub fn execution_source(
     kind: SourceKind,
     goal: ParseGoal,
 ) -> Result<(LoweredSource, syntax::Program), Diagnostic> {
+    execution_source_with_jsx(filename, source, kind, goal, &JsxRuntime::Classic)
+}
+/// Return execution syntax and its exact backing text using an explicit JSX runtime mode.
+pub fn execution_source_with_jsx(
+    filename: &str,
+    source: &str,
+    kind: SourceKind,
+    goal: ParseGoal,
+    jsx: &JsxRuntime,
+) -> Result<(LoweredSource, syntax::Program), Diagnostic> {
     let (code, metadata, program) =
-        with_program(filename, source, kind, goal, |v, _| v.into_program())?;
+        with_program_with_jsx(filename, source, kind, goal, jsx, |v, _| v.into_program())?;
     Ok((
         LoweredSource {
             code: code.into_owned(),
@@ -463,11 +518,21 @@ pub fn lower(
     kind: SourceKind,
     goal: ParseGoal,
 ) -> Result<LoweredSource, Diagnostic> {
+    lower_with_jsx(filename, source, kind, goal, &JsxRuntime::Classic)
+}
+pub fn lower_with_jsx(
+    filename: &str,
+    source: &str,
+    kind: SourceKind,
+    goal: ParseGoal,
+    jsx: &JsxRuntime,
+) -> Result<LoweredSource, Diagnostic> {
     let (code, metadata, _) = prepare(
         filename,
         source,
         kind,
         goal,
+        jsx,
         false,
         None::<fn(ProgramView, &TachyonMetadata)>,
     )?;
@@ -550,6 +615,120 @@ mod tests {
             assert!(output.code.contains("h("), "{}", output.code);
             assert!(!output.code.contains("<div"));
         }
+    }
+
+    #[test]
+    fn automatic_jsx_emits_jsx_jsxs_fragment_and_key() {
+        let source = r#"
+            type Props = { title: string; items: string[] };
+            export function Card({ title, items }: Props) {
+                return (
+                    <>
+                        <div className="card" key="main" disabled>
+                            <h1>{title}</h1>
+                            <span data-id="x" />
+                        </div>
+                        <p>hello</p>
+                    </>
+                );
+            }
+        "#;
+        let output = lower_with_jsx(
+            "Card.tsx",
+            source,
+            SourceKind::Tsx,
+            ParseGoal::Module,
+            &JsxRuntime::react_automatic(),
+        )
+        .unwrap();
+        assert!(
+            output.code.starts_with(
+                concat!(r#"import { jsx as _jsx, jsxs as _jsxs, Fragment as _Fragment } from "react/jsx-runtime";"#, "
+")
+            ),
+            "{}",
+            output.code
+        );
+        assert!(
+            output.code.contains(r#"_jsxs(_Fragment, {children:["#),
+            "{}",
+            output.code
+        );
+        assert!(
+            output
+                .code
+                .contains(r#"_jsxs("div", {"className":"card","disabled":true,children:["#),
+            "{}",
+            output.code
+        );
+        assert!(output.code.contains(r#"}, "main")"#), "{}", output.code);
+        assert!(
+            output.code.contains(r#"_jsx("h1", {children:(title)})"#),
+            "{}",
+            output.code
+        );
+        assert!(
+            output.code.contains(r#"_jsx("span", {"data-id":"x"})"#),
+            "{}",
+            output.code
+        );
+        assert!(
+            output.code.contains(r#"_jsx("p", {children:"hello"})"#),
+            "{}",
+            output.code
+        );
+        assert!(!output.code.contains("h("), "{}", output.code);
+    }
+
+    #[test]
+    fn automatic_jsx_custom_import_source_and_spread_key_order() {
+        let source = r#"
+            export const a = <div {...p} key="k1" />;
+            export const b = <div key="k2" {...p} />;
+        "#;
+        let output = lower_with_jsx(
+            "comp.tsx",
+            source,
+            SourceKind::Tsx,
+            ParseGoal::Module,
+            &JsxRuntime::automatic("preact/jsx-runtime"),
+        )
+        .unwrap();
+        assert!(
+            output.code.starts_with(concat!(
+                r#"import { jsx as _jsx } from "preact/jsx-runtime";"#,
+                "
+"
+            )),
+            "{}",
+            output.code
+        );
+        // Spread before key -> key extracted as 3rd argument
+        assert!(
+            output.code.contains(r#"_jsx("div", {...(p)}, "k1")"#),
+            "{}",
+            output.code
+        );
+        // Spread after key -> key kept inside props object so spread can override it
+        assert!(
+            output.code.contains(r#"_jsx("div", {"key":"k2",...(p)})"#),
+            "{}",
+            output.code
+        );
+    }
+
+    #[test]
+    fn automatic_jsx_skips_import_when_no_jsx_present() {
+        let output = lower_with_jsx(
+            "plain.tsx",
+            "export const x: number = 42;",
+            SourceKind::Tsx,
+            ParseGoal::Module,
+            &JsxRuntime::react_automatic(),
+        )
+        .unwrap();
+        assert!(!output.code.contains("jsx-runtime"), "{}", output.code);
+        assert!(output.code.contains("42"), "{}", output.code);
     }
 
     #[test]
