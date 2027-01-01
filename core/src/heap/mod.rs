@@ -310,9 +310,57 @@ impl Heap {
     pub(crate) fn sync_aot_view(&mut self) {
         let obj_ptr = self.objects.as_mut_ptr();
         let obj_len = self.objects.len();
+        let obj_live_ptr = self.objects.live_as_mut_ptr();
         let val_ptr = self.values.as_mut_ptr().cast::<u64>();
         let val_len = self.values.len();
-        self.aot_view.update(obj_ptr, obj_len, val_ptr, val_len);
+        self.aot_view
+            .update(obj_ptr, obj_len, obj_live_ptr, val_ptr, val_len);
+    }
+
+    #[inline]
+    pub(crate) fn absorb_aot_bump_slab(&mut self) {
+        if self.aot_view.has_bump_slab() {
+            self.absorb_aot_bump_slab_slow();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn absorb_aot_bump_slab_slow(&mut self) {
+        let (ob, oc, oe, vb, vc, ve) = self.aot_view.bump_slab();
+        self.aot_view.clear_bump_slab();
+        self.objects.absorb_bump_slab(ob, oc, oe);
+        self.values.absorb_bump_slab(vb, vc, ve);
+        self.sync_aot_view();
+    }
+
+    /// Reserves a contiguous object + value bump-pointer slab for AOT inline allocation.
+    /// No-op under `gc-stress` or when near the GC threshold / memory cap.
+    pub fn refill_aot_bump_slab(&mut self, min_objs: u32, min_vals: u32) {
+        #[cfg(feature = "gc-stress")]
+        {
+            let _ = (min_objs, min_vals);
+            return;
+        }
+        #[cfg(not(feature = "gc-stress"))]
+        {
+            if self.gc.always_slow() || self.gc.limits.max_bytes != usize::MAX {
+                return;
+            }
+            self.absorb_aot_bump_slab();
+            let obj_count = min_objs.max(256);
+            let val_count = min_vals.max(1024);
+            let nominal = (obj_count as usize) * core::mem::size_of::<ObjectHeader>()
+                + (val_count as usize) * 8;
+            if self.gc.allocated.saturating_add(nominal) >= self.gc.room.threshold() {
+                return;
+            }
+            self.gc.allocated += nominal;
+            let (ob, oe) = self.objects.reserve_bump_slab(obj_count, &mut self.gc.room);
+            let (vb, ve) = self.values.reserve_bump_slab(val_count, &mut self.gc.room);
+            self.sync_aot_view();
+            self.aot_view.set_bump_slab(ob, ob, oe, vb, vb, ve);
+        }
     }
 
     /// Permanently roots a compile-time constant value for the lifetime of this heap.
@@ -1129,6 +1177,7 @@ impl Heap {
         let elements = header.elements();
         header.set_elements(Range::EMPTY);
         header.flags |= flags::SPARSE;
+        self.absorb_aot_bump_slab();
         self.values.free(elements);
         Ok(())
     }

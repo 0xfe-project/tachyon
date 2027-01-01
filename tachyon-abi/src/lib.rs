@@ -390,6 +390,7 @@ pub extern "C" fn tachyon_new_object_lit_cached(
                 val_slice,
             ) {
                 Ok(Some(obj)) => {
+                    cx.native_mut().heap_mut().refill_aot_bump_slab(256, 1024);
                     if !out_val.is_null() {
                         unsafe { *out_val = Value::object(obj).bits() };
                     }
@@ -436,6 +437,7 @@ pub extern "C" fn tachyon_new_object_lit_cached(
                         *cached_shape = shape.index();
                         *cached_epoch = heap.shape_epoch();
                     }
+                    cx.native_mut().heap_mut().refill_aot_bump_slab(256, 1024);
                 }
             }
             if !out_val.is_null() {
@@ -737,6 +739,8 @@ pub extern "C" fn tachyon_new_array(
     };
     match cx.native_mut().new_array_from(&vals) {
         Ok(arr) => {
+            cx.native_mut().prime_default_array_shape(arr);
+            cx.native_mut().heap_mut().refill_aot_bump_slab(256, 1024);
             if !out_val.is_null() {
                 unsafe { *out_val = Value::object(arr).bits() };
             }

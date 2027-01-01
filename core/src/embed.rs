@@ -1164,6 +1164,39 @@ impl NativeCx<'_> {
         res
     }
 
+    /// Primes `AotHeapView::default_array_shape` if `arr` is a plain dense array
+    /// with the unmodified `%Array.prototype%.push`.
+    pub fn prime_default_array_shape(&mut self, arr: ObjectId) {
+        let header = *self.heap.header(arr);
+        if header.kind == ObjectKind::Array
+            && !header.has(crate::heap::object::flags::SPARSE)
+            && header.has(crate::heap::object::flags::EXTENSIBLE)
+            && !header.has(crate::heap::object::flags::LENGTH_READONLY)
+            && self.heap.holes_writable()
+            && !self.heap.is_dictionary(arr)
+            && self.heap.shape(header.shape).width == 0
+        {
+            let array_proto = self.realm.intrinsic(crate::Intrinsic::ArrayPrototype);
+            let push_key = crate::runtime::Names::key(self.realm.names.push);
+            if self.heap.prototype_of(arr) == Some(array_proto)
+                && self.heap.lookup_own(arr, push_key).is_none()
+                && let Some((slot, pflags)) = self.heap.lookup_own(array_proto, push_key)
+                && !pflags.has(crate::shape::PropertyFlags::ACCESSOR)
+                && let Some(push_fn) = self.heap.get_slot(array_proto, slot).as_object()
+                && self.heap.object_kind(push_fn) == ObjectKind::Function
+                && self.heap.function_record(push_fn).native
+                    == crate::builtins::Native::ArrayPush.index()
+            {
+                self.heap.set_array_push_cache(
+                    header.shape.index(),
+                    array_proto.index(),
+                    slot,
+                    Value::object(push_fn).bits(),
+                );
+            }
+        }
+    }
+
     /// `CreateArrayFromList(values)`.
     pub fn new_array_from(&mut self, values: &[Value]) -> Result<ObjectId, Throw> {
         let mut cx = self.cx();

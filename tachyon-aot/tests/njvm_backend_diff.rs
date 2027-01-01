@@ -783,3 +783,60 @@ console.log(s1, swapAndTuple(12), closureInline(7));
         SourceKind::JavaScript,
     );
 }
+
+#[test]
+fn diff_bump_alloc_fields_copy_and_init() {
+    assert_diff(
+        "bump_alloc_fields_copy_and_init",
+        r#"
+function buildChain(n) {
+    let head = null;
+    for (let i = 0; i < n; i++) {
+        head = { v: i, flag: true, zero: -0, nil: null, undef: undefined, next: head };
+    }
+    let sum = 0;
+    let cur = head;
+    let count = 0;
+    while (cur !== null) {
+        sum += cur.v;
+        if (count === 0) {
+            console.log(cur.flag, Object.is(cur.zero, -0), cur.nil, cur.undef);
+        }
+        cur = cur.next;
+        count++;
+    }
+    return sum + count;
+}
+
+function copyAndMutate(n) {
+    let out = [];
+    for (let i = 0; i < n; i++) {
+        let base = { a: i, b: i * 2, c: i + 3 };
+        let cloned = { a: base.a, b: base.b, c: base.c, tag: 42 };
+        let pair = [cloned.a, cloned.b, cloned.c, cloned.tag];
+        out.push(pair);
+    }
+    let acc = 0;
+    for (let i = 0; i < out.length; i++) {
+        let p = out[i];
+        acc += p[0] + p[1] + p[2] + p[3];
+    }
+    return acc;
+}
+
+function copyFallback(src) {
+    return { a: src.a, b: src.b, extra: 7 };
+}
+
+let getterHits = 0;
+let tricky = {
+    get a() { getterHits++; return 10; },
+    get b() { getterHits++; return 20; }
+};
+let r1 = copyFallback({ a: 1, b: 2 });
+let r2 = copyFallback(tricky);
+console.log(buildChain(1500), copyAndMutate(800), r1.a, r1.b, r1.extra, r2.a, r2.b, getterHits);
+"#,
+        SourceKind::JavaScript,
+    );
+}

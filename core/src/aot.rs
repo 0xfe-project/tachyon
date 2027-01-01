@@ -152,6 +152,13 @@ pub struct AotHeapView {
     pub str_char_code_at_fn: u64,
     pub proto_epoch: u32,
     pub _proto_pad: u32,
+    pub bump_obj_base: u32,
+    pub bump_obj_cur: u32,
+    pub bump_obj_end: u32,
+    pub bump_val_base: u32,
+    pub bump_val_cur: u32,
+    pub bump_val_end: u32,
+    pub objects_live_ptr: *mut u64,
 }
 
 // Weak, direct-mapped cache. A sweep clears it before any object ID can be reused.
@@ -206,6 +213,13 @@ impl Default for AotHeapViewCell {
                 str_char_code_at_fn: 0,
                 proto_epoch: 1,
                 _proto_pad: 0,
+                bump_obj_base: 0,
+                bump_obj_cur: 0,
+                bump_obj_end: 0,
+                bump_val_base: 0,
+                bump_val_cur: 0,
+                bump_val_end: 0,
+                objects_live_ptr: ptr::null_mut(),
             })),
         }
     }
@@ -256,6 +270,7 @@ impl AotHeapViewCell {
         &self,
         objects_ptr: *mut ObjectHeader,
         objects_len: u32,
+        objects_live_ptr: *mut u64,
         values_ptr: *mut u64,
         values_len: u32,
     ) {
@@ -263,9 +278,59 @@ impl AotHeapViewCell {
             let v = &mut *self.view.get();
             v.objects_ptr = objects_ptr;
             v.objects_len = objects_len;
+            v.objects_live_ptr = objects_live_ptr;
             v.values_ptr = values_ptr;
             v.values_len = values_len;
         }
+    }
+
+    #[inline]
+    pub(crate) fn bump_slab(&self) -> (u32, u32, u32, u32, u32, u32) {
+        unsafe {
+            let v = &*self.view.get();
+            (
+                v.bump_obj_base,
+                v.bump_obj_cur,
+                v.bump_obj_end,
+                v.bump_val_base,
+                v.bump_val_cur,
+                v.bump_val_end,
+            )
+        }
+    }
+
+    #[inline]
+    pub(crate) fn has_bump_slab(&self) -> bool {
+        unsafe {
+            let v = &*self.view.get();
+            v.bump_obj_base < v.bump_obj_end || v.bump_val_base < v.bump_val_end
+        }
+    }
+
+    #[inline]
+    pub(crate) fn set_bump_slab(
+        &self,
+        obj_base: u32,
+        obj_cur: u32,
+        obj_end: u32,
+        val_base: u32,
+        val_cur: u32,
+        val_end: u32,
+    ) {
+        unsafe {
+            let v = &mut *self.view.get();
+            v.bump_obj_base = obj_base;
+            v.bump_obj_cur = obj_cur;
+            v.bump_obj_end = obj_end;
+            v.bump_val_base = val_base;
+            v.bump_val_cur = val_cur;
+            v.bump_val_end = val_end;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn clear_bump_slab(&self) {
+        self.set_bump_slab(0, 0, 0, 0, 0, 0);
     }
 
     #[inline]
@@ -579,10 +644,18 @@ const _: () = {
     assert!(offset_of!(AotHeapView, str_char_code_at_slot) == 72);
     assert!(offset_of!(AotHeapView, str_char_code_at_fn) == 80);
     assert!(offset_of!(AotHeapView, proto_epoch) == 88);
+    assert!(offset_of!(AotHeapView, bump_obj_base) == 96);
+    assert!(offset_of!(AotHeapView, bump_obj_cur) == 100);
+    assert!(offset_of!(AotHeapView, bump_obj_end) == 104);
+    assert!(offset_of!(AotHeapView, bump_val_base) == 108);
+    assert!(offset_of!(AotHeapView, bump_val_cur) == 112);
+    assert!(offset_of!(AotHeapView, bump_val_end) == 116);
+    assert!(offset_of!(AotHeapView, objects_live_ptr) == 120);
 };
 
 impl Drop for AotCx<'_> {
     fn drop(&mut self) {
+        self.cx.heap_mut().absorb_aot_bump_slab();
         // Restore shadow root head in case an AOT entry returned early.
         unsafe {
             *self.shadow_head = self.saved_shadow;

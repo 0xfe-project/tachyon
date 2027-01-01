@@ -248,6 +248,76 @@ impl<T: Record> Arena<T> {
     }
 
     #[inline]
+    pub fn live_as_mut_ptr(&mut self) -> *mut u64 {
+        self.live.as_mut_ptr()
+    }
+
+    /// Reserves up to `count` contiguous vacant slots at the tail of the arena
+    /// for an AOT bump-pointer slab. Returns `(start, end)`.
+    /// Callers must call [`Arena::absorb_bump_slab`] before any other arena
+    /// mutation, sweep, or verification.
+    pub fn reserve_bump_slab(&mut self, count: u32, room: &mut Room) -> (u32, u32) {
+        if count == 0 {
+            return (0, 0);
+        }
+        let start = u32::try_from(self.records.len()).expect("arena index overflow");
+        let end_usize = self.records.len() + count as usize;
+        if end_usize > u32::MAX as usize {
+            return (0, 0);
+        }
+        if end_usize > self.records.capacity() {
+            let before = self.bytes_without_extra();
+            let unit = mem::size_of::<T>().max(1);
+            let old = self.records.capacity();
+            let capacity = grown_capacity(old, end_usize, unit);
+            self.records.reserve_exact(capacity - old);
+            let words = self.records.capacity().div_ceil(64);
+            self.live.reserve_exact(words - self.live.len());
+            self.marks.reserve_exact(words - self.marks.len());
+            #[cfg(feature = "gc-stress")]
+            self.quarantine.reserve_exact(words - self.quarantine.len());
+            room.take(self.bytes_without_extra() - before);
+        }
+        self.records.resize_with(end_usize, T::vacant);
+        let words = end_usize.div_ceil(64);
+        if words > self.live.len() {
+            self.live.resize(words, 0);
+            self.marks.resize(words, 0);
+            #[cfg(feature = "gc-stress")]
+            self.quarantine.resize(words, 0);
+        }
+        (start, end_usize as u32)
+    }
+
+    /// Reconciles an AOT bump-pointer slab `[base, end)` whose cursor reached `cur`.
+    /// Slots `[base, cur)` already have their `live` bits set by AOT code;
+    /// slots `[cur, end)` remain vacant and are handed back to the free bitmap.
+    pub fn absorb_bump_slab(&mut self, base: u32, cur: u32, end: u32) {
+        if base >= end {
+            return;
+        }
+        debug_assert!(base <= cur && cur <= end);
+        debug_assert!((end as usize) <= self.records.len());
+        let used = (cur - base) as usize;
+        let unused = (end - cur) as usize;
+        self.live_count += used;
+        if unused > 0 {
+            if end as usize == self.records.len() {
+                let new_len = cur as usize;
+                self.records.truncate(new_len);
+                let words = new_len.div_ceil(64);
+                self.live.truncate(words);
+                self.marks.truncate(words);
+                #[cfg(feature = "gc-stress")]
+                self.quarantine.truncate(words);
+            } else {
+                self.free_count += unused;
+                self.cursor = self.cursor.min((cur / 64) as usize);
+            }
+        }
+    }
+
+    #[inline]
     pub fn len(&self) -> u32 {
         self.records.len() as u32
     }

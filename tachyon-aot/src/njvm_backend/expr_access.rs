@@ -4,17 +4,21 @@ use njvm_ir::{BinaryOp, Expr as NExpr, MemType, Op, Type};
 use tachyon_frontend::TypedArrayKind;
 
 use crate::helpers::typed_array_ctor_name;
-use crate::ir::{Expr, ExprKind, PropKey, ShapeDescId, ShapeSlotHint, StringId, ValType};
+use crate::ir::{
+    ConstLit, Effects, Expr, ExprKind, LocalId, PropKey, ShapeDescId, ShapeSlotHint, StringId,
+    ValType,
+};
 
 use super::abi::{
     BOXED_MIN, CANON_NAN_BITS, HV_ARRAY_PROTO_ID, HV_ARRAY_PUSH_FN, HV_ARRAY_PUSH_SLOT,
-    HV_DEFAULT_ARRAY_SHAPE, HV_OBJECTS_LEN, HV_OBJECTS_PTR, HV_SHAPE_EPOCH, HV_STR_CHAR_CODE_AT_FN,
+    HV_BUMP_OBJ_CUR, HV_BUMP_OBJ_END, HV_BUMP_VAL_CUR, HV_BUMP_VAL_END, HV_DEFAULT_ARRAY_SHAPE,
+    HV_OBJECTS_LEN, HV_OBJECTS_LIVE_PTR, HV_OBJECTS_PTR, HV_SHAPE_EPOCH, HV_STR_CHAR_CODE_AT_FN,
     HV_STR_CHAR_CODE_AT_SLOT, HV_STR_PROTO_ID, HV_STRINGS_LEN, HV_STRINGS_PTR, HV_VALUES_PTR,
     OBJ_HDR_ELEMENTS_LOG, OBJ_HDR_ELEMENTS_START, OBJ_HDR_FLAGS, OBJ_HDR_KIND, OBJ_HDR_PAYLOAD,
     OBJ_HDR_SHAPE, OBJ_HDR_SIZE, OBJ_HDR_SLOTS_LOG, OBJ_HDR_SLOTS_START, PROP_IC_EPOCH,
     PROP_IC_SHAPES, PROP_IC_SLOTS, SHAPE_NONE, STR_ENTRY_BYTES_PTR, STR_ENTRY_INLINE_BYTES,
-    STR_ENTRY_IS_INLINE, STR_ENTRY_LEN, STR_ENTRY_SIZE, TAG_INT32, TAG_INT32_HI, TAG_OBJECT_HI,
-    TAG_STRING_HI, VAL_EMPTY, VAL_UNDEFINED,
+    STR_ENTRY_IS_INLINE, STR_ENTRY_LEN, STR_ENTRY_SIZE, TAG_INT32, TAG_INT32_HI, TAG_OBJECT,
+    TAG_OBJECT_HI, TAG_STRING_HI, VAL_EMPTY, VAL_FALSE, VAL_NULL, VAL_TRUE, VAL_UNDEFINED,
 };
 use super::ir_helpers::{
     FnBuilder, bin, c_i32, c_null, c_u32, c_u64, call_c_op, conv, elem_cap_nonzero_expr, is_tag_hi,
@@ -23,7 +27,176 @@ use super::ir_helpers::{
 };
 use super::{FnCtx, NjvmBackendError, NjvmEmitter};
 
+fn const_jsval_bits(expr: &Expr) -> Option<u64> {
+    let inner = match &expr.kind {
+        ExprKind::Convert { arg, .. } if expr.ty == ValType::JsVal => arg.as_ref(),
+        _ => expr,
+    };
+    let ExprKind::Const(c) = &inner.kind else {
+        return None;
+    };
+    match *c {
+        ConstLit::I32(n) => Some(TAG_INT32 | (n as u32 as u64)),
+        ConstLit::U32(n) => {
+            if n <= i32::MAX as u32 {
+                Some(TAG_INT32 | u64::from(n))
+            } else {
+                Some((n as f64).to_bits())
+            }
+        }
+        ConstLit::F64(f) => {
+            if f.is_nan() {
+                Some(CANON_NAN_BITS)
+            } else if f == 0.0 && !f.is_sign_negative() {
+                Some(TAG_INT32)
+            } else if f >= f64::from(i32::MIN)
+                && f <= f64::from(i32::MAX)
+                && f64::from(f as i32) == f
+                && !(f == 0.0 && f.is_sign_negative())
+            {
+                Some(TAG_INT32 | ((f as i32) as u32 as u64))
+            } else {
+                Some(f.to_bits())
+            }
+        }
+        ConstLit::Bool(true) => Some(VAL_TRUE),
+        ConstLit::Bool(false) => Some(VAL_FALSE),
+        ConstLit::Null => Some(VAL_NULL),
+        ConstLit::Undefined => Some(VAL_UNDEFINED),
+        ConstLit::String(_) => None,
+    }
+}
+
+struct FieldsCopyPlan {
+    src_local: LocalId,
+    src_shape: ShapeDescId,
+    max_slot: u32,
+}
+
+fn detect_fields_copy(values: &[Expr]) -> Option<FieldsCopyPlan> {
+    if values.len() < 2 || values.len() > 16 {
+        return None;
+    }
+    let mut candidate: Option<(LocalId, ShapeDescId)> = None;
+    let mut copied_count = 0usize;
+    let mut max_slot = 0u32;
+    for v in values {
+        let inner = match &v.kind {
+            ExprKind::Convert { arg, .. } if v.ty == ValType::JsVal => arg.as_ref(),
+            _ => v,
+        };
+        if let ExprKind::PropGet {
+            object,
+            key: PropKey::Named(_),
+            shape_hint: Some(hint),
+            ..
+        } = &inner.kind
+            && let ExprKind::Local(src_lid) = object.kind
+            && object.ty == ValType::JsVal
+        {
+            match candidate {
+                None => {
+                    candidate = Some((src_lid, hint.shape));
+                    copied_count += 1;
+                    max_slot = max_slot.max(hint.slot);
+                }
+                Some((cl, cs)) if cl == src_lid && cs == hint.shape => {
+                    copied_count += 1;
+                    max_slot = max_slot.max(hint.slot);
+                }
+                _ => return None,
+            }
+        } else if v.fx.contains(Effects::CALL)
+            || v.fx.contains(Effects::WRITE_MEM)
+            || v.fx.contains(Effects::WRITE_LOCAL)
+        {
+            return None;
+        }
+    }
+    if copied_count >= 2 {
+        let (src_local, src_shape) = candidate?;
+        Some(FieldsCopyPlan {
+            src_local,
+            src_shape,
+            max_slot,
+        })
+    } else {
+        None
+    }
+}
+
+enum FieldInitVal {
+    Const(u64),
+    Local(u32),
+}
+
 impl<'a> NjvmEmitter<'a> {
+    /// Emits the inline bump-pointer allocation body once guards have passed:
+    /// bumps `bump_obj_cur` (and `bump_val_cur` when `cap > 0`), writes the 20-byte
+    /// `ObjectHeader`, sets the live bit in `objects_live_ptr`, and returns
+    /// `(oid_local, vcur_local_opt, dst_u64_expr)`.
+    fn emit_bump_alloc_commit(
+        &self,
+        fb: &mut FnBuilder,
+        hv: u32,
+        shape_expr: NExpr,
+        oid: u32,
+        vcur: Option<u32>,
+        cap: u32,
+        is_array: bool,
+        payload: u32,
+    ) {
+        fb.emit(store(
+            MemType::I32,
+            lget(hv),
+            bin(BinaryOp::Add, lget(oid), c_u32(1), Type::U32),
+            HV_BUMP_OBJ_CUR,
+            4,
+        ));
+        if let Some(vc) = vcur {
+            fb.emit(store(
+                MemType::I32,
+                lget(hv),
+                bin(BinaryOp::Add, lget(vc), c_u32(cap), Type::U32),
+                HV_BUMP_VAL_CUR,
+                4,
+            ));
+        }
+        let objs_ptr = load(MemType::Ptr, lget(hv), HV_OBJECTS_PTR, 8);
+        let hdr = fb.add_local(Type::Ptr);
+        fb.emit(lset(
+            hdr,
+            ptr_elem_u32(objs_ptr, lget(oid), u64::from(OBJ_HDR_SIZE)),
+        ));
+        let log_byte: u32 = if cap == 0 { 0xFF } else { cap.trailing_zeros() };
+        let (slots_start, elements_start, tail_word) = if is_array {
+            let tw = 0xFFu32 | (log_byte << 8) | (1u32 << 16) | (0x01u32 << 24);
+            (c_u32(0), vcur.map_or_else(|| c_u32(0), lget), tw)
+        } else {
+            let tw = log_byte | (0xFFu32 << 8) | (0u32 << 16) | (0x01u32 << 24);
+            (vcur.map_or_else(|| c_u32(0), lget), c_u32(0), tw)
+        };
+        fb.emit(store(MemType::I32, lget(hdr), shape_expr, OBJ_HDR_SHAPE, 4));
+        fb.emit(store(MemType::I32, lget(hdr), slots_start, OBJ_HDR_SLOTS_START, 4));
+        fb.emit(store(MemType::I32, lget(hdr), elements_start, OBJ_HDR_ELEMENTS_START, 4));
+        fb.emit(store(MemType::I32, lget(hdr), c_u32(payload), OBJ_HDR_PAYLOAD, 4));
+        fb.emit(store(MemType::I32, lget(hdr), c_u32(tail_word), OBJ_HDR_SLOTS_LOG, 4));
+
+        // Set live bit: objects_live_ptr[oid >> 6] |= 1u64 << (oid & 63)
+        let live_ptr = load(MemType::Ptr, lget(hv), HV_OBJECTS_LIVE_PTR, 8);
+        let word_idx = bin(BinaryOp::Shr, lget(oid), c_u32(6), Type::U32);
+        let bit_idx = conv(
+            Type::U32,
+            Type::U64,
+            bin(BinaryOp::And, lget(oid), c_u32(63), Type::U32),
+        );
+        let word_addr = fb.add_local(Type::Ptr);
+        fb.emit(lset(word_addr, ptr_elem_u32(live_ptr, word_idx, 8)));
+        let mask = bin(BinaryOp::Shl, c_u64(1), bit_idx, Type::U64);
+        let updated = bin(BinaryOp::Or, load_u64(lget(word_addr), 0), mask, Type::U64);
+        fb.emit(store(MemType::I64, lget(word_addr), updated, 0, 8));
+    }
+
     pub(super) fn emit_new_obj(
         &mut self,
         fb: &mut FnBuilder,
@@ -31,20 +204,316 @@ impl<'a> NjvmEmitter<'a> {
         shape: ShapeDescId,
         values: &[Expr],
     ) -> Result<u32, NjvmBackendError> {
-        let mut val_locals = Vec::with_capacity(values.len());
+        let sg = self.shapes[shape.0 as usize];
+        let n = values.len() as u32;
+        let cap = if n == 0 { 0 } else { n.next_power_of_two() };
+        let dst = fb.add_local(Type::U64);
+        fb.emit(lset(dst, c_u64(VAL_UNDEFINED)));
+
+        // Fast path A: FieldsCopy — 2+ fields copied from the same known-shape local object.
+        if let Some(plan) = detect_fields_copy(values)
+            && self.aot_module.shapes.get(plan.src_shape.0 as usize).is_some()
+        {
+            let src_njvm = fb.add_local(Type::U64);
+            let src_expr = ctx.read_local(fb, plan.src_local);
+            fb.emit(lset(src_njvm, src_expr));
+            let slow_eval = fb.fresh_label();
+            let done = fb.fresh_label();
+            let hv = fb.add_local(Type::Ptr);
+            fb.emit(lset(hv, load_heap_view(lget(ctx.cx_local))));
+            let cur_ep = fb.add_local(Type::U32);
+            fb.emit(lset(cur_ep, load_u32(lget(hv), HV_SHAPE_EPOCH)));
+
+            // Check target shape cache
+            let dst_sh = fb.add_local(Type::U32);
+            fb.emit(lset(dst_sh, load_u32(NExpr::ExternGlobalAddr(sg.shape_cache_gid), 0)));
+            fb.emit(Op::JmpIf {
+                cond: bin(BinaryOp::Eq, lget(dst_sh), c_u32(SHAPE_NONE), Type::U32),
+                target: slow_eval,
+            });
+            fb.emit(Op::JmpIf {
+                cond: bin(
+                    BinaryOp::Ne,
+                    load_u32(NExpr::ExternGlobalAddr(sg.shape_epoch_gid), 0),
+                    lget(cur_ep),
+                    Type::U32,
+                ),
+                target: slow_eval,
+            });
+
+            // Check source shape cache & object header
+            let src_sg = self.shapes[plan.src_shape.0 as usize];
+            let src_sh = fb.add_local(Type::U32);
+            fb.emit(lset(src_sh, load_u32(NExpr::ExternGlobalAddr(src_sg.shape_cache_gid), 0)));
+            fb.emit(Op::JmpIf {
+                cond: bin(BinaryOp::Eq, lget(src_sh), c_u32(SHAPE_NONE), Type::U32),
+                target: slow_eval,
+            });
+            fb.emit(Op::JmpIf {
+                cond: bin(
+                    BinaryOp::Ne,
+                    load_u32(NExpr::ExternGlobalAddr(src_sg.shape_epoch_gid), 0),
+                    lget(cur_ep),
+                    Type::U32,
+                ),
+                target: slow_eval,
+            });
+            fb.emit(Op::JmpIf {
+                cond: bin(
+                    BinaryOp::Eq,
+                    is_tag_hi(lget(src_njvm), TAG_OBJECT_HI),
+                    c_i32(0),
+                    Type::I32,
+                ),
+                target: slow_eval,
+            });
+            let src_oid = fb.add_local(Type::U32);
+            fb.emit(lset(src_oid, conv(Type::U64, Type::U32, lget(src_njvm))));
+            fb.emit(Op::JmpIf {
+                cond: bin(
+                    BinaryOp::Ge,
+                    lget(src_oid),
+                    load_u32(lget(hv), HV_OBJECTS_LEN),
+                    Type::U32,
+                ),
+                target: slow_eval,
+            });
+            let src_hdr = fb.add_local(Type::Ptr);
+            fb.emit(lset(
+                src_hdr,
+                ptr_elem_u32(
+                    load(MemType::Ptr, lget(hv), HV_OBJECTS_PTR, 8),
+                    lget(src_oid),
+                    u64::from(OBJ_HDR_SIZE),
+                ),
+            ));
+            fb.emit(Op::JmpIf {
+                cond: bin(
+                    BinaryOp::Ne,
+                    load_u32(lget(src_hdr), OBJ_HDR_SHAPE),
+                    lget(src_sh),
+                    Type::U32,
+                ),
+                target: slow_eval,
+            });
+            let src_slog = fb.add_local(Type::U32);
+            fb.emit(lset(src_slog, load_u8_u32(lget(src_hdr), OBJ_HDR_SLOTS_LOG)));
+            fb.emit(Op::JmpIf {
+                cond: bin(BinaryOp::Ge, lget(src_slog), c_u32(32), Type::U32),
+                target: slow_eval,
+            });
+            if plan.max_slot > 0 {
+                let min_log = 32 - plan.max_slot.leading_zeros();
+                fb.emit(Op::JmpIf {
+                    cond: bin(BinaryOp::Lt, lget(src_slog), c_u32(min_log), Type::U32),
+                    target: slow_eval,
+                });
+            }
+
+            // Check bump slab room
+            let oid = fb.add_local(Type::U32);
+            fb.emit(lset(oid, load_u32(lget(hv), HV_BUMP_OBJ_CUR)));
+            fb.emit(Op::JmpIf {
+                cond: bin(
+                    BinaryOp::Ge,
+                    lget(oid),
+                    load_u32(lget(hv), HV_BUMP_OBJ_END),
+                    Type::U32,
+                ),
+                target: slow_eval,
+            });
+            let vcur = fb.add_local(Type::U32);
+            fb.emit(lset(vcur, load_u32(lget(hv), HV_BUMP_VAL_CUR)));
+            let vavail = bin(
+                BinaryOp::Sub,
+                load_u32(lget(hv), HV_BUMP_VAL_END),
+                lget(vcur),
+                Type::U32,
+            );
+            fb.emit(Op::JmpIf {
+                cond: bin(BinaryOp::Lt, vavail, c_u32(cap), Type::U32),
+                target: slow_eval,
+            });
+
+            // Evaluate pure non-copied, non-const fields before committing bump allocation
+            let mut pure_locals: Vec<(usize, u32)> = Vec::new();
+            for (i, vexpr) in values.iter().enumerate() {
+                if const_jsval_bits(vexpr).is_some() {
+                    continue;
+                }
+                let inner = match &vexpr.kind {
+                    ExprKind::Convert { arg, .. } if vexpr.ty == ValType::JsVal => arg.as_ref(),
+                    _ => vexpr,
+                };
+                if matches!(
+                    &inner.kind,
+                    ExprKind::PropGet {
+                        object,
+                        key: PropKey::Named(_),
+                        shape_hint: Some(_),
+                        ..
+                    } if matches!(object.kind, ExprKind::Local(l) if l == plan.src_local)
+                ) {
+                    continue;
+                }
+                let v = self.emit_expr(fb, ctx, vexpr)?;
+                let vb = self.emit_box_jsval(fb, ctx, v, vexpr)?;
+                pure_locals.push((i, vb));
+            }
+
+            self.emit_bump_alloc_commit(fb, hv, lget(dst_sh), oid, Some(vcur), cap, false, 0);
+
+            let vals_ptr = fb.add_local(Type::Ptr);
+            fb.emit(lset(vals_ptr, load(MemType::Ptr, lget(hv), HV_VALUES_PTR, 8)));
+            let src_vals = fb.add_local(Type::Ptr);
+            fb.emit(lset(
+                src_vals,
+                ptr_elem_u32(lget(vals_ptr), load_u32(lget(src_hdr), OBJ_HDR_SLOTS_START), 8),
+            ));
+            let dst_vals = fb.add_local(Type::Ptr);
+            fb.emit(lset(dst_vals, ptr_elem_u32(lget(vals_ptr), lget(vcur), 8)));
+
+            let mut pure_idx = 0usize;
+            for (i, vexpr) in values.iter().enumerate() {
+                let off = (i as u32) * 8;
+                if let Some(bits) = const_jsval_bits(vexpr) {
+                    fb.emit(store(MemType::I64, lget(dst_vals), c_u64(bits), off, 8));
+                    continue;
+                }
+                let inner = match &vexpr.kind {
+                    ExprKind::Convert { arg, .. } if vexpr.ty == ValType::JsVal => arg.as_ref(),
+                    _ => vexpr,
+                };
+                if let ExprKind::PropGet {
+                    object,
+                    key: PropKey::Named(_),
+                    shape_hint: Some(hint),
+                    ..
+                } = &inner.kind
+                    && matches!(object.kind, ExprKind::Local(l) if l == plan.src_local)
+                {
+                    let val = load_u64(lget(src_vals), hint.slot * 8);
+                    fb.emit(store(MemType::I64, lget(dst_vals), val, off, 8));
+                } else {
+                    let (_, vl) = pure_locals[pure_idx];
+                    pure_idx += 1;
+                    fb.emit(store(MemType::I64, lget(dst_vals), lget(vl), off, 8));
+                }
+            }
+            fb.emit(lset(
+                dst,
+                bin(BinaryOp::Or, c_u64(TAG_OBJECT), conv(Type::U32, Type::U64, lget(oid)), Type::U64),
+            ));
+            fb.emit(Op::Jmp { target: done });
+
+            fb.emit_label(slow_eval);
+            let slow_dst = self.emit_new_obj_standard(fb, ctx, shape, values)?;
+            fb.emit(lset(dst, lget(slow_dst)));
+            fb.emit_label(done);
+            return Ok(dst);
+        }
+
+        self.emit_new_obj_standard(fb, ctx, shape, values)
+    }
+
+    fn emit_new_obj_standard(
+        &mut self,
+        fb: &mut FnBuilder,
+        ctx: &mut FnCtx<'a>,
+        shape: ShapeDescId,
+        values: &[Expr],
+    ) -> Result<u32, NjvmBackendError> {
+        let mut init_vals = Vec::with_capacity(values.len());
         let saved = ctx.active_temp_roots;
         for vexpr in values {
-            let v = self.emit_expr(fb, ctx, vexpr)?;
-            let vb = self.emit_box_jsval(fb, ctx, v, vexpr)?;
-            ctx.push_temp_roots(fb, &[lget(vb)]);
-            val_locals.push(vb);
+            if let Some(bits) = const_jsval_bits(vexpr) {
+                init_vals.push(FieldInitVal::Const(bits));
+            } else {
+                let v = self.emit_expr(fb, ctx, vexpr)?;
+                let vb = self.emit_box_jsval(fb, ctx, v, vexpr)?;
+                ctx.push_temp_roots(fb, &[lget(vb)]);
+                init_vals.push(FieldInitVal::Local(vb));
+            }
         }
         let dst = fb.add_local(Type::U64);
         fb.emit(lset(dst, c_u64(VAL_UNDEFINED)));
 
         let sg = self.shapes[shape.0 as usize];
+        let n = init_vals.len() as u32;
+        let cap = if n == 0 { 0 } else { n.next_power_of_two() };
+
+        // Inline bump-pointer allocation fast path (up to 16 fields).
+        let slow = fb.fresh_label();
+        let done = fb.fresh_label();
+        if n <= 16 {
+            let hv = fb.add_local(Type::Ptr);
+            fb.emit(lset(hv, load_heap_view(lget(ctx.cx_local))));
+            let sh = fb.add_local(Type::U32);
+            fb.emit(lset(sh, load_u32(NExpr::ExternGlobalAddr(sg.shape_cache_gid), 0)));
+            fb.emit(Op::JmpIf {
+                cond: bin(BinaryOp::Eq, lget(sh), c_u32(SHAPE_NONE), Type::U32),
+                target: slow,
+            });
+            fb.emit(Op::JmpIf {
+                cond: bin(
+                    BinaryOp::Ne,
+                    load_u32(NExpr::ExternGlobalAddr(sg.shape_epoch_gid), 0),
+                    load_u32(lget(hv), HV_SHAPE_EPOCH),
+                    Type::U32,
+                ),
+                target: slow,
+            });
+            let oid = fb.add_local(Type::U32);
+            fb.emit(lset(oid, load_u32(lget(hv), HV_BUMP_OBJ_CUR)));
+            fb.emit(Op::JmpIf {
+                cond: bin(
+                    BinaryOp::Ge,
+                    lget(oid),
+                    load_u32(lget(hv), HV_BUMP_OBJ_END),
+                    Type::U32,
+                ),
+                target: slow,
+            });
+            let vcur_opt = if cap > 0 {
+                let vcur = fb.add_local(Type::U32);
+                fb.emit(lset(vcur, load_u32(lget(hv), HV_BUMP_VAL_CUR)));
+                let vavail = bin(
+                    BinaryOp::Sub,
+                    load_u32(lget(hv), HV_BUMP_VAL_END),
+                    lget(vcur),
+                    Type::U32,
+                );
+                fb.emit(Op::JmpIf {
+                    cond: bin(BinaryOp::Lt, vavail, c_u32(cap), Type::U32),
+                    target: slow,
+                });
+                Some(vcur)
+            } else {
+                None
+            };
+            self.emit_bump_alloc_commit(fb, hv, lget(sh), oid, vcur_opt, cap, false, 0);
+            if let Some(vcur) = vcur_opt {
+                let vals_ptr = load(MemType::Ptr, lget(hv), HV_VALUES_PTR, 8);
+                let dst_vals = fb.add_local(Type::Ptr);
+                fb.emit(lset(dst_vals, ptr_elem_u32(vals_ptr, lget(vcur), 8)));
+                for (i, iv) in init_vals.iter().enumerate() {
+                    let expr = match *iv {
+                        FieldInitVal::Const(bits) => c_u64(bits),
+                        FieldInitVal::Local(vl) => lget(vl),
+                    };
+                    fb.emit(store(MemType::I64, lget(dst_vals), expr, (i as u32) * 8, 8));
+                }
+            }
+            fb.emit(lset(
+                dst,
+                bin(BinaryOp::Or, c_u64(TAG_OBJECT), conv(Type::U32, Type::U64, lget(oid)), Type::U64),
+            ));
+            fb.emit(Op::Jmp { target: done });
+        }
+
+        fb.emit_label(slow);
         let fn_new_obj = self.mb.fn_new_object_lit_cached();
-        if val_locals.is_empty() {
+        if init_vals.is_empty() {
             fb.emit(call_c_op(
                 fn_new_obj,
                 vec![
@@ -59,7 +528,6 @@ impl<'a> NjvmEmitter<'a> {
                 Some(ctx.st_local),
             ));
         } else {
-            let n = val_locals.len() as u32;
             let keys_off = fb.alloc_frame_slot(n * 16, 8);
             let vals_off = fb.alloc_frame_slot(n * 8, 8);
             let shape_desc = &self.aot_module.shapes[shape.0 as usize];
@@ -81,11 +549,15 @@ impl<'a> NjvmEmitter<'a> {
                     8,
                 ));
             }
-            for (i, &vl) in val_locals.iter().enumerate() {
+            for (i, iv) in init_vals.iter().enumerate() {
+                let expr = match *iv {
+                    FieldInitVal::Const(bits) => c_u64(bits),
+                    FieldInitVal::Local(vl) => lget(vl),
+                };
                 fb.emit(store(
                     MemType::I64,
                     fb.frame_ptr(vals_off + (i as u32) * 8),
-                    lget(vl),
+                    expr,
                     0,
                     8,
                 ));
@@ -104,9 +576,10 @@ impl<'a> NjvmEmitter<'a> {
                 Some(ctx.st_local),
             ));
         }
-        ctx.pop_temp_roots(fb, saved);
         fb.emit_check_status(ctx.st_local, ctx.err_target());
         fb.emit(lset(dst, load_u64(fb.frame_ptr(ctx.scratch_u64_off), 0)));
+        fb.emit_label(done);
+        ctx.pop_temp_roots(fb, saved);
         Ok(dst)
     }
 
@@ -116,18 +589,86 @@ impl<'a> NjvmEmitter<'a> {
         ctx: &mut FnCtx<'a>,
         elements: &[Expr],
     ) -> Result<u32, NjvmBackendError> {
-        let mut elem_locals = Vec::with_capacity(elements.len());
+        let mut init_vals = Vec::with_capacity(elements.len());
         let saved = ctx.active_temp_roots;
         for eexpr in elements {
-            let v = self.emit_expr(fb, ctx, eexpr)?;
-            let vb = self.emit_box_jsval(fb, ctx, v, eexpr)?;
-            ctx.push_temp_roots(fb, &[lget(vb)]);
-            elem_locals.push(vb);
+            if let Some(bits) = const_jsval_bits(eexpr) {
+                init_vals.push(FieldInitVal::Const(bits));
+            } else {
+                let v = self.emit_expr(fb, ctx, eexpr)?;
+                let vb = self.emit_box_jsval(fb, ctx, v, eexpr)?;
+                ctx.push_temp_roots(fb, &[lget(vb)]);
+                init_vals.push(FieldInitVal::Local(vb));
+            }
         }
         let dst = fb.add_local(Type::U64);
         fb.emit(lset(dst, c_u64(VAL_UNDEFINED)));
+
+        let n = init_vals.len() as u32;
+        let cap = if n == 0 { 0 } else { n.next_power_of_two() };
+        let slow = fb.fresh_label();
+        let done = fb.fresh_label();
+
+        if n <= 16 {
+            let hv = fb.add_local(Type::Ptr);
+            fb.emit(lset(hv, load_heap_view(lget(ctx.cx_local))));
+            let def_sh = fb.add_local(Type::U32);
+            fb.emit(lset(def_sh, load_u32(lget(hv), HV_DEFAULT_ARRAY_SHAPE)));
+            fb.emit(Op::JmpIf {
+                cond: bin(BinaryOp::Eq, lget(def_sh), c_u32(SHAPE_NONE), Type::U32),
+                target: slow,
+            });
+            let oid = fb.add_local(Type::U32);
+            fb.emit(lset(oid, load_u32(lget(hv), HV_BUMP_OBJ_CUR)));
+            fb.emit(Op::JmpIf {
+                cond: bin(
+                    BinaryOp::Ge,
+                    lget(oid),
+                    load_u32(lget(hv), HV_BUMP_OBJ_END),
+                    Type::U32,
+                ),
+                target: slow,
+            });
+            let vcur_opt = if cap > 0 {
+                let vcur = fb.add_local(Type::U32);
+                fb.emit(lset(vcur, load_u32(lget(hv), HV_BUMP_VAL_CUR)));
+                let vavail = bin(
+                    BinaryOp::Sub,
+                    load_u32(lget(hv), HV_BUMP_VAL_END),
+                    lget(vcur),
+                    Type::U32,
+                );
+                fb.emit(Op::JmpIf {
+                    cond: bin(BinaryOp::Lt, vavail, c_u32(cap), Type::U32),
+                    target: slow,
+                });
+                Some(vcur)
+            } else {
+                None
+            };
+            self.emit_bump_alloc_commit(fb, hv, lget(def_sh), oid, vcur_opt, cap, true, n);
+            if let Some(vcur) = vcur_opt {
+                let vals_ptr = load(MemType::Ptr, lget(hv), HV_VALUES_PTR, 8);
+                let dst_vals = fb.add_local(Type::Ptr);
+                fb.emit(lset(dst_vals, ptr_elem_u32(vals_ptr, lget(vcur), 8)));
+                for (i, iv) in init_vals.iter().enumerate() {
+                    let expr = match *iv {
+                        FieldInitVal::Const(bits) => c_u64(bits),
+                        FieldInitVal::Local(vl) => lget(vl),
+                    };
+                    fb.emit(store(MemType::I64, lget(dst_vals), expr, (i as u32) * 8, 8));
+                }
+            }
+            fb.emit(lset(
+                dst,
+                bin(BinaryOp::Or, c_u64(TAG_OBJECT), conv(Type::U32, Type::U64, lget(oid)), Type::U64),
+            ));
+            fb.emit(Op::Jmp { target: done });
+        }
+
+        fb.emit_label(slow);
         let fn_na = self.mb.fn_new_array();
-        if elem_locals.is_empty() {
+        if init_vals.is_empty() {
             fb.emit(call_c_op(
                 fn_na,
                 vec![
@@ -139,13 +680,16 @@ impl<'a> NjvmEmitter<'a> {
                 Some(ctx.st_local),
             ));
         } else {
-            let n = elem_locals.len() as u32;
             let arr_off = fb.alloc_frame_slot(n * 8, 8);
-            for (i, &el) in elem_locals.iter().enumerate() {
+            for (i, iv) in init_vals.iter().enumerate() {
+                let expr = match *iv {
+                    FieldInitVal::Const(bits) => c_u64(bits),
+                    FieldInitVal::Local(vl) => lget(vl),
+                };
                 fb.emit(store(
                     MemType::I64,
                     fb.frame_ptr(arr_off + (i as u32) * 8),
-                    lget(el),
+                    expr,
                     0,
                     8,
                 ));
@@ -161,9 +705,10 @@ impl<'a> NjvmEmitter<'a> {
                 Some(ctx.st_local),
             ));
         }
-        ctx.pop_temp_roots(fb, saved);
         fb.emit_check_status(ctx.st_local, ctx.err_target());
         fb.emit(lset(dst, load_u64(fb.frame_ptr(ctx.scratch_u64_off), 0)));
+        fb.emit_label(done);
+        ctx.pop_temp_roots(fb, saved);
         Ok(dst)
     }
 

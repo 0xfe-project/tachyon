@@ -322,7 +322,7 @@ impl GcState {
     /// Whether every safepoint takes the slow path: under a cap (to check it)
     /// or under stress.
     #[inline]
-    fn always_slow(&self) -> bool {
+    pub(super) fn always_slow(&self) -> bool {
         #[cfg(feature = "gc-stress")]
         if self.stress {
             return true;
@@ -352,6 +352,7 @@ impl Heap {
     /// enough. `keep` are values rooted for the duration of the collection.
     #[inline]
     pub(crate) fn safepoint(&mut self, need: &Need, keep: &[Value]) -> Result<(), HeapError> {
+        self.absorb_aot_bump_slab();
         let nominal = need.nominal_bytes();
         if self.gc.allocated + nominal < self.gc.room.threshold && !self.gc.always_slow() {
             self.gc.allocated += nominal;
@@ -408,6 +409,7 @@ impl Heap {
 
     /// A full collection.
     pub fn collect(&mut self) {
+        self.absorb_aot_bump_slab();
         let start = crate::clock::Stopwatch::start(self.gc.clock);
         let before = self.used_bytes();
         self.mark_from_roots();

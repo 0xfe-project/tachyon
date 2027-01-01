@@ -502,6 +502,56 @@ impl ValueHeap {
         self.values.as_mut_ptr()
     }
 
+    /// Reserves up to `slots` contiguous slots at the tail of the value heap
+    /// for an AOT bump-pointer slab. Returns `(start, end)`.
+    pub fn reserve_bump_slab(&mut self, slots: u32, room: &mut Room) -> (u32, u32) {
+        if slots == 0 {
+            return (0, 0);
+        }
+        let start = u32::try_from(self.values.len()).expect("value heap overflow");
+        let end_usize = self.values.len() + slots as usize;
+        if end_usize > u32::MAX as usize {
+            return (0, 0);
+        }
+        if end_usize > self.values.capacity() {
+            let before = self.values.capacity();
+            let target = grown_capacity(before, end_usize, 8);
+            self.values.reserve_exact(target - self.values.len());
+            room.take((self.values.capacity() - before) * 8);
+        }
+        self.values.resize(end_usize, Value::EMPTY);
+        (start, end_usize as u32)
+    }
+
+    /// Reconciles an AOT bump-pointer value slab `[base, end)` whose cursor reached `cur`.
+    pub fn absorb_bump_slab(&mut self, base: u32, cur: u32, end: u32) {
+        if base >= end {
+            return;
+        }
+        debug_assert!(base <= cur && cur <= end);
+        debug_assert!((end as usize) <= self.values.len());
+        let unused_start = cur as usize;
+        let unused_end = end as usize;
+        if unused_start < unused_end {
+            if unused_end == self.values.len() {
+                self.values.truncate(unused_start);
+            } else {
+                self.free_slots += unused_end - unused_start;
+                if unused_end - unused_start < SHORT_RUN {
+                    self.push_run(unused_start, unused_end);
+                } else {
+                    self.runs.push((unused_start as u32, unused_end as u32, 0));
+                    self.runs.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+                    let mut longest = 0;
+                    for run in &mut self.runs {
+                        longest = longest.max(run.1 - run.0);
+                        run.2 = longest;
+                    }
+                }
+            }
+        }
+    }
+
     #[inline]
     pub fn len(&self) -> u32 {
         self.values.len() as u32
