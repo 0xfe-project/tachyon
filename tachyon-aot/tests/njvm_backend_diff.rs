@@ -880,3 +880,23 @@ console.log(compute(a, 10), rleTest(obj));
         SourceKind::JavaScript,
     );
 }
+
+#[test]
+fn diff_bce_if_merge_and_mutable_global_this() {
+    assert_diff(
+        "bce_if_merge_and_mutable_global_this",
+        r#"
+function check(flag: number): number {
+  let i = 0;
+  if (flag === 1) { i = -1; }
+  if (i >= 0) { return 100; }
+  return -100;
+}
+var X = 10;
+function getX() { return X; }
+globalThis.X = 99;
+console.log(check(1), check(0), getX(), X);
+"#,
+        SourceKind::TypeScript,
+    );
+}

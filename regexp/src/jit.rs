@@ -10,8 +10,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 use codegen_core::{OptimizationLevel, TargetSpec};
 use jit_core::{FnResolver, LoadedArtifact};
@@ -289,12 +288,36 @@ fn compile_linear_ascii(steps: &[Step]) -> Option<JitProgram> {
     })
 }
 
-fn cache() -> &'static Mutex<HashMap<usize, Option<Arc<JitProgram>>>> {
-    static CACHE: OnceLock<Mutex<HashMap<usize, Option<Arc<JitProgram>>>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+/// Per-`CompiledRegExp` JIT cache cell. Tied to the program's lifetime so
+/// arena/slot reuse can never suffer from pointer-address ABA collisions.
+#[derive(Default)]
+pub(crate) struct JitCacheCell {
+    cell: OnceLock<Option<Arc<JitProgram>>>,
 }
 
-/// Attempts to execute `program` on a Latin-1 byte slice using the NJVM JIT cache.
+impl Clone for JitCacheCell {
+    fn clone(&self) -> Self {
+        Self {
+            cell: OnceLock::new(),
+        }
+    }
+}
+
+impl core::fmt::Debug for JitCacheCell {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("JitCacheCell")
+    }
+}
+
+impl PartialEq for JitCacheCell {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for JitCacheCell {}
+
+/// Attempts to execute `program` on a Latin-1 byte slice using the per-program NJVM JIT cache.
 /// Returns `Some(match_opt)` if handled by the JIT, or `None` to fall back to the interpreter.
 pub(crate) fn try_execute_latin1(
     program: &CompiledRegExp,
@@ -304,22 +327,15 @@ pub(crate) fn try_execute_latin1(
     if start > input.len() {
         return Some(None);
     }
-    let key = (program as *const CompiledRegExp) as usize;
-    let jit = {
-        let mut guard = cache().lock().ok()?;
-        if let Some(entry) = guard.get(&key) {
-            entry.clone()
-        } else {
-            let compiled = extract_linear_ascii(program)
+    let jit = program
+        .jit_cache()
+        .cell
+        .get_or_init(|| {
+            extract_linear_ascii(program)
                 .and_then(|steps| compile_linear_ascii(&steps))
-                .map(Arc::new);
-            if guard.len() > 256 {
-                guard.clear();
-            }
-            guard.insert(key, compiled.clone());
-            compiled
-        }
-    }?;
+                .map(Arc::new)
+        })
+        .as_ref()?;
 
     let mut out_end: u64 = 0;
     let pos = unsafe {
@@ -368,5 +384,32 @@ mod tests {
         let miss = execute_latin1_with_interrupt(&scratch, &re_i, b"no_match_anywhere_here", 0, || false)
             .unwrap();
         assert!(miss.is_none());
+    }
+
+    #[test]
+    fn jit_cache_has_no_aba_on_slot_reuse() {
+        let scratch = ScratchCache::new();
+        let pat_a: Vec<u16> = "alpha123".encode_utf16().collect();
+        let pat_b: Vec<u16> = "omega999".encode_utf16().collect();
+        // Reuse the exact same memory address via in-place overwrite.
+        let mut slot = compile(&pat_a, &[]).unwrap();
+        let addr_before = (&slot as *const crate::CompiledRegExp) as usize;
+        let hay_a = b"0123456789abcdef_alpha123_end";
+        let m1 = execute_latin1_with_interrupt(&scratch, &slot, hay_a, 0, || false)
+            .unwrap()
+            .expect("alpha match");
+        assert_eq!(m1.capture(0), Some(&(17..25)));
+
+        // Overwrite the same memory address with a different pattern.
+        slot = compile(&pat_b, &[]).unwrap();
+        let addr_after = (&slot as *const crate::CompiledRegExp) as usize;
+        assert_eq!(addr_before, addr_after);
+        let miss_a = execute_latin1_with_interrupt(&scratch, &slot, hay_a, 0, || false).unwrap();
+        assert!(miss_a.is_none(), "stale JIT code must not match after slot reuse");
+        let hay_b = b"0123456789abcdef_omega999_end";
+        let m2 = execute_latin1_with_interrupt(&scratch, &slot, hay_b, 0, || false)
+            .unwrap()
+            .expect("omega match");
+        assert_eq!(m2.capture(0), Some(&(17..25)));
     }
 }

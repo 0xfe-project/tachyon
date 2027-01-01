@@ -1094,6 +1094,7 @@ fn scalar_replace_aggregates(
             func.locals = locals;
             return;
         };
+        propagate_single_def_local_copies(body, &locals);
         let mut info: HashMap<LocalId, AggInfo> = HashMap::new();
         discover_agg_defs(body, shapes, strings, &mut info);
         if info.values().all(|v| v.escaped || v.kind.is_none()) {
@@ -1781,4 +1782,261 @@ fn scalar_replace_num_strings(func: &mut AotFunction, strings: &[String]) {
         }
     }
     rewrite_stmts(body, strings, &targets);
+}
+
+/// Propagates single-definition `dst = src` local copies where both `dst` and `src`
+/// are defined at most once and have the same `ValType`. This lets subsequent SRA
+/// rounds see through `_sra_k = inner` copies created when an outer aggregate is
+/// scalar-replaced.
+fn propagate_single_def_local_copies(body: &mut Vec<Stmt>, locals: &[LocalDecl]) {
+    let mut def_counts: HashMap<LocalId, usize> = HashMap::new();
+    let mut copy_defs: HashMap<LocalId, LocalId> = HashMap::new();
+    count_local_defs_stmts(body, &mut def_counts, &mut copy_defs);
+
+    let mut subst: HashMap<LocalId, LocalId> = HashMap::new();
+    for (&dst, &src) in &copy_defs {
+        if dst == src {
+            continue;
+        }
+        if def_counts.get(&dst).copied().unwrap_or(0) != 1 {
+            continue;
+        }
+        if def_counts.get(&src).copied().unwrap_or(0) > 1 {
+            continue;
+        }
+        let Some(dst_decl) = locals.get(dst.0 as usize) else { continue };
+        let Some(src_decl) = locals.get(src.0 as usize) else { continue };
+        if dst_decl.is_param || dst_decl.ty != src_decl.ty {
+            continue;
+        }
+        subst.insert(dst, src);
+    }
+    if subst.is_empty() {
+        return;
+    }
+    // Resolve transitive chains (bounded).
+    let keys: Vec<LocalId> = subst.keys().copied().collect();
+    for k in keys {
+        let mut cur = subst[&k];
+        for _ in 0..8 {
+            if let Some(&next) = subst.get(&cur) {
+                if next == k {
+                    break;
+                }
+                cur = next;
+            } else {
+                break;
+            }
+        }
+        subst.insert(k, cur);
+    }
+    apply_copy_subst_stmts(body, &subst);
+}
+
+fn count_local_defs_stmts(
+    stmts: &[Stmt],
+    def_counts: &mut HashMap<LocalId, usize>,
+    copy_defs: &mut HashMap<LocalId, LocalId>,
+) {
+    for stmt in stmts {
+        match &stmt.kind {
+            StmtKind::AssignLocal { local, value } => {
+                *def_counts.entry(*local).or_insert(0) += 1;
+                if let ExprKind::Local(src) = value.kind {
+                    copy_defs.insert(*local, src);
+                }
+            }
+            StmtKind::Block { body, .. } => count_local_defs_stmts(body, def_counts, copy_defs),
+            StmtKind::If { then_body, else_body, .. } => {
+                count_local_defs_stmts(then_body, def_counts, copy_defs);
+                if let Some(eb) = else_body {
+                    count_local_defs_stmts(eb, def_counts, copy_defs);
+                }
+            }
+            StmtKind::Loop { update, body, .. } => {
+                if let Some(u) = update {
+                    count_local_defs_stmts(u, def_counts, copy_defs);
+                }
+                count_local_defs_stmts(body, def_counts, copy_defs);
+            }
+            StmtKind::Switch { cases, default_body, .. } => {
+                for c in cases {
+                    count_local_defs_stmts(&c.body, def_counts, copy_defs);
+                }
+                if let Some(d) = default_body {
+                    count_local_defs_stmts(d, def_counts, copy_defs);
+                }
+            }
+            StmtKind::Try { try_body, catch_body, finally_body, .. } => {
+                count_local_defs_stmts(try_body, def_counts, copy_defs);
+                if let Some(cb) = catch_body {
+                    count_local_defs_stmts(cb, def_counts, copy_defs);
+                }
+                if let Some(fb) = finally_body {
+                    count_local_defs_stmts(fb, def_counts, copy_defs);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn apply_copy_subst_stmts(stmts: &mut Vec<Stmt>, subst: &HashMap<LocalId, LocalId>) {
+    stmts.retain(|stmt| {
+        !matches!(
+            &stmt.kind,
+            StmtKind::AssignLocal { local, value: Expr { kind: ExprKind::Local(_), .. } }
+                if subst.contains_key(local)
+        )
+    });
+    for stmt in stmts.iter_mut() {
+        match &mut stmt.kind {
+            StmtKind::Expr(e)
+            | StmtKind::AssignLocal { value: e, .. }
+            | StmtKind::AssignGlobal { value: e, .. }
+            | StmtKind::AssignUpvalue { value: e, .. }
+            | StmtKind::Throw { value: e, .. }
+            | StmtKind::Suspend { value: e, .. } => apply_copy_subst_expr(e, subst),
+            StmtKind::Return { value: Some(e) } => apply_copy_subst_expr(e, subst),
+            StmtKind::PropSet { object, key, value, .. } => {
+                apply_copy_subst_expr(object, subst);
+                if let PropKey::Computed(k) = key {
+                    apply_copy_subst_expr(k, subst);
+                }
+                apply_copy_subst_expr(value, subst);
+            }
+            StmtKind::ElemSet { container, index, value, .. } => {
+                apply_copy_subst_expr(container, subst);
+                apply_copy_subst_expr(index, subst);
+                apply_copy_subst_expr(value, subst);
+            }
+            StmtKind::SoaSet { index, value, .. } => {
+                apply_copy_subst_expr(index, subst);
+                apply_copy_subst_expr(value, subst);
+            }
+            StmtKind::Block { body, .. } => apply_copy_subst_stmts(body, subst),
+            StmtKind::If { cond, then_body, else_body } => {
+                apply_copy_subst_expr(cond, subst);
+                apply_copy_subst_stmts(then_body, subst);
+                if let Some(eb) = else_body {
+                    apply_copy_subst_stmts(eb, subst);
+                }
+            }
+            StmtKind::Loop { cond, update, body, .. } => {
+                if let Some(c) = cond {
+                    apply_copy_subst_expr(c, subst);
+                }
+                if let Some(u) = update {
+                    apply_copy_subst_stmts(u, subst);
+                }
+                apply_copy_subst_stmts(body, subst);
+            }
+            StmtKind::Switch { subject, cases, default_body, .. } => {
+                apply_copy_subst_expr(subject, subst);
+                for c in cases {
+                    apply_copy_subst_expr(&mut c.test, subst);
+                    apply_copy_subst_stmts(&mut c.body, subst);
+                }
+                if let Some(d) = default_body {
+                    apply_copy_subst_stmts(d, subst);
+                }
+            }
+            StmtKind::Try { try_body, catch_body, finally_body, .. } => {
+                apply_copy_subst_stmts(try_body, subst);
+                if let Some(cb) = catch_body {
+                    apply_copy_subst_stmts(cb, subst);
+                }
+                if let Some(fb) = finally_body {
+                    apply_copy_subst_stmts(fb, subst);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn apply_copy_subst_expr(expr: &mut Expr, subst: &HashMap<LocalId, LocalId>) {
+    match &mut expr.kind {
+        ExprKind::Local(lid) => {
+            if let Some(&src) = subst.get(lid) {
+                *lid = src;
+            }
+        }
+        ExprKind::Binary { lhs, rhs, .. } | ExprKind::Logical { lhs, rhs, .. } => {
+            apply_copy_subst_expr(lhs, subst);
+            apply_copy_subst_expr(rhs, subst);
+        }
+        ExprKind::Unary { arg, .. }
+        | ExprKind::Convert { arg, .. }
+        | ExprKind::NewTypedArray { arg, .. } => apply_copy_subst_expr(arg, subst),
+        ExprKind::Select { cond, then_expr, else_expr } => {
+            apply_copy_subst_expr(cond, subst);
+            apply_copy_subst_expr(then_expr, subst);
+            apply_copy_subst_expr(else_expr, subst);
+        }
+        ExprKind::NewObj { values, .. } => {
+            for v in values {
+                apply_copy_subst_expr(v, subst);
+            }
+        }
+        ExprKind::NewArray { elements, .. } => {
+            for e in elements {
+                apply_copy_subst_expr(e, subst);
+            }
+        }
+        ExprKind::PropGet { object, key, .. } => {
+            apply_copy_subst_expr(object, subst);
+            if let PropKey::Computed(k) = key {
+                apply_copy_subst_expr(k, subst);
+            }
+        }
+        ExprKind::ElemGet { container, index, .. } => {
+            apply_copy_subst_expr(container, subst);
+            apply_copy_subst_expr(index, subst);
+        }
+        ExprKind::LenGet { container } => apply_copy_subst_expr(container, subst),
+        ExprKind::CallDirect { args, .. } | ExprKind::CallAbi { args, .. } => {
+            for a in args {
+                apply_copy_subst_expr(a, subst);
+            }
+        }
+        ExprKind::CallDynamic { callee, this_arg, args, .. } => {
+            apply_copy_subst_expr(callee, subst);
+            if let Some(t) = this_arg {
+                apply_copy_subst_expr(t, subst);
+            }
+            for a in args {
+                apply_copy_subst_expr(a, subst);
+            }
+        }
+        ExprKind::MakeClosure { captures, .. } => {
+            for c in captures {
+                apply_copy_subst_expr(c, subst);
+            }
+        }
+        ExprKind::ArrayHoCall { array, captures, init, .. } => {
+            apply_copy_subst_expr(array, subst);
+            for c in captures {
+                apply_copy_subst_expr(c, subst);
+            }
+            if let Some(i) = init {
+                apply_copy_subst_expr(i, subst);
+            }
+        }
+        ExprKind::ArrayPush1 { array, value, .. } => {
+            apply_copy_subst_expr(array, subst);
+            apply_copy_subst_expr(value, subst);
+        }
+        ExprKind::SoaGet { index, .. } => apply_copy_subst_expr(index, subst),
+        ExprKind::RawMemLoad { ptr, offset, .. } => {
+            apply_copy_subst_expr(ptr, subst);
+            apply_copy_subst_expr(offset, subst);
+        }
+        ExprKind::RawMemStore { ptr, offset, value, .. } => {
+            apply_copy_subst_expr(ptr, subst);
+            apply_copy_subst_expr(offset, subst);
+            apply_copy_subst_expr(value, subst);
+        }
+        _ => {}
+    }
 }

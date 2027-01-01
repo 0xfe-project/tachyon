@@ -196,6 +196,7 @@ pub(crate) fn set_hit(
     objects: &mut Arena<ObjectHeader>,
     cells: &Arena<ValidityCell>,
     values: &mut ValueHeap,
+    gc: &mut crate::heap::gc::GcState,
     entry: IcEntry,
     receiver: Value,
     value: Value,
@@ -218,6 +219,9 @@ pub(crate) fn set_hit(
         header.shape = ShapeId(entry.w1);
     }
     values.set_at(header.slots_start + entry.w2, value);
+    if objects.is_marked(object.0) {
+        gc.remember_object(object.0);
+    }
     true
 }
 

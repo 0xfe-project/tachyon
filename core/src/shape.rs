@@ -639,6 +639,7 @@ impl Heap {
     #[inline]
     #[track_caller]
     pub fn set_slot(&mut self, object: ObjectId, slot: u32, value: Value) {
+        self.write_barrier(object);
         let header = self.objects.get(object.0);
         debug_assert!(
             slot < header.slots().len,
@@ -712,6 +713,7 @@ impl Heap {
             if width + flags.width() <= slots.len
                 && let Some(next) = shape.transitions.find(key, flags)
             {
+                self.write_barrier(object);
                 let header = self.objects.get_mut(object.0);
                 header.shape = next;
                 let prototype = header.has(flags::USED_AS_PROTOTYPE);
@@ -782,6 +784,7 @@ impl Heap {
         header.shape = next;
         header.set_slots(slots);
         let prototype = header.has(flags::USED_AS_PROTOTYPE);
+        self.write_barrier(object);
         self.values.set(slots, width, values[0]);
         if flags.width() == 2 {
             self.values.set(slots, width + 1, values[1]);
@@ -832,6 +835,7 @@ impl Heap {
             .expect("dictionary shape");
         let used = dictionary.insert(key, flags);
         debug_assert_eq!(used, slot);
+        self.write_barrier(object);
         self.values.set(slots, slot, values[0]);
         if flags.width() == 2 {
             self.values.set(slots, slot + 1, values[1]);
@@ -1064,6 +1068,7 @@ impl Heap {
         object: ObjectId,
         prototype: Option<ObjectId>,
     ) -> Result<(), HeapError> {
+        self.write_barrier(object);
         let old = self.prototype_of(object);
         if old == prototype {
             return Ok(());

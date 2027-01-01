@@ -476,6 +476,7 @@ pub(crate) fn set_cached(
                 &mut heap.objects,
                 &heap.cells,
                 &mut heap.values,
+                &mut heap.gc,
                 entry,
                 receiver,
                 value,

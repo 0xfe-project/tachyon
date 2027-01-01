@@ -36,6 +36,8 @@ test-support = []
 gc-stress = ["tachyon-core/gc-stress"]
 # `tachyon --ic-stats`: the core's inline-cache counters.
 ic-stats = ["tachyon-core/ic-stats"]
+# Optional NJVM JIT fast path for linear ASCII regular expressions.
+regexp-jit = ["tachyon-core/regexp-jit"]
 # Lowers every function as one whose operand stack passes the register
 # window, with two temporaries in registers, so the corpora run the spill
 # paths.

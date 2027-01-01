@@ -707,7 +707,12 @@ fn bce_stmts(stmts: &mut [Stmt], env: &mut BoundsEnv) {
                 then_env.learn_from_cond(cond);
                 bce_stmts(then_body, &mut then_env);
                 let mut else_env = env.clone();
-                if let Some(eb) = else_body { bce_stmts(eb, &mut else_env); }
+                if let Some(eb) = else_body {
+                    bce_stmts(eb, &mut else_env);
+                }
+                env.nonneg.retain(|l| then_env.nonneg.contains(l) && else_env.nonneg.contains(l));
+                env.lt_local.retain(|p| then_env.lt_local.contains(p) && else_env.lt_local.contains(p));
+                env.lt_len.retain(|p| then_env.lt_len.contains(p) && else_env.lt_len.contains(p));
                 env.invalidate_lengths();
             }
             StmtKind::Loop {
@@ -723,7 +728,11 @@ fn bce_stmts(stmts: &mut [Stmt], env: &mut BoundsEnv) {
                 }
                 *env = BoundsEnv::default();
             }
-            StmtKind::Block { body: b, .. } => bce_stmts(b, env),
+            StmtKind::Block { body: b, .. } => {
+                let mut block_env = env.clone();
+                bce_stmts(b, &mut block_env);
+                *env = BoundsEnv::default();
+            }
             _ => {
                 *env = BoundsEnv::default();
             }

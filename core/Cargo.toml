@@ -31,3 +31,5 @@ default = []
 gc-stress = []
 # Counts inline-cache hits and misses per kind and site.
 ic-stats = []
+# Optional NJVM JIT fast path for linear ASCII regular expressions.
+regexp-jit = ["tachyon-regexp/jit"]

@@ -1209,15 +1209,24 @@ fn expand_multi_call(
     let mut local_map: HashMap<LocalId, Expr> = HashMap::new();
     for (idx, (&pid, arg)) in cand.params.iter().zip(args.iter()).enumerate() {
         let param_ty = cand.locals[pid.0 as usize].ty;
-        if arg.ty != param_ty {
-            return None;
-        }
+        let coerced = if arg.ty == param_ty {
+            arg.clone()
+        } else {
+            match (arg.ty, param_ty) {
+                (ValType::I32, ValType::F64) => Expr::convert(crate::ir::ConvertOp::I32ToF64, arg.clone()),
+                (ValType::U32, ValType::F64) => Expr::convert(crate::ir::ConvertOp::U32ToF64, arg.clone()),
+                (ValType::I32, ValType::JsVal) => Expr::convert(crate::ir::ConvertOp::BoxI32, arg.clone()),
+                (ValType::U32, ValType::JsVal) => Expr::convert(crate::ir::ConvertOp::BoxU32, arg.clone()),
+                (ValType::F64, ValType::JsVal) => Expr::convert(crate::ir::ConvertOp::BoxF64, arg.clone()),
+                _ => return None,
+            }
+        };
         let mutated = cand.mutates_param.get(idx).copied().unwrap_or(false);
-        if !mutated && is_trivially_duplicable(arg) {
-            local_map.insert(pid, arg.clone());
+        if !mutated && is_trivially_duplicable(&coerced) {
+            local_map.insert(pid, coerced);
         } else {
             let new_id = fresh_local(locals, param_ty, "_inl_p");
-            init_stmts.push(Stmt::assign_local(new_id, arg.clone()));
+            init_stmts.push(Stmt::assign_local(new_id, coerced));
             local_map.insert(pid, Expr::local(new_id, param_ty));
         }
     }

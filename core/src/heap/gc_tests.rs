@@ -171,3 +171,65 @@ fn edge_check_reports_a_frame_running_another_functions_bytecode() {
     heap.vm.frames[0] = frame(functions[0], other, 1);
     heap.verify_edges();
 }
+
+
+#[test]
+fn sticky_minor_gc_preserves_young_via_write_barrier() {
+    let mut heap = Heap::default();
+    heap.set_gc_manual(true);
+    let old = heap.alloc_object(ObjectKind::Ordinary, None, 2).unwrap();
+    let key_str = heap.alloc_string("child").unwrap();
+    let key = crate::PropertyKey::atom(key_str);
+    heap.add_property(old, key, crate::PropertyFlags::DEFAULT, Value::NULL).unwrap();
+    heap.roots().push(Value::object(old));
+    // Major GC promotes `old` into the sticky-marked old generation.
+    heap.collect();
+
+    // Allocate a young object and store it into `old` via set_slot (triggers write_barrier).
+    let young = heap.alloc_object(ObjectKind::Ordinary, None, 0).unwrap();
+    let (slot, _) = heap.shape_lookup(heap.header(old).shape, key).unwrap();
+    heap.set_slot(old, slot, Value::object(young));
+    let garbage = heap.alloc_object(ObjectKind::Ordinary, None, 0).unwrap();
+
+    heap.collect_minor();
+    assert!(heap.is_live(Value::object(old)));
+    assert!(heap.is_live(Value::object(young)), "young object referenced via set_slot must survive minor GC");
+    assert!(!heap.is_live(Value::object(garbage)), "unreachable young object must be swept by minor GC");
+    heap.verify();
+}
+
+#[test]
+fn sticky_minor_gc_preserves_young_via_add_property_and_weakmap() {
+    let mut heap = Heap::default();
+    heap.set_gc_manual(true);
+    let old = heap.alloc_object(ObjectKind::Ordinary, None, 2).unwrap();
+    let wm = heap
+        .alloc_internal(
+            ObjectKind::Builtin,
+            InternalTag::WeakMap,
+            None,
+            0,
+            &[],
+            InternalData::Table(Box::new(Table::new(2))),
+            0,
+        )
+        .unwrap();
+    heap.roots().push(Value::object(old));
+    heap.roots().push(Value::object(wm));
+    heap.collect();
+
+    // Add a new property on `old` pointing to a young object.
+    let young = heap.alloc_object(ObjectKind::Ordinary, None, 0).unwrap();
+    let k = crate::PropertyKey::atom(heap.alloc_string("fresh").unwrap());
+    heap.add_property(old, k, crate::PropertyFlags::DEFAULT, Value::object(young)).unwrap();
+
+    // Insert an unrooted young key into WeakMap: minor GC must not treat WeakMap slots as strong refs.
+    let weak_key = heap.alloc_object(ObjectKind::Ordinary, None, 0).unwrap();
+    let weak_val = heap.alloc_object(ObjectKind::Ordinary, None, 0).unwrap();
+    heap.table_set(wm, Value::object(weak_key), Value::object(weak_val)).unwrap();
+
+    heap.collect_minor();
+    assert!(heap.is_live(Value::object(young)), "young object added via add_property must survive minor GC");
+    assert!(!heap.is_live(Value::object(weak_key)), "unrooted WeakMap key must be collected by minor GC");
+    heap.verify();
+}

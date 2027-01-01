@@ -337,7 +337,7 @@ impl GcState {
     /// Whether every safepoint takes the slow path: under a cap (to check it)
     /// or under stress.
     #[inline]
-    pub(super) fn remember_object(&mut self, index: u32) {
+    pub(crate) fn remember_object(&mut self, index: u32) {
         let word = (index / 64) as usize;
         let mask = 1u64 << (index & 63);
         if word >= self.remembered_bits.len() {
@@ -532,19 +532,36 @@ impl Heap {
                 continue;
             }
             let header = *self.objects.get(index);
-            shapes.push(header.shape);
-            stack.extend_from_slice(self.values.slice(header.slots()));
-            stack.extend_from_slice(self.values.slice(header.elements()));
+            if !self.shapes.is_marked(header.shape.0) {
+                shapes.push(header.shape);
+                self.mark_shapes(&mut shapes, &mut stack);
+            }
+            push_heap_values(&mut stack, self.values.slice(header.slots()));
+            push_heap_values(&mut stack, self.values.slice(header.elements()));
             match header.kind {
                 ObjectKind::Scope | ObjectKind::Arguments if header.payload != NONE => {
                     stack.push(Value::object(crate::ObjectId(header.payload)));
                 }
-                ObjectKind::ForInIterator => {
+                ObjectKind::ForInIterator if header.payload != NONE => {
                     stack.push(Value::object(crate::ObjectId(header.payload)));
                 }
                 kind if kind.has_internal() => {
                     let internal = self.payloads.internals.get(header.payload);
-                    stack.extend_from_slice(&internal.slots);
+                    match internal.tag {
+                        InternalTag::WeakMap
+                        | InternalTag::WeakSet
+                        | InternalTag::WeakRef => {
+                            self.gc.weak.push(header.payload);
+                        }
+                        InternalTag::FinalizationRegistry => {
+                            stack.push(internal.slots[0]);
+                            for cell in internal.slots[1..].chunks(3) {
+                                stack.push(cell[1]);
+                            }
+                            self.gc.weak.push(header.payload);
+                        }
+                        _ => push_heap_values(&mut stack, &internal.slots),
+                    }
                     if let super::object::InternalData::Frame(frame) = &internal.data {
                         if let Some(unit) = self.code.mark(crate::bytecode::CodeUnitId(frame.unit)) {
                             stack.extend(unit.atoms.iter().map(|&atom| Value::string(atom)));
