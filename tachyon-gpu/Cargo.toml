@@ -14,14 +14,13 @@ workspace = true
 [features]
 default = ["runtime", "jit"]
 # Thin host dispatch runtime for precompiled SPIR-V / Metal kernels (zero NJVM compiler deps).
-runtime = []
+runtime = ["dep:njvm-gpu-rt"]
 # On-demand TS -> NJVM-IR -> SPIR-V / Metal compiler for interpreter & AOT.
 jit = [
     "runtime",
+    "dep:njvm",
     "dep:njvm-ir",
     "dep:njvm-gpu-lower",
-    "dep:njvm-spirv",
-    "dep:njvm-metal",
     "dep:tsrs_ast",
     "dep:tsrs_core",
     "dep:tsrs_parser",
@@ -33,10 +32,10 @@ tachyon = { workspace = true }
 tachyon-core = { workspace = true }
 tachyon-frontend = { workspace = true }
 
-njvm-ir = { git = "https://github.com/0xfe-project/NJVM.git", rev = "30023bf3c9d6b47af0d4619a4d815cd5e540a494", optional = true }
-njvm-gpu-lower = { git = "https://github.com/0xfe-project/NJVM.git", rev = "30023bf3c9d6b47af0d4619a4d815cd5e540a494", optional = true }
-njvm-spirv = { git = "https://github.com/0xfe-project/NJVM.git", rev = "30023bf3c9d6b47af0d4619a4d815cd5e540a494", optional = true }
-njvm-metal = { git = "https://github.com/0xfe-project/NJVM.git", rev = "30023bf3c9d6b47af0d4619a4d815cd5e540a494", optional = true }
+njvm-gpu-rt = { git = "https://github.com/0xfe-project/NJVM.git", rev = "cc1e2a4f541fad8464a088b3f1f8afd6d9318198", optional = true }
+njvm = { git = "https://github.com/0xfe-project/NJVM.git", rev = "cc1e2a4f541fad8464a088b3f1f8afd6d9318198", default-features = false, features = ["gpu"], optional = true }
+njvm-ir = { git = "https://github.com/0xfe-project/NJVM.git", rev = "cc1e2a4f541fad8464a088b3f1f8afd6d9318198", optional = true }
+njvm-gpu-lower = { git = "https://github.com/0xfe-project/NJVM.git", rev = "cc1e2a4f541fad8464a088b3f1f8afd6d9318198", optional = true }
 
 tsrs_ast = { version = "=7.1.0-rc.5", optional = true }
 tsrs_core = { version = "=7.1.0-rc.5", optional = true }

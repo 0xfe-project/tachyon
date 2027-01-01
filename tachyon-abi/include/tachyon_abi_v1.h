@@ -211,11 +211,48 @@ tachyon_get_prop (
     uint64_t * out_val);
 
 /** \brief
+ *  Installs the `"tachyon:gpu"` built-in module and `globalThis.tachyonGpu` on a runtime
+ *  created by `tachyon_rt_new`.
+ */
+void
+tachyon_gpu_install (
+    void * rt_ptr);
+
+/** \brief
+ *  Registers a single-platform precompiled `njvm_gpu_desc_t` embedded in an AOT image's
+ *  `.rodata.__njvm_gpu_<sym>` section (SPIR-V 1.5 on Linux/Windows, MSL 3.x on macOS).
+ */
+void
+tachyon_gpu_register_desc (
+    void * rt_ptr,
+    uint8_t const * name_ptr,
+    size_t name_len,
+    void const * desc_ptr);
+
+/** \brief
  *  Returns `true` if a JS exception is currently pending on `cx`.
  */
 bool
 tachyon_has_exception (
     void const * cx);
+
+/** \brief
+ *  Fast 1-arg `JSON.parse(text)` helper with full JS fallback.
+ */
+TachyonAbiStatus_t
+tachyon_json_parse_1 (
+    void * cx,
+    uint64_t text,
+    uint64_t * out_val);
+
+/** \brief
+ *  Fast 1-arg `JSON.stringify(value)` helper with full JS fallback.
+ */
+TachyonAbiStatus_t
+tachyon_json_stringify_1 (
+    void * cx,
+    uint64_t value,
+    uint64_t * out_val);
 
 /** \brief
  *  Reads `container.length` as `u32` (fast path for Array and TypedArray).
@@ -399,6 +436,10 @@ tachyon_rt_free_aot (
 
 /** \brief
  *  Creates a standalone runtime for a compiled AOT native executable.
+ *  When running inside `run_image_with_runtime`, reuses the host-initialized `Runtime`.
+ *
+ *  GPU support is installed lazily via `tachyon_gpu_install` / `tachyon_gpu_register_desc`
+ *  so pure-CPU programs never link `njvm-gpu-rt` symbols.
  */
 void *
 tachyon_rt_new (
@@ -406,13 +447,14 @@ tachyon_rt_new (
 
 /** \brief
  *  Creates an AOT-only runtime for a compiled native executable.
+ *  When running inside `run_image_with_runtime`, reuses the host-initialized `Runtime`.
  */
 void *
 tachyon_rt_new_aot (
     void * host_ptr);
 
 /** \brief
- *  Runs a compiled AOT entry point inside an AOT-only runtime.
+ *  Runs a compiled AOT entry point inside an AOT-only (or injected host) runtime.
  */
 int32_t
 tachyon_rt_run_aot_entry (

@@ -52,6 +52,7 @@ fn emit_for_target(target: TargetSpec, opt_level: OptimizationLevel) -> Vec<u8> 
     let cfg = NjvmBackendConfig {
         emit_main: true,
         fallback_js_source: None,
+        enable_gpu_runtime: false,
         precompiled_gpu_kernels: Vec::new(),
         gc_stress_interval: 0,
         target,

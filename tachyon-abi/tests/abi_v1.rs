@@ -264,7 +264,20 @@ fn staticlib_links_cleanly_with_c11_smoke_test() {
         .arg(manifest_dir.join("csrc/aot_kernels.c"))
         .arg(manifest_dir.join("csrc/static_link_smoke.c"))
         .arg(&lib_a)
-        .args(["-lm", "-lpthread", "-ldl", "-o"])
+        .args(if cfg!(target_os = "macos") {
+            &[
+                "-Wl,-dead_strip",
+                "-lm",
+                "-lpthread",
+                "-framework",
+                "Metal",
+                "-framework",
+                "Foundation",
+            ][..]
+        } else {
+            &["-Wl,--gc-sections", "-lm", "-lpthread", "-ldl"][..]
+        })
+        .arg("-o")
         .arg(&out_bin)
         .status()
         .expect("invoke C compiler");

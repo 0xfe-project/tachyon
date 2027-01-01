@@ -35,13 +35,19 @@ use ir_helpers::{
     conv, lget, lset, ptr_add_const, store,
 };
 
-/// Precompiled GPU kernel payload embedded into an AOT image's `.rodata`.
+/// Precompiled single-platform GPU kernel payload embedded into an AOT image's
+/// `.rodata.__njvm_gpu_<sym>` section (40-byte `njvm_gpu_desc_t` + inline shader blob).
 #[derive(Clone, Debug)]
 pub struct PrecompiledGpuKernel {
     pub name: String,
+    /// `NJVM_GPU_FORMAT_SPIRV` (1) on Linux/Windows or `NJVM_GPU_FORMAT_MSL` (2) on macOS/iOS.
+    pub format: u32,
     pub workgroup_size: [u32; 3],
-    pub spirv: Vec<u8>,
-    pub metal: Option<String>,
+    pub param_size: u32,
+    /// Raw shader bytes (SPIR-V words in LE, or NUL-terminated UTF-8 MSL).
+    pub blob: Vec<u8>,
+    /// Shader byte length (excluding trailing NUL for MSL).
+    pub blob_len: u64,
 }
 
 /// Configuration for `NjvmBackend`.
@@ -51,7 +57,9 @@ pub struct NjvmBackendConfig {
     pub emit_main: bool,
     /// Original JavaScript source embedded when hybrid fallback is needed.
     pub fallback_js_source: Option<String>,
-    /// Precompiled GPU kernels embedded in `.rodata` and registered before running main.
+    /// Install the `tachyon:gpu` module on startup even when no kernels are precompiled.
+    pub enable_gpu_runtime: bool,
+    /// Precompiled single-platform GPU kernels embedded in `.rodata.__njvm_gpu_<sym>`.
     pub precompiled_gpu_kernels: Vec<PrecompiledGpuKernel>,
     /// GC stress collection interval passed to `tachyon_rt_new`.
     pub gc_stress_interval: u32,
@@ -66,6 +74,7 @@ impl Default for NjvmBackendConfig {
         Self {
             emit_main: false,
             fallback_js_source: None,
+            enable_gpu_runtime: false,
             precompiled_gpu_kernels: Vec::new(),
             gc_stress_interval: 0,
             target: host_target_spec(),
@@ -605,6 +614,7 @@ impl<'a> NjvmEmitter<'a> {
             }
         }
         let uses_hybrid_fallback = fallback_functions > 0
+            || self.config.enable_gpu_runtime
             || !self.config.precompiled_gpu_kernels.is_empty()
             || self
                 .aot_module
@@ -1944,47 +1954,60 @@ impl<'a> NjvmEmitter<'a> {
                 target: null_rt,
             });
 
-            // Register any precompiled GPU kernels embedded in .rodata before running JS
+            // Embed and register single-platform GPU descriptors (.rodata.__njvm_gpu_<sym>).
+            // Pure-CPU programs never emit these calls, allowing linkers to strip njvm-gpu-rt.
             let gpu_kernels = self.config.precompiled_gpu_kernels.clone();
+            if gpu_kernels.is_empty() && self.config.enable_gpu_runtime {
+                let install_gpu = self.mb.fn_gpu_install();
+                fb.emit(call_c_op(install_gpu, vec![lget(rt_local)], None));
+            }
+            let mut used_gpu_syms: HashSet<String> = HashSet::new();
             for (gi, gk) in gpu_kernels.iter().enumerate() {
                 let name_gid =
                     self.mb
                         .add_rodata(format!("__tachyon_gpu_name_{gi}"), gk.name.as_bytes(), 1);
-                let spv_gid = self
-                    .mb
-                    .add_rodata(format!("__tachyon_gpu_spv_{gi}"), &gk.spirv, 4);
-                let reg_spv = self.mb.fn_gpu_register_spirv();
+                let base_sym: String = gk
+                    .name
+                    .chars()
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '_' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect();
+                let sym_name = if !base_sym.is_empty() && used_gpu_syms.insert(base_sym.clone()) {
+                    base_sym
+                } else {
+                    let disambig = format!("{base_sym}_{gi}");
+                    used_gpu_syms.insert(disambig.clone());
+                    disambig
+                };
+                let desc_size = njvm::gpu_embed::NJVM_GPU_DESC_SIZE;
+                let mut sec_bytes = Vec::with_capacity(desc_size + gk.blob.len());
+                sec_bytes.extend_from_slice(&njvm::gpu_embed::NJVM_GPU_DESC_MAGIC.to_le_bytes());
+                sec_bytes.extend_from_slice(&gk.format.to_le_bytes());
+                sec_bytes.extend_from_slice(&gk.blob_len.to_le_bytes());
+                sec_bytes.extend_from_slice(&(desc_size as i64).to_le_bytes());
+                sec_bytes.extend_from_slice(&gk.workgroup_size[0].to_le_bytes());
+                sec_bytes.extend_from_slice(&gk.workgroup_size[1].to_le_bytes());
+                sec_bytes.extend_from_slice(&gk.workgroup_size[2].to_le_bytes());
+                sec_bytes.extend_from_slice(&gk.param_size.to_le_bytes());
+                debug_assert_eq!(sec_bytes.len(), desc_size);
+                sec_bytes.extend_from_slice(&gk.blob);
+                let desc_gid = self.mb.add_gpu_kernel_section(&sym_name, sec_bytes);
+                let reg_desc = self.mb.fn_gpu_register_desc();
                 fb.emit(call_c_op(
-                    reg_spv,
+                    reg_desc,
                     vec![
                         lget(rt_local),
                         NExpr::ExternGlobalAddr(name_gid),
                         c_u64(gk.name.len() as u64),
-                        c_u32(gk.workgroup_size[0]),
-                        c_u32(gk.workgroup_size[1]),
-                        c_u32(gk.workgroup_size[2]),
-                        NExpr::ExternGlobalAddr(spv_gid),
-                        c_u64(gk.spirv.len() as u64),
+                        NExpr::ExternGlobalAddr(desc_gid),
                     ],
                     None,
                 ));
-                if let Some(ref msl) = gk.metal {
-                    let msl_gid =
-                        self.mb
-                            .add_rodata(format!("__tachyon_gpu_msl_{gi}"), msl.as_bytes(), 1);
-                    let reg_msl = self.mb.fn_gpu_register_metal();
-                    fb.emit(call_c_op(
-                        reg_msl,
-                        vec![
-                            lget(rt_local),
-                            NExpr::ExternGlobalAddr(name_gid),
-                            c_u64(gk.name.len() as u64),
-                            NExpr::ExternGlobalAddr(msl_gid),
-                            c_u64(msl.len() as u64),
-                        ],
-                        None,
-                    ));
-                }
             }
 
             let fallback_src = self.config.fallback_js_source.as_deref().unwrap_or("");

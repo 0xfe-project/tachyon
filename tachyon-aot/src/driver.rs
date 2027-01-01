@@ -103,16 +103,27 @@ impl std::error::Error for NativeBuildError {}
 /// Compiles JS/TS source through tsrs + Tachyon AOT IR + `NjvmBackend` into a native executable.
 /// Compiles JS/TS source directly into a linkerless `Tachyon Image v1` byte buffer
 /// suitable for appending to `tachyon-stub` or a custom host stub such as `xmas-stub`.
+fn gpu_format_for_target(target: codegen_core::TargetSpec) -> tachyon_gpu::GpuTargetFormat {
+    match target.os {
+        codegen_core::TargetOs::Darwin | codegen_core::TargetOs::Ios => {
+            tachyon_gpu::GpuTargetFormat::Metal
+        }
+        _ => tachyon_gpu::GpuTargetFormat::Spirv,
+    }
+}
+
 fn compile_precompiled_gpu_kernels(
     filename: &str,
     source: &str,
     metadata: &tachyon_frontend::TachyonMetadata,
+    target: codegen_core::TargetSpec,
 ) -> Result<Vec<PrecompiledGpuKernel>, NativeBuildError> {
     if metadata.gpu_kernels.is_empty() {
         return Ok(Vec::new());
     }
-    let compiled =
-        tachyon_gpu::compile_ts_gpu_module(filename, source).map_err(|e| NativeBuildError {
+    let format = gpu_format_for_target(target);
+    let compiled = tachyon_gpu::compile_ts_gpu_module_for_format(filename, source, &[], format)
+        .map_err(|e| NativeBuildError {
             message: format!("GPU kernel compilation failed: {e}"),
         })?;
     Ok(compiled
@@ -120,9 +131,11 @@ fn compile_precompiled_gpu_kernels(
         .into_iter()
         .map(|k| PrecompiledGpuKernel {
             name: k.spec.name,
+            format: k.format,
             workgroup_size: k.spec.workgroup_size,
-            spirv: k.spirv,
-            metal: k.metal,
+            param_size: k.param_size,
+            blob: k.blob,
+            blob_len: k.blob_len,
         })
         .collect())
 }
@@ -165,15 +178,21 @@ pub fn compile_source_to_image(
             message: format!("AOT IR lowering failed: {e}"),
         })?;
 
-    let precompiled_gpu_kernels = compile_precompiled_gpu_kernels(filename, source, &metadata)?;
+    let target = host_target_spec();
+    let enable_gpu_runtime = !metadata.gpu_kernels.is_empty()
+        || !metadata.gpu_shared_vars.is_empty()
+        || source.contains("tachyon:gpu");
+    let precompiled_gpu_kernels =
+        compile_precompiled_gpu_kernels(filename, source, &metadata, target)?;
     let fallback_js_source =
         maybe_emit_fallback_js(filename, source, source_kind, goal, &metadata, &module)?;
     let njvm_cfg = NjvmBackendConfig {
         emit_main: true,
         fallback_js_source,
+        enable_gpu_runtime,
         precompiled_gpu_kernels,
         gc_stress_interval,
-        target: host_target_spec(),
+        target,
         opt_level,
     };
     let njvm_output = compile_with_backend(&module, &NjvmBackend::new(njvm_cfg)).map_err(|e| {
@@ -203,15 +222,21 @@ pub fn compile_source_to_native(
             message: format!("AOT IR lowering failed: {e}"),
         })?;
 
-    let precompiled_gpu_kernels = compile_precompiled_gpu_kernels(filename, source, &metadata)?;
+    let target = host_target_spec();
+    let enable_gpu_runtime = !metadata.gpu_kernels.is_empty()
+        || !metadata.gpu_shared_vars.is_empty()
+        || source.contains("tachyon:gpu");
+    let precompiled_gpu_kernels =
+        compile_precompiled_gpu_kernels(filename, source, &metadata, target)?;
     let fallback_js_source =
         maybe_emit_fallback_js(filename, source, source_kind, goal, &metadata, &module)?;
     let njvm_cfg = NjvmBackendConfig {
         emit_main: true,
         fallback_js_source,
+        enable_gpu_runtime,
         precompiled_gpu_kernels,
         gc_stress_interval: config.gc_stress_interval,
-        target: host_target_spec(),
+        target,
         opt_level: config.opt_level,
     };
     let njvm_output = compile_with_backend(&module, &NjvmBackend::new(njvm_cfg)).map_err(|e| {
@@ -293,7 +318,14 @@ pub fn compile_source_to_native(
         if config.strip {
             linker_args.push("-Wl,-x".to_owned());
         }
-        sys_libs.extend(["-lm", "-lpthread"]);
+        sys_libs.extend([
+            "-lm",
+            "-lpthread",
+            "-framework",
+            "Metal",
+            "-framework",
+            "Foundation",
+        ]);
     }
     #[cfg(target_os = "windows")]
     {
@@ -344,17 +376,20 @@ pub fn compile_source_to_native(
 fn compile_multi_module_gpu_kernels(
     graph: &crate::lower::ModuleGraph,
     meta: &crate::lower::MultiModuleMetadata,
+    target: codegen_core::TargetSpec,
 ) -> Result<Vec<PrecompiledGpuKernel>, NativeBuildError> {
+    let format = gpu_format_for_target(target);
     let mut out = Vec::new();
     for (mod_id, m) in &meta.module_metadata {
         if m.gpu_kernels.is_empty() {
             continue;
         }
         let input = &graph.modules[mod_id];
-        let compiled = tachyon_gpu::compile_ts_gpu_module_with_structs(
+        let compiled = tachyon_gpu::compile_ts_gpu_module_for_format(
             &input.filename,
             &input.source,
             &meta.all_structs,
+            format,
         )
         .map_err(|e| NativeBuildError {
             message: format!("GPU kernel compilation failed in module '{mod_id}': {e}"),
@@ -362,9 +397,11 @@ fn compile_multi_module_gpu_kernels(
         for k in compiled.kernels {
             out.push(PrecompiledGpuKernel {
                 name: k.spec.name,
+                format: k.format,
                 workgroup_size: k.spec.workgroup_size,
-                spirv: k.spirv,
-                metal: k.metal,
+                param_size: k.param_size,
+                blob: k.blob,
+                blob_len: k.blob_len,
             });
         }
     }
@@ -455,14 +492,24 @@ pub fn compile_modules_to_image(
             message: format!("multi-module AOT IR lowering failed: {e}"),
         })?;
 
-    let precompiled_gpu_kernels = compile_multi_module_gpu_kernels(graph, &meta)?;
+    let target = host_target_spec();
+    let enable_gpu_runtime = meta
+        .module_metadata
+        .iter()
+        .any(|(_, m)| !m.gpu_kernels.is_empty() || !m.gpu_shared_vars.is_empty())
+        || meta
+            .init_order
+            .iter()
+            .any(|id| graph.modules[id].source.contains("tachyon:gpu"));
+    let precompiled_gpu_kernels = compile_multi_module_gpu_kernels(graph, &meta, target)?;
     let fallback_js_source = maybe_emit_multi_fallback_js(graph, &meta, &module)?;
     let njvm_cfg = NjvmBackendConfig {
         emit_main: true,
         fallback_js_source,
+        enable_gpu_runtime,
         precompiled_gpu_kernels,
         gc_stress_interval,
-        target: host_target_spec(),
+        target,
         opt_level,
     };
     let njvm_output = compile_with_backend(&module, &NjvmBackend::new(njvm_cfg)).map_err(|e| {
