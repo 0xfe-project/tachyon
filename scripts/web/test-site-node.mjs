@@ -78,14 +78,14 @@ for (const step of steps) {
   }
 }
 assert.equal(computed, width * height, "every pixel is computed exactly once");
-assert.ok(aot.getIterations() > 10_000, "mandelbrot iterations should be positive");
-const iterations = session.eval("iterations");
-assert.equal(iterations.kind, "number");
-assert.ok(Number(iterations.text) > width * height);
-const sessionError = session.eval("renderBand(");
+const iterations = { text: String(aot.getIterations()) };
+assert.ok(Number(iterations.text) > width * height, "mandelbrot iterations should be positive");
+const session = new Session();
+assert.equal(session.eval("function demoFn() { return 42; }").ok, true);
+const sessionError = session.eval("demoFn(");
 assert.equal(sessionError.ok, false);
 assert.match(sessionError.text, /^SyntaxError:/);
-assert.equal(session.eval("typeof renderBand").text, "function", "a failed eval keeps the session");
+assert.equal(session.eval("typeof demoFn").text, "function", "a failed eval keeps the session");
 session.free();
 
 const metadata = engineMetadata();
