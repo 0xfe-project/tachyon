@@ -306,6 +306,24 @@ impl Heap {
         self.aot_view.proto_epoch()
     }
 
+    /// Records an old-to-young write into `object` for sticky-mark minor GC.
+    #[inline]
+    pub(crate) fn write_barrier(&mut self, object: ObjectId) {
+        if self.gc.sticky_valid && self.objects.is_marked(object.0) {
+            self.gc.remember_object(object.0);
+        }
+    }
+
+    /// Invalidates sticky-mark minor GC state (e.g., when entering AOT code that
+    /// performs direct inline heap writes without calling the Rust write barrier).
+    #[inline]
+    pub fn invalidate_sticky_gc(&mut self) {
+        if self.gc.sticky_valid {
+            self.gc.sticky_valid = false;
+            self.gc.clear_remembered();
+        }
+    }
+
     #[inline]
     pub(crate) fn sync_aot_view(&mut self) {
         let obj_ptr = self.objects.as_mut_ptr();
@@ -747,6 +765,7 @@ impl Heap {
 
     #[inline]
     pub fn internal_mut(&mut self, object: ObjectId) -> &mut Internal {
+        self.write_barrier(object);
         let header = self.objects.get(object.0);
         debug_assert!(header.kind.has_internal(), "{:?}", header.kind);
         self.payloads.internals.get_mut(header.payload)
@@ -770,6 +789,7 @@ impl Heap {
 
     #[inline]
     pub fn set_internal_slot(&mut self, object: ObjectId, slot: usize, value: Value) {
+        self.write_barrier(object);
         self.internal_mut(object).slots[slot] = value;
     }
 
@@ -965,6 +985,7 @@ impl Heap {
     /// Writes named property slot `slot` of `object` directly when in bounds.
     #[inline]
     pub fn set_object_slot(&mut self, object: ObjectId, slot: u32, value: Value) -> bool {
+        self.write_barrier(object);
         let slots = self.objects.get(object.0).slots();
         if slot < slots.len {
             self.values.set(slots, slot, value);
@@ -1134,6 +1155,7 @@ impl Heap {
         {
             self.holey.insert(object.0);
         }
+        self.write_barrier(object);
         self.values.set(elements, index, value);
         let header = self.objects.get_mut(object.0);
         if header.kind == ObjectKind::Array && index >= header.payload {
@@ -1533,6 +1555,9 @@ impl Heap {
         let (bytes_ptr, inline) = match record.flat() {
             Some(StringRepr::Inline(buf, _)) => (core::ptr::null(), Some(*buf)),
             Some(StringRepr::OneByte(b)) => (b.as_ptr(), None),
+            Some(StringRepr::SlicedOneByte { buf, start, len }) => {
+                (buf[*start as usize..*start as usize + *len as usize].as_ptr(), None)
+            }
             _ => (core::ptr::null(), None),
         };
         let id = self.strings.alloc(record, &mut self.gc.room);
@@ -1609,6 +1634,10 @@ impl Heap {
                         bytes.extend_from_slice(&buf[..usize::from(*len)])
                     }
                     (Some(StringRepr::OneByte(flat)), _) => bytes.extend_from_slice(flat),
+                (Some(StringRepr::SlicedOneByte { buf, start, len }), _) => {
+                    let s = *start as usize;
+                    bytes.extend_from_slice(&buf[s..s + *len as usize]);
+                }
                     (Some(StringRepr::TwoByte(_)), _) => unreachable!("a one-byte rope"),
                     (None, Some((left, right))) => {
                         stack.push(right);

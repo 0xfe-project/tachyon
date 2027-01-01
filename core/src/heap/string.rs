@@ -6,7 +6,7 @@
 //! flattens on the first use of its units ([`super::Heap::string`]); its
 //! length and width are known without flattening.
 
-use alloc::{boxed::Box, string::String, vec::Vec};
+use alloc::{boxed::Box, rc::Rc, string::String, vec::Vec};
 use core::cell::{Cell, OnceCell};
 
 use super::arena::Record;
@@ -16,11 +16,23 @@ use super::object::NONE;
 /// 16-byte `Box<[u8]>` payload of `StringRepr` with zero heap allocation).
 pub const INLINE_MAX: usize = 15;
 
+/// Minimum length for zero-copy sliced one-byte string views (shorter slices
+/// fit directly in `StringRepr::Inline` with zero heap allocation).
+pub const SLICE_MIN_LEN: usize = 16;
+
 #[derive(Clone, Debug)]
 pub enum StringRepr {
     /// Short one-byte string stored inline (0..=15 bytes, zero malloc).
     Inline([u8; INLINE_MAX], u8),
-    OneByte(Box<[u8]>),
+    /// Heap-allocated one-byte buffer, reference-counted so `SlicedOneByte`
+    /// views can share it without copying.
+    OneByte(Rc<[u8]>),
+    /// Zero-copy slice `buf[start..start + len]` over a shared one-byte buffer.
+    SlicedOneByte {
+        buf: Rc<[u8]>,
+        start: u32,
+        len: u32,
+    },
     TwoByte(Box<[u16]>),
 }
 
@@ -51,11 +63,63 @@ impl StringRepr {
         }
     }
 
+    /// Returns a zero-copy `SlicedOneByte` view for one-byte slices >= `SLICE_MIN_LEN`
+    /// when the backing buffer isn't disproportionately huge; falls back to inline or
+    /// compact copy otherwise.
+    #[inline]
+    pub fn slice_one_byte(&self, start: usize, end: usize) -> Option<StringRepr> {
+        let slice_len = end - start;
+        match self {
+            StringRepr::Inline(buf, _) => Some(StringRepr::from_one_byte_slice(&buf[start..end])),
+            StringRepr::OneByte(buf) => {
+                if slice_len <= INLINE_MAX {
+                    Some(StringRepr::from_one_byte_slice(&buf[start..end]))
+                } else if slice_len >= SLICE_MIN_LEN
+                    && (buf.len() <= 64 * 1024 || slice_len.saturating_mul(8) >= buf.len())
+                {
+                    Some(StringRepr::SlicedOneByte {
+                        buf: Rc::clone(buf),
+                        start: start as u32,
+                        len: slice_len as u32,
+                    })
+                } else {
+                    Some(StringRepr::from_one_byte_slice(&buf[start..end]))
+                }
+            }
+            StringRepr::SlicedOneByte {
+                buf,
+                start: base,
+                ..
+            } => {
+                let abs_start = *base as usize + start;
+                let abs_end = abs_start + slice_len;
+                if slice_len <= INLINE_MAX {
+                    Some(StringRepr::from_one_byte_slice(&buf[abs_start..abs_end]))
+                } else if slice_len >= SLICE_MIN_LEN
+                    && (buf.len() <= 64 * 1024 || slice_len.saturating_mul(8) >= buf.len())
+                {
+                    Some(StringRepr::SlicedOneByte {
+                        buf: Rc::clone(buf),
+                        start: abs_start as u32,
+                        len: slice_len as u32,
+                    })
+                } else {
+                    Some(StringRepr::from_one_byte_slice(&buf[abs_start..abs_end]))
+                }
+            }
+            StringRepr::TwoByte(_) => None,
+        }
+    }
+
     #[inline]
     pub fn as_one_byte(&self) -> Option<&[u8]> {
         match self {
             StringRepr::Inline(buf, len) => Some(&buf[..usize::from(*len)]),
             StringRepr::OneByte(bytes) => Some(bytes),
+            StringRepr::SlicedOneByte { buf, start, len } => {
+                let s = *start as usize;
+                Some(&buf[s..s + *len as usize])
+            }
             StringRepr::TwoByte(_) => None,
         }
     }
@@ -89,6 +153,7 @@ impl StringRepr {
         match self {
             StringRepr::Inline(_, len) => usize::from(*len),
             StringRepr::OneByte(bytes) => bytes.len(),
+            StringRepr::SlicedOneByte { len, .. } => *len as usize,
             StringRepr::TwoByte(units) => units.len(),
         }
     }
@@ -103,6 +168,7 @@ impl StringRepr {
         match self {
             StringRepr::Inline(buf, _) => u16::from(buf[index]),
             StringRepr::OneByte(bytes) => u16::from(bytes[index]),
+            StringRepr::SlicedOneByte { buf, start, .. } => u16::from(buf[*start as usize + index]),
             StringRepr::TwoByte(units) => units[index],
         }
     }
@@ -114,7 +180,7 @@ impl StringRepr {
     #[inline]
     pub fn content_bytes(&self) -> usize {
         match self {
-            StringRepr::Inline(_, _) => 0,
+            StringRepr::Inline(_, _) | StringRepr::SlicedOneByte { .. } => 0,
             StringRepr::OneByte(bytes) => bytes.len(),
             StringRepr::TwoByte(units) => units.len() * 2,
         }
@@ -128,6 +194,11 @@ impl StringRepr {
                 .map(|&byte| char::from(byte))
                 .collect(),
             StringRepr::OneByte(bytes) => bytes.iter().map(|&byte| char::from(byte)).collect(),
+            StringRepr::SlicedOneByte { buf, start, len } => buf
+                [*start as usize..*start as usize + *len as usize]
+                .iter()
+                .map(|&byte| char::from(byte))
+                .collect(),
             StringRepr::TwoByte(units) => String::from_utf16_lossy(units),
         }
     }
@@ -198,7 +269,7 @@ pub struct StringRecord {
     pub array_index: u32,
 }
 
-const _: () = assert!(size_of::<StringRecord>() <= 40);
+const _: () = assert!(size_of::<StringRecord>() <= 48);
 
 impl StringRecord {
     pub fn new(repr: StringRepr) -> Self {
@@ -328,5 +399,20 @@ mod tests {
         assert_eq!(index(""), None);
         assert_eq!(index("-1"), None);
         assert_eq!(index("99999999999"), None);
+    }
+
+    #[test]
+    fn sliced_one_byte_shares_backing_buffer_without_copy() {
+        let base = StringRepr::from_text("abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+        assert!(matches!(base, StringRepr::OneByte(_)));
+        let sliced = base.slice_one_byte(4, 28).unwrap();
+        assert!(matches!(sliced, StringRepr::SlicedOneByte { start: 4, len: 24, .. }));
+        assert_eq!(sliced.as_one_byte().unwrap(), b"efghijklmnopqrstuvwxyz01");
+        let sub = sliced.slice_one_byte(2, 20).unwrap();
+        assert!(matches!(sub, StringRepr::SlicedOneByte { start: 6, len: 18, .. }));
+        assert_eq!(sub.as_one_byte().unwrap(), b"ghijklmnopqrstuvwx");
+        let tiny = sub.slice_one_byte(1, 5).unwrap();
+        assert!(matches!(tiny, StringRepr::Inline(_, 4)));
+        assert_eq!(tiny.as_one_byte().unwrap(), b"hijk");
     }
 }

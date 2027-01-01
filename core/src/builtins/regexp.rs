@@ -615,6 +615,17 @@ fn run(
             start,
             &mut check_interrupt,
         ),
+        StringRepr::SlicedOneByte {
+            buf,
+            start: s,
+            len,
+        } => tachyon_regexp::execute_latin1_with_interrupt(
+            scratch,
+            compiled,
+            &buf[*s as usize..*s as usize + *len as usize],
+            start,
+            &mut check_interrupt,
+        ),
         StringRepr::TwoByte(units) => tachyon_regexp::execute_with_interrupt(
             scratch,
             compiled,

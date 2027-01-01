@@ -256,6 +256,14 @@ pub struct GcState {
     /// marking the key pushes them (the ephemeron fixpoint in one pass).
     ephemerons: FxHashMap<Value, Vec<Value>>,
     bytecode_stack: Vec<u32>,
+    /// Old-generation objects (with sticky mark bits set) mutated since the last collection.
+    remembered: Vec<u32>,
+    remembered_bits: Vec<u64>,
+    /// True when arena mark bits represent the surviving old generation and all mutations
+    /// have been tracked via write barriers.
+    pub(super) sticky_valid: bool,
+    minor_since_major: u32,
+    major_threshold: usize,
     #[cfg(feature = "gc-stress")]
     pub stress: bool,
     /// Collect before every N-th allocating operation.
@@ -286,6 +294,11 @@ impl GcState {
             ephemerons: FxHashMap::default(),
             shape_stack: Vec::new(),
             bytecode_stack: Vec::new(),
+            remembered: Vec::new(),
+            remembered_bits: Vec::new(),
+            sticky_valid: false,
+            minor_since_major: 0,
+            major_threshold: DEFAULT_MIN_HEAP * 2,
             #[cfg(feature = "gc-stress")]
             stress: true,
             #[cfg(feature = "gc-stress")]
@@ -322,6 +335,36 @@ impl GcState {
     /// Whether every safepoint takes the slow path: under a cap (to check it)
     /// or under stress.
     #[inline]
+    pub(super) fn remember_object(&mut self, index: u32) {
+        let word = (index / 64) as usize;
+        let mask = 1u64 << (index & 63);
+        if word >= self.remembered_bits.len() {
+            self.remembered_bits.resize(word + 1, 0);
+        }
+        if self.remembered_bits[word] & mask == 0 {
+            self.remembered_bits[word] |= mask;
+            self.remembered.push(index);
+        }
+    }
+
+    pub(super) fn clear_remembered(&mut self) {
+        for &index in &self.remembered {
+            let word = (index / 64) as usize;
+            if let Some(bits) = self.remembered_bits.get_mut(word) {
+                *bits = 0;
+            }
+        }
+        self.remembered.clear();
+    }
+
+    #[inline]
+    fn can_minor_collect(&self, used_bytes: usize) -> bool {
+        !cfg!(feature = "gc-stress")
+            && self.sticky_valid
+            && self.minor_since_major < 4
+            && used_bytes < self.major_threshold
+    }
+
     pub(super) fn always_slow(&self) -> bool {
         #[cfg(feature = "gc-stress")]
         if self.stress {
@@ -381,7 +424,11 @@ impl Heap {
             for &value in keep {
                 self.roots.stack.push(value);
             }
-            self.collect();
+            if !over_cap && self.gc.can_minor_collect(self.used_bytes()) {
+                self.collect_minor();
+            } else {
+                self.collect();
+            }
             self.roots.stack.truncate(mark);
             if capped && over(self) {
                 return Err(HeapError::OutOfMemory);
@@ -407,11 +454,13 @@ impl Heap {
             + values
     }
 
-    /// A full collection.
+    /// A full major collection. Leaves surviving mark bits sticky for subsequent
+    /// non-moving generational minor collections.
     pub fn collect(&mut self) {
         self.absorb_aot_bump_slab();
         let start = crate::clock::Stopwatch::start(self.gc.clock);
         let before = self.used_bytes();
+        self.gc.clear_remembered();
         self.mark_from_roots();
         self.process_weak();
         self.prune_caches();
@@ -419,6 +468,9 @@ impl Heap {
         let live = self.used_bytes();
         self.set_budget(live);
         let gc = &mut self.gc;
+        gc.sticky_valid = true;
+        gc.minor_since_major = 0;
+        gc.major_threshold = (live.saturating_mul(2)).max(gc.min_heap.saturating_mul(2));
         let pause = start.elapsed();
         let stats = &mut gc.stats;
         stats.collections += 1;
@@ -432,6 +484,97 @@ impl Heap {
         }
         #[cfg(feature = "gc-stress")]
         self.verify();
+    }
+
+    /// A non-moving generational sticky-mark minor collection: preserves old-gen
+    /// sticky mark bits, traces only roots and remembered dirty old objects to
+    /// mark reachable young objects, and sweeps dead young allocations.
+    pub fn collect_minor(&mut self) {
+        self.absorb_aot_bump_slab();
+        if !self.gc.sticky_valid {
+            self.collect();
+            return;
+        }
+        let start = crate::clock::Stopwatch::start(self.gc.clock);
+        let before = self.used_bytes();
+        self.mark_minor();
+        self.process_weak();
+        self.prune_caches();
+        let freed = self.sweep();
+        let live = self.used_bytes();
+        self.set_budget(live);
+        let gc = &mut self.gc;
+        gc.clear_remembered();
+        gc.minor_since_major += 1;
+        let pause = start.elapsed();
+        let stats = &mut gc.stats;
+        stats.collections += 1;
+        stats.total_pause += pause;
+        stats.max_pause = stats.max_pause.max(pause);
+        stats.freed_records += freed as u64;
+        stats.freed_bytes += before.saturating_sub(live) as u64;
+        stats.live_bytes = live;
+        if gc.record_pauses {
+            gc.pauses.push(pause);
+        }
+    }
+
+    /// Traces from roots + remembered old-gen objects without clearing sticky mark bits.
+    fn mark_minor(&mut self) {
+        let remembered = mem::take(&mut self.gc.remembered);
+        let mut stack = mem::take(&mut self.gc.mark_stack);
+        let mut shapes = mem::take(&mut self.gc.shape_stack);
+        for &index in &remembered {
+            if !self.objects.is_live(index) {
+                continue;
+            }
+            let header = *self.objects.get(index);
+            shapes.push(header.shape);
+            stack.extend_from_slice(self.values.slice(header.slots()));
+            stack.extend_from_slice(self.values.slice(header.elements()));
+            match header.kind {
+                ObjectKind::Scope | ObjectKind::Arguments if header.payload != NONE => {
+                    stack.push(Value::object(crate::ObjectId(header.payload)));
+                }
+                ObjectKind::ForInIterator => {
+                    stack.push(Value::object(crate::ObjectId(header.payload)));
+                }
+                kind if kind.has_internal() => {
+                    let internal = self.payloads.internals.get(header.payload);
+                    stack.extend_from_slice(&internal.slots);
+                    if let super::object::InternalData::Frame(frame) = &internal.data {
+                        if let Some(unit) = self.code.mark(crate::bytecode::CodeUnitId(frame.unit)) {
+                            stack.extend(unit.atoms.iter().map(|&atom| Value::string(atom)));
+                        }
+                    }
+                    if let super::object::InternalData::Exports(keys) = &internal.data {
+                        stack.extend(keys.iter().filter_map(|key| key.heap_value()));
+                    }
+                }
+                ObjectKind::Function => {
+                    let record = *self.payloads.functions.get(header.payload);
+                    for link in [record.scope, record.home_object, record.fields] {
+                        if link != NONE {
+                            stack.push(Value::object(crate::ObjectId(link)));
+                        }
+                    }
+                    if record.bytecode != NONE {
+                        self.mark_bytecode(record.bytecode, &mut stack);
+                    }
+                }
+                ObjectKind::RegExp if header.payload != NONE => {
+                    if let Some(record) = self.regexps.mark(header.payload) {
+                        stack.push(Value::string(record.source));
+                        stack.push(Value::string(record.flags));
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.gc.remembered = remembered;
+        self.gc.mark_stack = stack;
+        self.gc.shape_stack = shapes;
+        self.mark_from_roots_inner(false);
     }
 
     /// Turns the growth trigger off (`manual`) or back on, with the budget
@@ -490,10 +633,14 @@ impl Heap {
     /// Marks everything reachable from the root set. A reference to a freed
     /// record panics here in debug and `gc-stress` builds.
     fn mark_from_roots(&mut self) {
-        self.clear_marks();
-        // verify() also marks, without consuming the weak work list. Only
-        // weak objects reached by this traversal may contribute ephemerons.
-        self.gc.weak.clear();
+        self.mark_from_roots_inner(true);
+    }
+
+    fn mark_from_roots_inner(&mut self, clear: bool) {
+        if clear {
+            self.clear_marks();
+            self.gc.weak.clear();
+        }
         let mut stack = mem::take(&mut self.gc.mark_stack);
         stack.extend_from_slice(self.roots.stack.values());
         stack.extend(self.roots.handles.values());

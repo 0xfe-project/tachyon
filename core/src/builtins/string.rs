@@ -159,9 +159,10 @@ pub(crate) fn substring_value(
     if start == 0 && end == length(cx, string) {
         return Ok(Value::string(string));
     }
-    let repr = match &cx.heap.string(string).repr() {
-        StringRepr::Inline(buf, _) => StringRepr::from_one_byte_slice(&buf[start..end]),
-        StringRepr::OneByte(bytes) => StringRepr::from_one_byte_slice(&bytes[start..end]),
+    let repr = match cx.heap.string(string).repr() {
+        s @ (StringRepr::Inline(_, _)
+        | StringRepr::OneByte(_)
+        | StringRepr::SlicedOneByte { .. }) => s.slice_one_byte(start, end).unwrap(),
         StringRepr::TwoByte(units) => StringRepr::from_units(&units[start..end]),
     };
     string_repr(cx, repr)
@@ -532,6 +533,10 @@ pub(super) fn repeat(cx: &mut Cx<'_>, site: CallSite) -> Result<Value, Throw> {
         }
         StringRepr::OneByte(bytes) => {
             StringRepr::from_one_byte_slice(&bytes.repeat(count as usize))
+        }
+        StringRepr::SlicedOneByte { buf, start, len } => {
+            let s = *start as usize;
+            StringRepr::from_one_byte_slice(&buf[s..s + *len as usize].repeat(count as usize))
         }
         StringRepr::TwoByte(units) => StringRepr::from_units(&units.repeat(count as usize)),
     };
@@ -1004,7 +1009,7 @@ fn map_case(cx: &mut Cx<'_>, site: CallSite, upper: bool) -> Result<Value, Throw
                 }
             })
             .collect();
-        return string_repr(cx, StringRepr::OneByte(mapped));
+        return string_repr(cx, StringRepr::from_one_byte_slice(&mapped));
     }
     let text = units(cx, string);
     let mapped = if upper {

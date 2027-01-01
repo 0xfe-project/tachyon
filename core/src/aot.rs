@@ -460,6 +460,7 @@ impl<'a> AotCx<'a> {
         let shadow_head = cx.heap().shadow_roots_head_ptr();
         let heap_view = cx.heap().aot_view_ptr();
         let saved_shadow = unsafe { *shadow_head };
+        cx.heap_mut().invalidate_sticky_gc();
         AotCx {
             shadow_head,
             heap_view,
@@ -477,6 +478,7 @@ impl<'a> AotCx<'a> {
         let shadow_head = cx.heap().shadow_roots_head_ptr();
         let heap_view = cx.heap().aot_view_ptr();
         let saved_shadow = unsafe { *shadow_head };
+        cx.heap_mut().invalidate_sticky_gc();
         AotCx {
             shadow_head,
             heap_view,

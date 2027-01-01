@@ -68,6 +68,9 @@ impl View<'_> {
                     JsString::try_from_latin1(&buf[..usize::from(*len)])?
                 }
                 Some(StringRepr::OneByte(units)) => JsString::try_from_latin1(units)?,
+                Some(StringRepr::SlicedOneByte { buf, start, len }) => {
+                    JsString::try_from_latin1(&buf[*start as usize..*start as usize + *len as usize])?
+                }
                 Some(StringRepr::TwoByte(units)) => JsString::try_from_utf16_slice(units)?,
                 None => JsString::from_static(""),
             }),
