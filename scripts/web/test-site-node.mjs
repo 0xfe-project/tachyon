@@ -36,7 +36,7 @@ const renderedIndex = await readFile(
   "utf8",
 );
 assert.match(renderedIndex, /<title>Tachyon/);
-assert.ok(renderedIndex.includes('href="docs/compiler/"'));
+assert.ok(renderedIndex.includes('href="docs/install/"'));
 assert.ok(!/quickjs-oxide|\bqjs\b/i.test(renderedIndex));
 assert.ok(!renderedIndex.includes("@@"), "unrendered placeholder in index.html");
 assert.throws(
@@ -59,26 +59,26 @@ const wrapperPath = path.resolve(
 );
 const { engine_metadata: engineMetadata, evaluate, Session } = require(wrapperPath);
 
-// The homepage demo: one session evaluates mandelbrot.js once and then
-// renders every pass, exactly as apps/web/site/worker.js drives it.
-const kernel = await readFile(path.resolve(process.cwd(), "apps/web/site/mandelbrot.js"), "utf8");
-const session = new Session();
-assert.equal(session.eval(kernel).ok, true);
+// The homepage demo: instantiate the NJVM AOT-compiled mandelbrot_aot.wasm
+// and render every pass, exactly as apps/web/site/worker.js drives it.
+const aotBytes = await readFile(path.resolve(process.cwd(), "apps/web/site/mandelbrot_aot.wasm"));
+const { instance: aotInst } = await WebAssembly.instantiate(aotBytes, { env: { log: Math.log } });
+const aot = aotInst.exports;
 const width = 64, height = 48, steps = [8, 4, 2, 1];
-assert.equal(session.eval(`setView(${width}, ${height}, -0.75, 0, 3.3, 100, ${steps[0]})`).ok, true);
+aot.setView(width, height, -0.75, 0, 3.3, 100, steps[0]);
 let computed = 0;
 for (const step of steps) {
-  const band = session.eval(`renderBand(${step}, 0, ${height})`);
-  assert.equal(band.ok, true, band.text);
-  assert.equal(band.kind, "string");
-  assert.equal(band.text.length, Math.ceil(width / step) * Math.ceil(height / step));
-  for (const char of band.text) {
-    const shade = char.charCodeAt(0);
+  const count = aot.renderBand(step, 0, height);
+  assert.equal(count, Math.ceil(width / step) * Math.ceil(height / step));
+  const shades = new Uint16Array(aot.memory.buffer, 0, count);
+  for (let i = 0; i < count; i++) {
+    const shade = shades[i];
     assert.ok(shade <= 256, `shade ${shade} out of range`);
     if (shade !== 256) computed++;
   }
 }
 assert.equal(computed, width * height, "every pixel is computed exactly once");
+assert.ok(aot.getIterations() > 10_000, "mandelbrot iterations should be positive");
 const iterations = session.eval("iterations");
 assert.equal(iterations.kind, "number");
 assert.ok(Number(iterations.text) > width * height);

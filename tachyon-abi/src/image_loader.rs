@@ -545,7 +545,7 @@ pub fn run_image_with_runtime(img: &[u8], runtime: &Runtime) -> Result<(i32, Map
 
     let entry_fn: extern "C" fn() -> i32 =
         unsafe { core::mem::transmute((base + text_off + entry_offset) as *const c_void) };
-    let rc = crate::with_injected_host_runtime(runtime, entry_fn);
+    let rc = crate::with_injected_host_runtime(runtime, || entry_fn());
     Ok((rc, mapped))
 }
 

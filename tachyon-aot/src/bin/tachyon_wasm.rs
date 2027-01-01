@@ -1,8 +1,8 @@
 use std::env;
 use std::fs;
 use std::path::Path;
-use tachyon_aot::wasm_backend::{Wasm32Config, compile_source_to_wasm32};
 use tachyon_aot::SourceKind;
+use tachyon_aot::wasm_backend::{Wasm32Config, compile_source_to_wasm32};
 
 fn main() {
     let args: Vec<String> = env::args().collect();

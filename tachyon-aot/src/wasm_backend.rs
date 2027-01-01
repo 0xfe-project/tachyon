@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use std::fmt;
 
 use njvm_ir::{
-    BinaryOp, ConstVal, Export, ExportKind, Expr as NExpr, Function as NFunc, FunctionType,
-    Global, GlobalType, Import, ImportKind, InitExpr, MemType, MemoryType, Module as NModule, Op,
+    BinaryOp, ConstVal, Export, ExportKind, Expr as NExpr, Function as NFunc, FunctionType, Global,
+    GlobalType, Import, ImportKind, InitExpr, MemType, MemoryType, Module as NModule, Op,
     TargetLayout, Type, UnaryOp,
 };
 
@@ -143,11 +143,7 @@ pub fn compile_module_to_wasm32(
     njvm_link::emit(&nmod).map_err(WasmBackendError::Emit)
 }
 
-fn collect_globals_stmts(
-    stmts: &[Stmt],
-    map: &mut HashMap<StringId, u32>,
-    nmod: &mut NModule,
-) {
+fn collect_globals_stmts(stmts: &[Stmt], map: &mut HashMap<StringId, u32>, nmod: &mut NModule) {
     for s in stmts {
         match &s.kind {
             StmtKind::AssignGlobal { name, value, .. } => {
@@ -158,14 +154,20 @@ fn collect_globals_stmts(
                 collect_globals_expr(value, map, nmod);
             }
             StmtKind::Return { value: Some(e) } => collect_globals_expr(e, map, nmod),
-            StmtKind::If { cond, then_body, else_body } => {
+            StmtKind::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
                 collect_globals_expr(cond, map, nmod);
                 collect_globals_stmts(then_body, map, nmod);
                 if let Some(eb) = else_body {
                     collect_globals_stmts(eb, map, nmod);
                 }
             }
-            StmtKind::Loop { cond, update, body, .. } => {
+            StmtKind::Loop {
+                cond, update, body, ..
+            } => {
                 if let Some(c) = cond {
                     collect_globals_expr(c, map, nmod);
                 }
@@ -182,11 +184,7 @@ fn collect_globals_stmts(
     }
 }
 
-fn collect_globals_expr(
-    expr: &Expr,
-    map: &mut HashMap<StringId, u32>,
-    nmod: &mut NModule,
-) {
+fn collect_globals_expr(expr: &Expr, map: &mut HashMap<StringId, u32>, nmod: &mut NModule) {
     match &expr.kind {
         ExprKind::GlobalGet { name } => ensure_global(*name, map, nmod),
         ExprKind::Binary { lhs, rhs, .. } | ExprKind::Logical { lhs, rhs, .. } => {
@@ -196,7 +194,11 @@ fn collect_globals_expr(
         ExprKind::Unary { arg, .. } | ExprKind::Convert { arg, .. } => {
             collect_globals_expr(arg, map, nmod);
         }
-        ExprKind::Select { cond, then_expr, else_expr } => {
+        ExprKind::Select {
+            cond,
+            then_expr,
+            else_expr,
+        } => {
             collect_globals_expr(cond, map, nmod);
             collect_globals_expr(then_expr, map, nmod);
             collect_globals_expr(else_expr, map, nmod);
@@ -258,7 +260,11 @@ impl<'a> FnCtx<'a> {
     }
 
     fn str_of(&self, id: StringId) -> &str {
-        self.aot.strings.get(id.0 as usize).map(|s| s.as_str()).unwrap_or("")
+        self.aot
+            .strings
+            .get(id.0 as usize)
+            .map(|s| s.as_str())
+            .unwrap_or("")
     }
 
     fn lower_stmts(&mut self, stmts: &[Stmt], param_count: u32) -> Result<(), WasmBackendError> {
@@ -299,28 +305,54 @@ impl<'a> FnCtx<'a> {
                 self.ops.push(Op::LocalSet { idx: tmp, val });
                 Ok(())
             }
-            StmtKind::If { cond, then_body, else_body } => {
+            StmtKind::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
                 let c = self.lower_expr_bool(cond, param_count)?;
                 let then_lbl = self.new_label();
                 let else_lbl = self.new_label();
                 let end_lbl = self.new_label();
-                self.ops.push(Op::JmpIf { cond: c, target: then_lbl });
+                self.ops.push(Op::JmpIf {
+                    cond: c,
+                    target: then_lbl,
+                });
                 self.ops.push(Op::Jmp { target: else_lbl });
-                self.ops.push(Op::Label { id: then_lbl, params: vec![] });
+                self.ops.push(Op::Label {
+                    id: then_lbl,
+                    params: vec![],
+                });
                 self.lower_stmts(then_body, param_count)?;
                 self.ops.push(Op::Jmp { target: end_lbl });
-                self.ops.push(Op::Label { id: else_lbl, params: vec![] });
+                self.ops.push(Op::Label {
+                    id: else_lbl,
+                    params: vec![],
+                });
                 if let Some(eb) = else_body {
                     self.lower_stmts(eb, param_count)?;
                 }
                 self.ops.push(Op::Jmp { target: end_lbl });
-                self.ops.push(Op::Label { id: end_lbl, params: vec![] });
+                self.ops.push(Op::Label {
+                    id: end_lbl,
+                    params: vec![],
+                });
                 Ok(())
             }
-            StmtKind::Loop { label, cond, update, body, .. } => {
+            StmtKind::Loop {
+                label,
+                cond,
+                update,
+                body,
+                ..
+            } => {
                 let head = self.new_label();
                 let body_lbl = self.new_label();
-                let cont_lbl = if update.is_some() { self.new_label() } else { head };
+                let cont_lbl = if update.is_some() {
+                    self.new_label()
+                } else {
+                    head
+                };
                 let exit = self.new_label();
                 let prev = self.current_loop;
                 self.current_loop = Some((cont_lbl, exit));
@@ -328,21 +360,36 @@ impl<'a> FnCtx<'a> {
                     self.loop_labels.insert(Some(*l), (cont_lbl, exit));
                 }
                 self.ops.push(Op::Jmp { target: head });
-                self.ops.push(Op::Label { id: head, params: vec![] });
+                self.ops.push(Op::Label {
+                    id: head,
+                    params: vec![],
+                });
                 if let Some(c_expr) = cond {
                     let c = self.lower_expr_bool(c_expr, param_count)?;
-                    self.ops.push(Op::JmpIf { cond: c, target: body_lbl });
+                    self.ops.push(Op::JmpIf {
+                        cond: c,
+                        target: body_lbl,
+                    });
                     self.ops.push(Op::Jmp { target: exit });
-                    self.ops.push(Op::Label { id: body_lbl, params: vec![] });
+                    self.ops.push(Op::Label {
+                        id: body_lbl,
+                        params: vec![],
+                    });
                 }
                 self.lower_stmts(body, param_count)?;
                 if let Some(u_stmts) = update {
                     self.ops.push(Op::Jmp { target: cont_lbl });
-                    self.ops.push(Op::Label { id: cont_lbl, params: vec![] });
+                    self.ops.push(Op::Label {
+                        id: cont_lbl,
+                        params: vec![],
+                    });
                     self.lower_stmts(u_stmts, param_count)?;
                 }
                 self.ops.push(Op::Jmp { target: head });
-                self.ops.push(Op::Label { id: exit, params: vec![] });
+                self.ops.push(Op::Label {
+                    id: exit,
+                    params: vec![],
+                });
                 self.current_loop = prev;
                 Ok(())
             }
@@ -406,7 +453,11 @@ impl<'a> FnCtx<'a> {
         Ok(false)
     }
 
-    fn lower_expr_bool(&mut self, expr: &Expr, param_count: u32) -> Result<NExpr, WasmBackendError> {
+    fn lower_expr_bool(
+        &mut self,
+        expr: &Expr,
+        param_count: u32,
+    ) -> Result<NExpr, WasmBackendError> {
         match &expr.kind {
             ExprKind::Binary { op, lhs, rhs, .. } if is_cmp_op(*op) => {
                 let l = self.lower_expr_f64(lhs, param_count)?;
@@ -427,7 +478,9 @@ impl<'a> FnCtx<'a> {
                     ty: Type::F64,
                 })
             }
-            ExprKind::Unary { op: UnOp::Not, arg, .. } => {
+            ExprKind::Unary {
+                op: UnOp::Not, arg, ..
+            } => {
                 let b = self.lower_expr_bool(arg, param_count)?;
                 Ok(NExpr::Binary {
                     op: BinaryOp::Eq,
@@ -444,28 +497,58 @@ impl<'a> FnCtx<'a> {
                 let end_lbl = self.new_label();
                 match op {
                     LogicalOp::And => {
-                        self.ops.push(Op::JmpIf { cond: l, target: rhs_lbl });
+                        self.ops.push(Op::JmpIf {
+                            cond: l,
+                            target: rhs_lbl,
+                        });
                         self.ops.push(Op::Jmp { target: short_lbl });
-                        self.ops.push(Op::Label { id: short_lbl, params: vec![] });
-                        self.ops.push(Op::LocalSet { idx: res, val: i32_const(0) });
+                        self.ops.push(Op::Label {
+                            id: short_lbl,
+                            params: vec![],
+                        });
+                        self.ops.push(Op::LocalSet {
+                            idx: res,
+                            val: i32_const(0),
+                        });
                         self.ops.push(Op::Jmp { target: end_lbl });
-                        self.ops.push(Op::Label { id: rhs_lbl, params: vec![] });
+                        self.ops.push(Op::Label {
+                            id: rhs_lbl,
+                            params: vec![],
+                        });
                         let r = self.lower_expr_bool(rhs, param_count)?;
                         self.ops.push(Op::LocalSet { idx: res, val: r });
                         self.ops.push(Op::Jmp { target: end_lbl });
-                        self.ops.push(Op::Label { id: end_lbl, params: vec![] });
+                        self.ops.push(Op::Label {
+                            id: end_lbl,
+                            params: vec![],
+                        });
                     }
                     LogicalOp::Or => {
-                        self.ops.push(Op::JmpIf { cond: l, target: short_lbl });
+                        self.ops.push(Op::JmpIf {
+                            cond: l,
+                            target: short_lbl,
+                        });
                         self.ops.push(Op::Jmp { target: rhs_lbl });
-                        self.ops.push(Op::Label { id: short_lbl, params: vec![] });
-                        self.ops.push(Op::LocalSet { idx: res, val: i32_const(1) });
+                        self.ops.push(Op::Label {
+                            id: short_lbl,
+                            params: vec![],
+                        });
+                        self.ops.push(Op::LocalSet {
+                            idx: res,
+                            val: i32_const(1),
+                        });
                         self.ops.push(Op::Jmp { target: end_lbl });
-                        self.ops.push(Op::Label { id: rhs_lbl, params: vec![] });
+                        self.ops.push(Op::Label {
+                            id: rhs_lbl,
+                            params: vec![],
+                        });
                         let r = self.lower_expr_bool(rhs, param_count)?;
                         self.ops.push(Op::LocalSet { idx: res, val: r });
                         self.ops.push(Op::Jmp { target: end_lbl });
-                        self.ops.push(Op::Label { id: end_lbl, params: vec![] });
+                        self.ops.push(Op::Label {
+                            id: end_lbl,
+                            params: vec![],
+                        });
                     }
                 }
                 Ok(NExpr::LocalGet(res))
@@ -502,7 +585,9 @@ impl<'a> FnCtx<'a> {
                                 "LN2" => Ok(f64_const(std::f64::consts::LN_2)),
                                 "PI" => Ok(f64_const(std::f64::consts::PI)),
                                 "E" => Ok(f64_const(std::f64::consts::E)),
-                                other => Err(WasmBackendError::Unsupported(format!("Math.{other}"))),
+                                other => {
+                                    Err(WasmBackendError::Unsupported(format!("Math.{other}")))
+                                }
                             };
                         }
                     }
@@ -513,16 +598,44 @@ impl<'a> FnCtx<'a> {
             ExprKind::Unary { op, arg, .. } => {
                 let v = self.lower_expr_f64(arg, param_count)?;
                 match op {
-                    UnOp::Neg => Ok(NExpr::Unary { op: UnaryOp::Neg, val: Box::new(v), ty: Type::F64 }),
-                    UnOp::Abs => Ok(NExpr::Unary { op: UnaryOp::Abs, val: Box::new(v), ty: Type::F64 }),
-                    UnOp::Floor => Ok(NExpr::Unary { op: UnaryOp::Floor, val: Box::new(v), ty: Type::F64 }),
-                    UnOp::Ceil => Ok(NExpr::Unary { op: UnaryOp::Ceil, val: Box::new(v), ty: Type::F64 }),
-                    UnOp::Trunc => Ok(NExpr::Unary { op: UnaryOp::Trunc, val: Box::new(v), ty: Type::F64 }),
-                    UnOp::Sqrt => Ok(NExpr::Unary { op: UnaryOp::Sqrt, val: Box::new(v), ty: Type::F64 }),
+                    UnOp::Neg => Ok(NExpr::Unary {
+                        op: UnaryOp::Neg,
+                        val: Box::new(v),
+                        ty: Type::F64,
+                    }),
+                    UnOp::Abs => Ok(NExpr::Unary {
+                        op: UnaryOp::Abs,
+                        val: Box::new(v),
+                        ty: Type::F64,
+                    }),
+                    UnOp::Floor => Ok(NExpr::Unary {
+                        op: UnaryOp::Floor,
+                        val: Box::new(v),
+                        ty: Type::F64,
+                    }),
+                    UnOp::Ceil => Ok(NExpr::Unary {
+                        op: UnaryOp::Ceil,
+                        val: Box::new(v),
+                        ty: Type::F64,
+                    }),
+                    UnOp::Trunc => Ok(NExpr::Unary {
+                        op: UnaryOp::Trunc,
+                        val: Box::new(v),
+                        ty: Type::F64,
+                    }),
+                    UnOp::Sqrt => Ok(NExpr::Unary {
+                        op: UnaryOp::Sqrt,
+                        val: Box::new(v),
+                        ty: Type::F64,
+                    }),
                     UnOp::JsToNumber => Ok(v),
                     UnOp::JsTruthy => {
                         let b = self.lower_expr_bool(arg, param_count)?;
-                        Ok(NExpr::Convert { from: Type::I32, to: Type::F64, val: Box::new(b) })
+                        Ok(NExpr::Convert {
+                            from: Type::I32,
+                            to: Type::F64,
+                            val: Box::new(b),
+                        })
                     }
                     UnOp::Not => {
                         let b = self.lower_expr_bool(arg, param_count)?;
@@ -532,7 +645,11 @@ impl<'a> FnCtx<'a> {
                             rhs: Box::new(i32_const(0)),
                             ty: Type::I32,
                         };
-                        Ok(NExpr::Convert { from: Type::I32, to: Type::F64, val: Box::new(inv) })
+                        Ok(NExpr::Convert {
+                            from: Type::I32,
+                            to: Type::F64,
+                            val: Box::new(inv),
+                        })
                     }
                     other => Err(WasmBackendError::Unsupported(format!("unary {other:?}"))),
                 }
@@ -540,7 +657,11 @@ impl<'a> FnCtx<'a> {
             ExprKind::Binary { op, lhs, rhs, .. } => {
                 if is_cmp_op(*op) {
                     let b = self.lower_expr_bool(expr, param_count)?;
-                    return Ok(NExpr::Convert { from: Type::I32, to: Type::F64, val: Box::new(b) });
+                    return Ok(NExpr::Convert {
+                        from: Type::I32,
+                        to: Type::F64,
+                        val: Box::new(b),
+                    });
                 }
                 let l = self.lower_expr_f64(lhs, param_count)?;
                 let r = self.lower_expr_f64(rhs, param_count)?;
@@ -554,8 +675,16 @@ impl<'a> FnCtx<'a> {
                         let b_loc = self.alloc_local(Type::F64, param_count);
                         self.ops.push(Op::LocalSet { idx: a_loc, val: l });
                         self.ops.push(Op::LocalSet { idx: b_loc, val: r });
-                        let q = f64_bin(BinaryOp::Div, NExpr::LocalGet(a_loc), NExpr::LocalGet(b_loc));
-                        let tq = NExpr::Unary { op: UnaryOp::Trunc, val: Box::new(q), ty: Type::F64 };
+                        let q = f64_bin(
+                            BinaryOp::Div,
+                            NExpr::LocalGet(a_loc),
+                            NExpr::LocalGet(b_loc),
+                        );
+                        let tq = NExpr::Unary {
+                            op: UnaryOp::Trunc,
+                            val: Box::new(q),
+                            ty: Type::F64,
+                        };
                         Ok(f64_bin(
                             BinaryOp::Sub,
                             NExpr::LocalGet(a_loc),
@@ -565,7 +694,11 @@ impl<'a> FnCtx<'a> {
                     other => Err(WasmBackendError::Unsupported(format!("binary {other:?}"))),
                 }
             }
-            ExprKind::Select { cond, then_expr, else_expr } => {
+            ExprKind::Select {
+                cond,
+                then_expr,
+                else_expr,
+            } => {
                 let c = self.lower_expr_bool(cond, param_count)?;
                 let t = self.lower_expr_f64(then_expr, param_count)?;
                 let e = self.lower_expr_f64(else_expr, param_count)?;
@@ -577,32 +710,43 @@ impl<'a> FnCtx<'a> {
             }
             ExprKind::Logical { .. } => {
                 let b = self.lower_expr_bool(expr, param_count)?;
-                Ok(NExpr::Convert { from: Type::I32, to: Type::F64, val: Box::new(b) })
+                Ok(NExpr::Convert {
+                    from: Type::I32,
+                    to: Type::F64,
+                    val: Box::new(b),
+                })
             }
             ExprKind::CallDirect { func, args, .. } => {
-                let target = self
-                    .func_idx_map
-                    .get(func)
-                    .copied()
-                    .ok_or_else(|| WasmBackendError::Unsupported(format!("unknown func {func:?}")))?;
+                let target = self.func_idx_map.get(func).copied().ok_or_else(|| {
+                    WasmBackendError::Unsupported(format!("unknown func {func:?}"))
+                })?;
                 let mut nargs = Vec::with_capacity(args.len());
                 for a in args {
                     nargs.push(self.lower_expr_f64(a, param_count)?);
                 }
-                Ok(NExpr::Call { func_idx: target, args: nargs })
+                Ok(NExpr::Call {
+                    func_idx: target,
+                    args: nargs,
+                })
             }
-            ExprKind::CallDynamic { callee, args, known_callee, .. } => {
+            ExprKind::CallDynamic {
+                callee,
+                args,
+                known_callee,
+                ..
+            } => {
                 if let Some(fid) = known_callee {
-                    let target = self
-                        .func_idx_map
-                        .get(fid)
-                        .copied()
-                        .ok_or_else(|| WasmBackendError::Unsupported(format!("unknown func {fid:?}")))?;
+                    let target = self.func_idx_map.get(fid).copied().ok_or_else(|| {
+                        WasmBackendError::Unsupported(format!("unknown func {fid:?}"))
+                    })?;
                     let mut nargs = Vec::with_capacity(args.len());
                     for a in args {
                         nargs.push(self.lower_expr_f64(a, param_count)?);
                     }
-                    return Ok(NExpr::Call { func_idx: target, args: nargs });
+                    return Ok(NExpr::Call {
+                        func_idx: target,
+                        args: nargs,
+                    });
                 }
                 if let ExprKind::PropGet { object, key, .. } = &callee.kind {
                     if let ExprKind::GlobalGet { name } = &object.kind {
@@ -614,7 +758,9 @@ impl<'a> FnCtx<'a> {
                         }
                     }
                 }
-                Err(WasmBackendError::Unsupported(format!("CallDynamic {callee:?}")))
+                Err(WasmBackendError::Unsupported(format!(
+                    "CallDynamic {callee:?}"
+                )))
             }
             other => Err(WasmBackendError::Unsupported(format!("expr {other:?}"))),
         }
@@ -661,7 +807,10 @@ impl<'a> FnCtx<'a> {
                 func_idx: self.log_import_idx,
                 args: vec![self.lower_expr_f64(&args[0], param_count)?],
             }),
-            _ => Err(WasmBackendError::Unsupported(format!("Math.{method}/{}", args.len()))),
+            _ => Err(WasmBackendError::Unsupported(format!(
+                "Math.{method}/{}",
+                args.len()
+            ))),
         }
     }
 }
@@ -676,7 +825,9 @@ fn lower_function(
     let body = match &func.lowering {
         FunctionLowering::Compiled { body, .. } => body,
         FunctionLowering::Fallback { reason } => {
-            return Err(WasmBackendError::Unsupported(format!("fallback function: {reason}")));
+            return Err(WasmBackendError::Unsupported(format!(
+                "fallback function: {reason}"
+            )));
         }
     };
     let param_count = func.params.len() as u32;
@@ -704,12 +855,17 @@ fn lower_function(
         next_label: 1,
         loop_labels: HashMap::new(),
         current_loop: None,
-        ops: vec![Op::Label { id: 0, params: vec![] }],
+        ops: vec![Op::Label {
+            id: 0,
+            params: vec![],
+        }],
     };
 
     ctx.lower_stmts(body, param_count)?;
     if !matches!(ctx.ops.last(), Some(Op::Return { .. })) {
-        ctx.ops.push(Op::Return { vals: vec![f64_const(0.0)] });
+        ctx.ops.push(Op::Return {
+            vals: vec![f64_const(0.0)],
+        });
     }
 
     Ok(NFunc {
@@ -739,15 +895,26 @@ fn is_cmp_op(op: BinOp) -> bool {
 }
 
 fn f64_const(v: f64) -> NExpr {
-    NExpr::Const { ty: Type::F64, val: ConstVal::F64(v.to_bits()) }
+    NExpr::Const {
+        ty: Type::F64,
+        val: ConstVal::F64(v.to_bits()),
+    }
 }
 
 fn i32_const(v: i32) -> NExpr {
-    NExpr::Const { ty: Type::I32, val: ConstVal::I32(v) }
+    NExpr::Const {
+        ty: Type::I32,
+        val: ConstVal::I32(v),
+    }
 }
 
 fn f64_bin(op: BinaryOp, lhs: NExpr, rhs: NExpr) -> NExpr {
-    NExpr::Binary { op, lhs: Box::new(lhs), rhs: Box::new(rhs), ty: Type::F64 }
+    NExpr::Binary {
+        op,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+        ty: Type::F64,
+    }
 }
 
 #[cfg(test)]
@@ -830,8 +997,13 @@ function renderBand(step, y0, rows) {
   return ptr / 2;
 }
 "#;
-        let bytes = compile_source_to_wasm32("mandelbrot.js", src, SourceKind::JavaScript, &Wasm32Config::default())
-            .expect("wasm32 emit should succeed");
+        let bytes = compile_source_to_wasm32(
+            "mandelbrot.js",
+            src,
+            SourceKind::JavaScript,
+            &Wasm32Config::default(),
+        )
+        .expect("wasm32 emit should succeed");
         assert_eq!(&bytes[..4], b"\0asm");
         assert!(bytes.len() > 100);
     }
