@@ -287,3 +287,140 @@ export function integrate(dt: f32, particles: BufferMut<Particle>): void {
         .expect("cross-module struct + GPU kernel compile_modules_to_image");
     assert!(!image_bytes.is_empty(), "expected non-empty Tachyon Image v1");
 }
+
+#[test]
+#[ignore]
+fn bench_multi_module_vs_single_file() {
+    use std::time::Instant;
+    use tachyon_aot::{ParseGoal, compile_source_to_native};
+
+    ensure_tachyon_stub();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let cfg = NativeBuildConfig::for_workspace(root, false);
+
+    // 1. Multi-file TS graph (4 modules: constants -> ops -> kernel_loop -> entry)
+    let mut modules = HashMap::new();
+    modules.insert(
+        "constants".to_owned(),
+        ModuleInput {
+            id: "constants".to_owned(),
+            filename: "constants.ts".to_owned(),
+            source: r#"
+export const MULT: number = 3;
+export const ADD: number = 7;
+export const MASK: number = 65535;
+"#.to_owned(),
+            kind: SourceKind::TypeScript,
+        },
+    );
+    modules.insert(
+        "ops".to_owned(),
+        ModuleInput {
+            id: "ops".to_owned(),
+            filename: "ops.ts".to_owned(),
+            source: r#"
+import { MULT, ADD, MASK } from "./constants.ts";
+export function step(acc: number, i: number): number {
+    return ((acc * MULT + i + ADD) & MASK);
+}
+"#.to_owned(),
+            kind: SourceKind::TypeScript,
+        },
+    );
+    modules.insert(
+        "entry".to_owned(),
+        ModuleInput {
+            id: "entry".to_owned(),
+            filename: "entry.ts".to_owned(),
+            source: r#"
+import { step } from "./ops.ts";
+function runBench(n: number): number {
+    let acc: number = 1;
+    for (let i: number = 0; i < n; i = i + 1) {
+        acc = step(acc, i);
+    }
+    return acc;
+}
+print(runBench(5000000));
+"#.to_owned(),
+            kind: SourceKind::TypeScript,
+        },
+    );
+    let mut resolutions = HashMap::new();
+    resolutions.insert(("ops".to_owned(), "./constants.ts".to_owned()), "constants".to_owned());
+    resolutions.insert(("entry".to_owned(), "./ops.ts".to_owned()), "ops".to_owned());
+    let graph = ModuleGraph {
+        entry: "entry".to_owned(),
+        modules,
+        resolutions,
+    };
+
+    // 2. Single-file inline equivalent
+    let single_src = r#"
+const MULT: number = 3;
+const ADD: number = 7;
+const MASK: number = 65535;
+function step(acc: number, i: number): number {
+    return ((acc * MULT + i + ADD) & MASK);
+}
+function runBench(n: number): number {
+    let acc: number = 1;
+    for (let i: number = 0; i < n; i = i + 1) {
+        acc = step(acc, i);
+    }
+    return acc;
+}
+print(runBench(5000000));
+"#;
+
+    // Compile-time benchmark (10 iterations)
+    let multi_exe = std::env::temp_dir().join(format!("tachyon_bench_multi_{}", std::process::id()));
+    let single_exe = std::env::temp_dir().join(format!("tachyon_bench_single_{}", std::process::id()));
+
+    // Warmup
+    compile_modules_to_native(&graph, &multi_exe, &cfg).expect("multi compile");
+    compile_source_to_native("single.ts", single_src, SourceKind::TypeScript, ParseGoal::Module, &single_exe, &cfg).expect("single compile");
+
+    let compile_iters = 10;
+    let t0 = Instant::now();
+    for _ in 0..compile_iters {
+        compile_modules_to_native(&graph, &multi_exe, &cfg).expect("multi compile");
+    }
+    let multi_compile_ms = t0.elapsed().as_secs_f64() * 1000.0 / compile_iters as f64;
+
+    let t1 = Instant::now();
+    for _ in 0..compile_iters {
+        compile_source_to_native("single.ts", single_src, SourceKind::TypeScript, ParseGoal::Module, &single_exe, &cfg).expect("single compile");
+    }
+    let single_compile_ms = t1.elapsed().as_secs_f64() * 1000.0 / compile_iters as f64;
+
+    // Runtime benchmark (5 iterations, take median)
+    let mut multi_runs = Vec::new();
+    let mut single_runs = Vec::new();
+    let mut multi_out = String::new();
+    let mut single_out = String::new();
+    for _ in 0..5 {
+        let tm = Instant::now();
+        let om = Command::new(&multi_exe).output().expect("run multi");
+        multi_runs.push(tm.elapsed().as_secs_f64() * 1000.0);
+        multi_out = String::from_utf8_lossy(&om.stdout).trim().to_owned();
+
+        let ts = Instant::now();
+        let os = Command::new(&single_exe).output().expect("run single");
+        single_runs.push(ts.elapsed().as_secs_f64() * 1000.0);
+        single_out = String::from_utf8_lossy(&os.stdout).trim().to_owned();
+    }
+    let _ = std::fs::remove_file(&multi_exe);
+    let _ = std::fs::remove_file(&single_exe);
+
+    assert_eq!(multi_out, single_out, "multi vs single output mismatch");
+    multi_runs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    single_runs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let multi_med = multi_runs[2];
+    let single_med = single_runs[2];
+    let gap_pct = ((multi_med - single_med) / single_med) * 100.0;
+
+    println!("BENCH_RESULT result={multi_out}");
+    println!("BENCH_COMPILE single_ms={single_compile_ms:.2} multi_ms={multi_compile_ms:.2}");
+    println!("BENCH_RUNTIME single_med_ms={single_med:.2} multi_med_ms={multi_med:.2} gap_pct={gap_pct:.2}%");
+}
